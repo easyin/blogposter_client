@@ -54,6 +54,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           pnpm tauri build --bundles app
+          codesign --force --deep --sign - src-tauri/target/release/bundle/macos/BlogPoster.app
+          codesign --verify --deep --strict src-tauri/target/release/bundle/macos/BlogPoster.app
           mkdir -p dist-artifacts
           ditto -c -k --sequesterRsrc --keepParent \
             src-tauri/target/release/bundle/macos/BlogPoster.app \
