@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BlogPoster — AI 블로그 자동 포스터</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- 1. Startup Environment Check & Onboarding View -->
+  <section id="onboarding-view" class="onboarding-view" aria-label="환경 점검">
+    <div class="window-drag-strip" data-tauri-drag-region></div>
+    <div class="onboarding-shell">
+      <div class="onboarding-header">
+        <div class="onboarding-brand">
+          <div class="brand-badge" aria-hidden="true">B</div>
+          <div>
+            <h1 class="onboarding-title"><span class="q-muted">시작 전,</span> 환경 확인</h1>
+            <p id="onboarding-subtitle" class="subtitle">필요한 도구를 확인하고 있어요...</p>
+          </div>
+        </div>
+        <span id="onboarding-os-badge" class="pill pill-neutral">확인 중</span>
+      </div>
+
+      <!-- Icon-First A → B → C Pipeline (Monochrome → Color) -->
+      <div id="onboarding-checklist" class="env-pipeline" aria-label="환경 점검 단계">
+        <!-- Step A: Google Chrome -->
+        <div id="check-step-chrome" class="env-node" data-step="chrome" data-status="loading" title="확인 중...">
+          <div class="env-icon-tile">
+            <svg class="env-icon-svg" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <circle cx="24" cy="24" r="19" fill="#EA4335"/>
+              <path d="M24 14.5H40.8A19 19 0 0 1 24 43L15.8 28.8A9.5 9.5 0 0 0 24 14.5Z" fill="#FBBC05"/>
+              <path d="M7.6 14.5A19 19 0 0 0 24 43L32.2 28.8A9.5 9.5 0 0 1 15.8 28.8L7.6 14.5Z" fill="#34A853"/>
+              <circle cx="24" cy="24" r="9.5" fill="#FFFFFF"/>
+              <circle cx="24" cy="24" r="6.8" fill="#4285F4"/>
+            </svg>
+            <span class="check-icon" aria-hidden="true"></span>
+          </div>
+          <div class="env-node-label">Chrome</div>
+          <span class="check-step-badge env-node-status pill pill-loading">확인 중</span>
+        </div>
+
+        <!-- Connector A → B -->
+        <div id="env-arrow-ab" class="env-connector" aria-hidden="true">
+          <div class="env-arrow-track"><div class="env-arrow-fill"></div></div>
+          <svg class="env-arrow-head" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 3 11 8 6 13"/>
+          </svg>
+        </div>
+
+        <!-- Step B: Antigravity CLI -->
+        <div id="check-step-cli" class="env-node" data-step="cli" data-status="loading" title="확인 중...">
+          <div class="env-icon-tile">
+            <svg class="env-icon-svg" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="agySpark" x1="8" y1="8" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#6366F1"/>
+                  <stop offset="52%" stop-color="#4C6EF5"/>
+                  <stop offset="100%" stop-color="#22D3EE"/>
+                </linearGradient>
+              </defs>
+              <rect x="6" y="6" width="36" height="36" rx="12" fill="url(#agySpark)"/>
+              <path d="M24 12.5L26.8 20.6L35 23.5L26.8 26.4L24 34.5L21.2 26.4L13 23.5L21.2 20.6L24 12.5Z" fill="#FFFFFF"/>
+              <circle cx="34.5" cy="14.5" r="2.2" fill="#BAE6FD"/>
+            </svg>
+            <span class="check-icon" aria-hidden="true"></span>
+          </div>
+          <div class="env-node-label">Antigravity</div>
+          <span class="check-step-badge env-node-status pill pill-loading">확인 중</span>
+        </div>
+
+        <!-- Connector B → C -->
+        <div id="env-arrow-bc" class="env-connector" aria-hidden="true">
+          <div class="env-arrow-track"><div class="env-arrow-fill"></div></div>
+          <svg class="env-arrow-head" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 3 11 8 6 13"/>
+          </svg>
+        </div>
+
+        <!-- Step C: Google Auth -->
+        <div id="check-step-auth" class="env-node" data-step="auth" data-status="loading" title="확인 대기 중...">
+          <div class="env-icon-tile">
+            <svg class="env-icon-svg" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+              <circle cx="24" cy="24" r="19" fill="#FFFFFF"/>
+              <path d="M40.6 24.4c0-1.2-.1-2.4-.3-3.5H24v6.7h9.3a8 8 0 0 1-3.5 5.2v4.3h5.6c3.3-3 5.2-7.5 5.2-12.7Z" fill="#4285F4"/>
+              <path d="M24 41.3c4.7 0 8.6-1.5 11.4-4.2l-5.6-4.3a10.4 10.4 0 0 1-15.5-5.5H8.5v4.5A17.3 17.3 0 0 0 24 41.3Z" fill="#34A853"/>
+              <path d="M14.3 27.3a10.4 10.4 0 0 1 0-6.6v-4.5H8.5a17.3 17.3 0 0 0 0 15.6l5.8-4.5Z" fill="#FBBC05"/>
+              <path d="M24 13.6c2.5 0 4.8.9 6.6 2.6l5-5A16.6 16.6 0 0 0 24 6.7a17.3 17.3 0 0 0-15.5 9.5l5.8 4.5A10.3 10.3 0 0 1 24 13.6Z" fill="#EA4335"/>
+            </svg>
+            <span class="check-icon" aria-hidden="true"></span>
+          </div>
+          <div class="env-node-label">Google 인증</div>
+          <span class="check-step-badge env-node-status pill pill-loading">대기 중</span>
+        </div>
+      </div>
+
+      <!-- Minimal Hairline Progress -->
+      <div class="onboarding-progress-block">
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div id="onboarding-progress-fill" class="progress-fill"></div>
+        </div>
+        <span id="onboarding-progress-text" class="progress-pct">0 / 3</span>
+      </div>
+
+      <!-- Guide Drawer (shown only when a step needs action) -->
+      <div id="onboarding-guide-drawer" class="check-step-guide hidden"></div>
+
+      <div class="onboarding-footer">
+        <div class="onboarding-actions">
+          <button id="onboarding-recheck-btn" type="button" class="btn btn-primary">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <polyline points="21 3 21 9 15 9"/>
+            </svg>
+            다시 확인
+          </button>
+          <button id="onboarding-enter-btn" type="button" class="btn btn-success hidden">작업 시작하기</button>
+        </div>
+        <button id="onboarding-skip-btn" type="button" class="btn-link">
+          건너뛰기 (저장된 글 열람·편집만)
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Main Workspace View -->
+  <div id="workspace-view" class="workspace-view hidden">
+    <div id="workspace-body" class="app-frame workspace-body">
+      <!-- Minimalist Left Icon Rail over Aero Vibrancy -->
+      <nav class="icon-rail" aria-label="빠른 도구" data-tauri-drag-region>
+        <div class="rail-top" data-tauri-drag-region>
+          <button id="new-post-btn" type="button" class="rail-btn rail-btn-primary" title="새 글 시작" aria-label="새 글 시작">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+          </button>
+          <button id="sidebar-toggle-btn" type="button" class="rail-btn" title="작성한 글 보관함 열기/닫기" aria-label="작성한 글 보관함 열기/닫기" aria-expanded="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="3"/>
+              <line x1="9" y1="4" x2="9" y2="20"/>
+            </svg>
+          </button>
+          <button id="theme-toggle-btn" type="button" class="rail-btn" title="라이트/다크 테마 전환" aria-label="라이트/다크 테마 전환">
+            <svg id="theme-icon-sun" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>
+            </svg>
+            <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="rail-bottom" data-tauri-drag-region>
+          <div class="brand-badge brand-badge-rail" title="BlogPoster" aria-hidden="true">B</div>
+        </div>
+      </nav>
+
+      <!-- Translucent Aero Glass Sidebar: Saved Posts CRUD & Upload Icons -->
+      <aside id="posts-sidebar" class="posts-sidebar" aria-label="작성한 글 보관함">
+        <div class="sidebar-head" data-tauri-drag-region>
+          <div class="sidebar-title-wrap" data-tauri-drag-region>
+            <h2 data-tauri-drag-region>작성한 글</h2>
+            <span id="posts-count" class="count-badge">0</span>
+          </div>
+        </div>
+
+        <div class="sidebar-search">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input id="post-search-input" type="text" placeholder="제목 또는 주제 검색..." aria-label="저장된 글 검색" />
+        </div>
+
+        <div id="posts-list" class="posts-list"></div>
+      </aside>
+
+      <!-- Rounded Luminous Main Stage -->
+      <div class="app-stage">
+        <!-- Stage Content Area -->
+        <div class="stage-content">
+          <header class="topbar" data-tauri-drag-region>
+            <div class="topbar-left" data-tauri-drag-region>
+              <div class="model-chip" id="topbar-model-pill" title="현재 선택된 AI 모델">
+                <span class="model-chip-spark" aria-hidden="true">✦</span>
+                <span id="topbar-model-label">gemini-3.8-flash-low</span>
+              </div>
+            </div>
+            <div class="topbar-center" data-tauri-drag-region>
+              <span class="topbar-title" data-tauri-drag-region>BlogPoster Studio</span>
+            </div>
+            <div class="topbar-right" data-tauri-drag-region>
+              <button id="env-status-btn" type="button" class="pill pill-btn pill-ok" title="클릭하여 설치·로그인 환경 점검 열기">
+                환경 정상
+              </button>
+            </div>
+          </header>
+
+          <!-- Main Funnel Column -->
+          <main id="workspace-main" class="workspace-main">
+            <section id="alert-banner" class="alert-card hidden" role="alert">
+              <div class="alert-head">
+                <h2 id="alert-title">안내</h2>
+                <button id="alert-close-btn" type="button" class="btn btn-secondary btn-sm">닫기</button>
+              </div>
+              <p id="alert-body" class="alert-body"></p>
+              <div id="alert-actions" class="row-actions hidden"></div>
+              <details id="alert-details" class="alert-details hidden">
+                <summary>자세한 기술 오류 보기</summary>
+                <pre id="alert-detail-text"></pre>
+              </details>
+            </section>
+
+            <div id="funnel-stack" class="funnel-stack">
+              <!-- STEP 0: Topic (One Thing) -->
+              <section id="funnel-step-topic" class="funnel-step" data-step-index="0" data-state="active" data-flip-item>
+                <button type="button" class="funnel-summary" data-open-step="0" aria-label="주제 단계 수정">
+                  <span class="funnel-summary-left">
+                    <span class="summary-dot" aria-hidden="true"></span>
+                    <span class="summary-label">주제</span>
+                  </span>
+                  <span class="funnel-summary-right">
+                    <span id="summary-topic-value" class="summary-value">미입력</span>
+                    <span class="summary-edit">수정</span>
+                  </span>
+                </button>
+
+                <div class="funnel-body funnel-body-hero">
+                  <div class="hero-header-row">
+                    <div class="hero-heading-wrap">
+                      <div class="step-kicker">1 / 4 · 글 주제</div>
+                      <h2 class="funnel-question"><span class="q-muted">안녕하세요,</span><br />어떤 주제로 글을 쓸까요?</h2>
+                    </div>
+
+                    <!-- Friendly Lightweight Inline SVG Assistant Emblem -->
+                    <div class="assistant-emblem" aria-hidden="true">
+                      <div class="assistant-bubble">새 글 준비됐어요! ✨</div>
+                      <svg class="assistant-bot-svg" viewBox="0 0 88 76" fill="none">
+                        <defs>
+                          <linearGradient id="botShell" x1="12" y1="8" x2="76" y2="70" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#FFFFFF"/>
+                            <stop offset="100%" stop-color="#E8EEFF"/>
+                          </linearGradient>
+                          <linearGradient id="botVisor" x1="22" y1="22" x2="66" y2="48" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#1A1D2E"/>
+                            <stop offset="100%" stop-color="#2D3452"/>
+                          </linearGradient>
+                        </defs>
+                        <ellipse cx="44" cy="70" rx="22" ry="4" fill="rgba(96, 114, 178, 0.16)"/>
+                        <rect x="20" y="14" width="48" height="40" rx="18" fill="url(#botShell)" stroke="rgba(21,23,38,0.08)" stroke-width="1.5"/>
+                        <circle cx="44" cy="9" r="3.5" fill="#7D96FF"/>
+                        <line x1="44" y1="12" x2="44" y2="15" stroke="#9AA8D6" stroke-width="2" stroke-linecap="round"/>
+                        <rect x="27" y="22" width="34" height="22" rx="10" fill="url(#botVisor)"/>
+                        <path d="M35 33c0-2 3-2 3 0" stroke="#7AE8FF" stroke-width="2.4" stroke-linecap="round"/>
+                        <path d="M50 33c0-2 3-2 3 0" stroke="#7AE8FF" stroke-width="2.4" stroke-linecap="round"/>
+                        <path d="M40 38c2.2 2 5.8 2 8 0" stroke="#A6F0FF" stroke-width="2" stroke-linecap="round"/>
+                        <rect x="30" y="55" width="28" height="11" rx="5.5" fill="url(#botShell)" stroke="rgba(21,23,38,0.08)" stroke-width="1.2"/>
+                      </svg>
+                    </div>
+                  </div>
+
+                  <!-- Floating Composer Dock (Reference Tone) -->
+                  <div class="composer-dock" id="composer-dock">
+                    <div class="composer-meta">
+                      <span class="composer-meta-left">✦ 한 줄 주제만 입력하면 블로그에 맞춰 글을 써드려요</span>
+                      <span class="composer-meta-right">Enter로 다음 단계</span>
+                    </div>
+                    <div class="composer-inner">
+                      <input
+                        id="topic-input"
+                        type="text"
+                        class="hero-input"
+                        placeholder="예: 맥북에서 개발 환경 깔끔하게 세팅하는 방법"
+                        autocomplete="off"
+                      />
+                      <button id="next-step-topic-btn" type="button" class="btn btn-obsidian btn-circle" title="다음 단계로" aria-label="다음 단계로">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <line x1="5" y1="12" x2="19" y2="12"/>
+                          <polyline points="12 5 19 12 12 19"/>
+                        </svg>
+                      </button>
+                    </div>
+                    <div class="composer-chips">
+                      <button type="button" class="chip-pill quick-topic-chip" data-topic="맥북 개발 환경 깔끔하게 세팅하는 방법">💻 맥북 개발 세팅</button>
+                      <button type="button" class="chip-pill quick-topic-chip" data-topic="초보자를 위한 주간 루틴과 생산성 정리법">🗓️ 생산성 루틴</button>
+                      <button type="button" class="chip-pill quick-topic-chip" data-topic="요즘 뜨는 AI 툴 실무 활용 꿀팁 정리">✨ AI 활용 꿀팁</button>
+                      <button id="skip-to-manual-btn" type="button" class="chip-pill chip-pill-ghost">주제 없이 직접 작성 →</button>
+                    </div>
+                  </div>
+
+                  <p id="error-step-topic" class="funnel-error hidden" role="status"></p>
+                </div>
+              </section>
+
+              <!-- STEP 1: Target Platforms & Blogs -->
+              <section id="funnel-step-targets" class="funnel-step" data-step-index="1" data-state="unmounted" data-flip-item>
+                <button type="button" class="funnel-summary" data-open-step="1" aria-label="발행 블로그 수정">
+                  <span class="funnel-summary-left">
+                    <span class="summary-dot" aria-hidden="true"></span>
+                    <span class="summary-label">발행 블로그</span>
+                  </span>
+                  <span class="funnel-summary-right">
+                    <span id="summary-targets-value" class="summary-value">선택 필요</span>
+                    <span class="summary-edit">수정</span>
+                  </span>
+                </button>
+
+                <div class="funnel-body">
+                  <div class="step-kicker">2 / 4 · 플랫폼 &amp; 블로그</div>
+                  <div class="step-head-inline">
+                    <h2 class="funnel-question"><span class="q-muted">좋아요,</span> 어느 블로그에 올릴까요?</h2>
+                    <button id="check-all-login-btn" type="button" class="btn btn-secondary btn-sm">전체 로그인 확인</button>
+                  </div>
+
+                  <div id="platform-tabs" class="platform-tabs" role="tablist" aria-label="플랫폼 필터">
+                    <button type="button" class="tab-pill active" data-platform-tab="all" role="tab" aria-selected="true">전체</button>
+                    <button type="button" class="tab-pill" data-platform-tab="naver" role="tab" aria-selected="false">네이버 블로그</button>
+                    <button type="button" class="tab-pill" data-platform-tab="tistory" role="tab" aria-selected="false">티스토리</button>
+                  </div>
+
+                  <div id="platform-accounts-list" class="platform-list"></div>
+
+                  <details class="profile-disclosure">
+                    <summary>전용 Chrome 프로필 경로 및 로그인 안내</summary>
+                    <div class="profile-disclosure-body">
+                      <div class="path-box" id="profile-dir-text">확인 중...</div>
+                      <p class="hint">
+                        플랫폼별로 최초 1회 전용 Chrome에서 <strong>로그인 상태 유지</strong>를 체크해 로그인한 뒤 확인을 누르면 계정과 블로그 목록이 불러와집니다.
+                      </p>
+                    </div>
+                  </details>
+
+                  <p id="error-step-targets" class="funnel-error hidden" role="status"></p>
+
+                  <div class="step-footer-actions">
+                    <button id="next-step-targets-btn" type="button" class="btn btn-primary btn-lg">
+                      <span>다음으로</span>
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                        <line x1="5" y1="12" x2="19" y2="12"/>
+                        <polyline points="12 5 19 12 12 19"/>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <!-- STEP 2: Options, Tone, Images & Model -->
+              <section id="funnel-step-options" class="funnel-step" data-step-index="2" data-state="unmounted" data-flip-item>
+                <button type="button" class="funnel-summary" data-open-step="2" aria-label="발행 설정 수정">
+                  <span class="funnel-summary-left">
+                    <span class="summary-dot" aria-hidden="true"></span>
+                    <span class="summary-label">발행 설정</span>
+                  </span>
+                  <span class="funnel-summary-right">
+                    <span id="summary-options-value" class="summary-value">임시저장</span>
+                    <span class="summary-edit">수정</span>
+                  </span>
+                </button>
+
+                <div class="funnel-body">
+                  <div class="step-kicker">3 / 4 · 발행 방식 &amp; 스타일</div>
+                  <h2 class="funnel-question"><span class="q-muted">거의 다 왔어요,</span> 어떻게 발행할까요?</h2>
+
+                  <div class="soft-tile-grid">
+                    <div class="soft-tile">
+                      <div class="field">
+                        <label>발행 방식</label>
+                        <div class="seg-group">
+                          <label class="seg-pill"><input type="radio" name="pub-mode" value="draft" checked /> <span>임시저장</span></label>
+                          <label class="seg-pill"><input type="radio" name="pub-mode" value="publish" /> <span>바로 발행</span></label>
+                        </div>
+                      </div>
+
+                      <div id="publish-extra" class="field hidden">
+                        <label>공개 설정</label>
+                        <div class="seg-group">
+                          <label class="seg-pill"><input type="radio" name="visibility" value="public" checked /> <span>전체</span></label>
+                          <label class="seg-pill naver-only-vis"><input type="radio" name="visibility" value="buddy" /> <span>이웃</span></label>
+                          <label class="seg-pill naver-only-vis"><input type="radio" name="visibility" value="mutual_buddy" /> <span>서로이웃</span></label>
+                          <label class="seg-pill"><input type="radio" name="visibility" value="private" /> <span>비공개</span></label>
+                        </div>
+                        <p id="tistory-vis-hint" class="hint hidden">티스토리는 '이웃/서로이웃' 선택 시 전체공개로 적용됩니다.</p>
+                      </div>
+                    </div>
+
+                    <div class="soft-tile">
+                      <div class="field">
+                        <label for="model-input">AI 모델 (선택)</label>
+                        <input id="model-input" type="text" list="model-presets" value="gemini-3.8-flash-low" placeholder="비우면 기본 모델 사용" />
+                        <datalist id="model-presets">
+                          <option value="gemini-3.8-flash-low">빠른 생성 (~20초, 추천)</option>
+                          <option value="gemini-4-argon-low">균형 품질</option>
+                          <option value="gemini-4-neon-low">고품질</option>
+                        </datalist>
+                        <p class="hint">빠른 응답이 필요하면 기본 추천 모델을 유지하세요.</p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="soft-tile">
+                    <div class="field">
+                      <div class="label-row">
+                        <label for="instructions-input">추가 지시사항 / 말투 (선택)</label>
+                        <div class="preset-controls">
+                          <select id="preset-select" class="preset-select" aria-label="지시사항 프리셋 선택">
+                            <option value="">프리셋 선택...</option>
+                          </select>
+                          <button id="save-preset-btn" type="button" class="btn btn-secondary btn-sm">프리셋 저장</button>
+                          <button id="delete-preset-btn" type="button" class="btn btn-secondary btn-sm" disabled>삭제</button>
+                        </div>
+                      </div>
+                      <div id="preset-save-row" class="preset-save-row hidden">
+                        <input id="preset-name-input" type="text" placeholder="프리셋 이름 입력 (예: 10대 인터넷용어 톤)" />
+                        <button id="confirm-save-preset-btn" type="button" class="btn btn-primary btn-sm">저장</button>
+                        <button id="cancel-save-preset-btn" type="button" class="btn btn-secondary btn-sm">취소</button>
+                      </div>
+                      <textarea id="instructions-input" rows="2" placeholder="예: 초보자도 이해하기 쉽게 친근한 말투로, 핵심 요약 포함 (Cmd/Ctrl+Enter로 다음 단계)"></textarea>
+                    </div>
+                  </div>
+
+                  <div class="soft-tile">
+                    <div class="field">
+                      <div class="label-row">
+                        <label>첨부 이미지 (본문 이미지 블록 자동 삽입)</label>
+                        <div class="image-header-controls">
+                          <label class="check-option check-option-sm">
+                            <input id="auto-image-toggle" type="checkbox" />
+                            <span>관련 이미지 자동 첨부</span>
+                          </label>
+                          <select id="auto-image-count" class="auto-image-count" aria-label="자동 첨부 이미지 장수">
+                            <option value="1">1장</option>
+                            <option value="2" selected>2장</option>
+                            <option value="3">3장</option>
+                            <option value="4">4장</option>
+                            <option value="5">5장</option>
+                          </select>
+                          <button id="auto-fetch-images-btn" type="button" class="btn btn-secondary btn-sm">이미지 자동 찾기</button>
+                          <button id="pick-images-btn" type="button" class="btn btn-secondary btn-sm">이미지 추가</button>
+                        </div>
+                      </div>
+                      <div id="image-list" class="image-list">
+                        <span class="muted">첨부된 이미지가 없습니다. 추가하면 본문의 [[IMG:0]] 자리에 정식 이미지 블록으로 업로드됩니다.</span>
+                      </div>
+                      <p class="hint">자동 수집된 외부 이미지는 출처·저작권을 확인한 뒤 사용해 주세요.</p>
+                    </div>
+                  </div>
+
+                  <p id="error-step-options" class="funnel-error hidden" role="status"></p>
+
+                  <div class="step-footer-actions">
+                    <button id="next-step-options-btn" type="button" class="btn btn-primary btn-lg">
+                      <span>다음으로</span>
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                        <line x1="5" y1="12" x2="19" y2="12"/>
+                        <polyline points="12 5 19 12 12 19"/>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <!-- STEP 3: Execute & Progress -->
+              <section id="funnel-step-execute" class="funnel-step" data-step-index="3" data-state="unmounted" data-flip-item>
+                <div class="funnel-body">
+                  <div class="step-kicker">4 / 4 · 자동 생성 &amp; 포스팅</div>
+                  <div class="step-head-inline">
+                    <h2 class="funnel-question"><span class="q-muted">준비됐어요,</span> 바로 시작해 볼까요?</h2>
+                    <span id="publish-platform-badge" class="pill pill-neutral">선택 1개</span>
+                  </div>
+
+                  <div class="action-bar">
+                    <button id="start-btn" type="button" class="btn btn-primary btn-lg">
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <polygon points="6 4 20 12 6 20 6 4"/>
+                      </svg>
+                      <span id="start-btn-label">시작하기 (생성 · 포스팅)</span>
+                    </button>
+                    <button id="generate-only-btn" type="button" class="btn btn-secondary btn-lg">글만 먼저 생성</button>
+                    <button id="cancel-btn" type="button" class="btn btn-danger-soft btn-lg hidden">
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <rect x="6" y="6" width="12" height="12" rx="2"/>
+                      </svg>
+                      <span id="cancel-btn-label">중단</span>
+                    </button>
+                    <span id="publish-status" class="status-inline"></span>
+                  </div>
+
+                  <!-- Always-visible Execution Progress Bar -->
+                  <div id="progress-panel" class="progress-panel" data-state="idle">
+                    <div class="progress-meta-row">
+                      <span id="progress-stage" class="progress-label">대기 중 — 시작하기를 누르면 AI 글 생성과 포스팅이 순서대로 진행됩니다.</span>
+                      <div class="progress-right">
+                        <span id="progress-pct" class="progress-pct">0%</span>
+                        <button id="toggle-log-btn" type="button" class="btn btn-ghost btn-sm" aria-expanded="false">로그 보기</button>
+                      </div>
+                    </div>
+                    <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                      <div id="progress-fill" class="progress-fill"></div>
+                    </div>
+                    <div id="result-banner" class="result-banner hidden">
+                      <div id="result-list" class="result-list"></div>
+                    </div>
+                    <div id="progress-log" class="log-box hidden">진행 상태가 여기에 표시됩니다.</div>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            <!-- Collapsible WYSIWYG Editor Drawer -->
+            <section id="editor-card" class="editor-card" data-flip-item>
+              <div class="editor-summary-bar">
+                <div class="editor-summary-info">
+                  <div class="editor-summary-title-row">
+                    <span class="editor-badge">글 편집</span>
+                    <strong id="editor-summary-title" class="editor-summary-title">작성된 글 없음</strong>
+                    <div id="editor-summary-uploads" class="upload-badges"></div>
+                  </div>
+                  <div id="editor-summary-meta" class="editor-summary-meta">본문 0자 · 더보기를 눌러 내용을 확인하거나 직접 수정할 수 있습니다.</div>
+                </div>
+                <div class="editor-summary-actions">
+                  <button id="save-post-btn" type="button" class="btn btn-secondary btn-sm">보관함에 저장</button>
+                  <button id="toggle-editor-btn" type="button" class="btn btn-secondary btn-sm" aria-expanded="false">
+                    <span id="toggle-editor-label">더보기</span>
+                    <svg class="btn-icon chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <polyline points="6 9 12 15 18 9"/>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <div id="editor-collapsible" class="editor-collapsible hidden">
+                <hr class="divider" />
+
+                <div id="draft-tabs-bar" class="draft-tabs-bar hidden">
+                  <div id="draft-tabs" class="draft-tabs"></div>
+                  <button id="regen-active-draft-btn" type="button" class="btn btn-secondary btn-sm">이 블로그만 다시 생성</button>
+                </div>
+
+                <div class="field">
+                  <label for="post-title">제목</label>
+                  <input id="post-title" type="text" placeholder="생성된 제목 또는 직접 입력" />
+                </div>
+
+                <div class="field">
+                  <label for="post-editor">본문</label>
+                  <div class="editor-shell">
+                    <div id="editor-toolbar" class="editor-toolbar" role="toolbar" aria-label="본문 서식 도구">
+                      <button type="button" class="tool-btn" data-block="H2" title="소제목">H2</button>
+                      <button type="button" class="tool-btn" data-block="H3" title="중제목">H3</button>
+                      <button type="button" class="tool-btn" data-block="P" title="본문 문단">본문</button>
+                      <span class="tool-sep"></span>
+                      <button type="button" class="tool-btn" data-cmd="bold" title="굵게"><strong>B</strong></button>
+                      <button type="button" class="tool-btn" data-cmd="italic" title="기울임"><em>I</em></button>
+                      <button type="button" class="tool-btn" data-cmd="underline" title="밑줄"><u>U</u></button>
+                      <button type="button" class="tool-btn" data-cmd="strikeThrough" title="취소선"><s>S</s></button>
+                      <span class="tool-sep"></span>
+                      <button type="button" class="tool-btn" data-cmd="insertUnorderedList" title="글머리 기호 목록">• 목록</button>
+                      <button type="button" class="tool-btn" data-cmd="insertOrderedList" title="번호 목록">1. 목록</button>
+                      <button type="button" class="tool-btn" data-block="BLOCKQUOTE" title="인용구">인용</button>
+                      <button type="button" class="tool-btn" data-cmd="insertHorizontalRule" title="구분선">구분선</button>
+                      <span class="tool-sep"></span>
+                      <button type="button" class="tool-btn" data-cmd="removeFormat" title="선택 서식 지우기">서식 지우기</button>
+                    </div>
+                    <div
+                      id="post-editor"
+                      class="wysiwyg-editor"
+                      contenteditable="true"
+                      data-placeholder="여기에 본문을 직접 작성하거나 위에서 AI로 글을 생성하세요..."
+                    ></div>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="post-tags">태그 (쉼표로 구분)</label>
+                  <input id="post-tags" type="text" placeholder="예: 개발환경, 맥북, 생산성" />
+                </div>
+              </div>
+            </section>
+          </main>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Start Choice Modal -->
+  <div id="start-choice-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="start-choice-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="start-choice-title">이미 작성된 글이 있습니다</h2>
+        <button id="start-choice-close-btn" type="button" class="btn btn-ghost btn-sm" aria-label="닫기">×</button>
+      </div>
+      <p id="start-choice-desc" class="modal-desc"></p>
+      <div class="modal-actions">
+        <button id="choice-new-post-btn" type="button" class="btn btn-primary">새 글 생성 후 포스팅</button>
+        <button id="choice-publish-existing-btn" type="button" class="btn btn-secondary">현재 글 그대로 포스팅</button>
+        <button id="choice-edit-existing-btn" type="button" class="btn btn-secondary">현재 글 수정하기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generation Scope Modal -->
+  <div id="gen-scope-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="gen-scope-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="gen-scope-title">선택한 블로그에 글을 어떻게 생성할까요?</h2>
+        <button id="gen-scope-close-btn" type="button" class="btn btn-ghost btn-sm" aria-label="닫기">×</button>
+      </div>
+      <p id="gen-scope-desc" class="modal-desc"></p>
+      <div class="modal-actions">
+        <button id="scope-per-blog-btn" type="button" class="btn btn-primary">블로그마다 각자 새 글 · 이미지 생성 (추천)</button>
+        <button id="scope-shared-btn" type="button" class="btn btn-secondary">같은 글 1개로 모두 진행</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="badge-tooltip" class="badge-tooltip hidden" role="tooltip"></div>
+
+  <script src="motion.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
