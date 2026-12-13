@@ -269,6 +269,7 @@
               </button>
             </div>
             <div class="topbar-right" data-tauri-drag-region>
+              <button id="update-pill-btn" type="button" class="pill pill-btn pill-accent hidden" title="새 버전 업데이트 확인 및 설치">업데이트 가능</button>
               <button id="env-status-btn" type="button" class="pill pill-btn pill-ok" title="클릭하여 설치·로그인 환경 점검 열기">
                 환경 정상
               </button>
@@ -1384,6 +1385,28 @@
       </div>
       <img id="si-lightbox-img" class="si-lightbox-img" alt="생성된 이미지 미리보기" />
       <p id="si-lightbox-prompt" class="hint si-lightbox-prompt"></p>
+    </div>
+  </div>
+
+  <div id="update-toast" class="update-toast hidden" role="status" aria-live="polite">
+    <div class="update-toast-head">
+      <div>
+        <div id="update-toast-title" class="update-toast-title">새 버전 업데이트 가능</div>
+        <div id="update-toast-versions" class="update-toast-versions"></div>
+      </div>
+      <button id="update-toast-close-btn" type="button" class="btn btn-ghost btn-sm" aria-label="닫기">×</button>
+    </div>
+    <p id="update-toast-notes" class="update-toast-notes hidden"></p>
+    <div id="update-toast-progress" class="update-toast-progress hidden">
+      <div class="progress-track">
+        <div id="update-toast-progress-fill" class="progress-fill"></div>
+      </div>
+      <div id="update-toast-status" class="update-toast-status">업데이트 준비 중...</div>
+    </div>
+    <p id="update-toast-error" class="update-toast-error hidden"></p>
+    <div class="update-toast-actions">
+      <button id="update-toast-install-btn" type="button" class="btn btn-primary btn-sm">지금 업데이트 및 재시작</button>
+      <button id="update-toast-later-btn" type="button" class="btn btn-secondary btn-sm">나중에</button>
     </div>
   </div>
 

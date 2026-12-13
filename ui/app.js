@@ -186,6 +186,8 @@ const state = {
   stepValidationSeq: 0,
   progressPct: 0,
   onboardingProgressPct: 0,
+  availableUpdate: null,
+  updatingApp: false,
 };
 
 const els = {
@@ -389,6 +391,18 @@ const els = {
   scopePerBlogBtn: document.getElementById("scope-per-blog-btn"),
   scopeSharedBtn: document.getElementById("scope-shared-btn"),
   badgeTooltip: document.getElementById("badge-tooltip"),
+  updatePillBtn: document.getElementById("update-pill-btn"),
+  updateToast: document.getElementById("update-toast"),
+  updateToastTitle: document.getElementById("update-toast-title"),
+  updateToastVersions: document.getElementById("update-toast-versions"),
+  updateToastNotes: document.getElementById("update-toast-notes"),
+  updateToastProgress: document.getElementById("update-toast-progress"),
+  updateToastProgressFill: document.getElementById("update-toast-progress-fill"),
+  updateToastStatus: document.getElementById("update-toast-status"),
+  updateToastError: document.getElementById("update-toast-error"),
+  updateToastInstallBtn: document.getElementById("update-toast-install-btn"),
+  updateToastLaterBtn: document.getElementById("update-toast-later-btn"),
+  updateToastCloseBtn: document.getElementById("update-toast-close-btn"),
 };
 
 // ---------- Theme, Sidebar & View Switching ----------
@@ -5490,6 +5504,110 @@ window.BlogPosterBridge = {
   syncImageProviderUi,
 };
 
+// ---------- In-App Auto Updater ----------
+
+function formatUpdateVersion(ver) {
+  const clean = String(ver || "").trim();
+  if (!clean) return "";
+  return clean.startsWith("v") ? clean : `v${clean}`;
+}
+
+function showUpdateToast() {
+  if (!els.updateToast || !state.availableUpdate) return;
+  const info = state.availableUpdate;
+  const currentVer = formatUpdateVersion(info.current_version);
+  const nextVer = formatUpdateVersion(info.version);
+  els.updateToastTitle.textContent = `새 버전 ${nextVer} 사용 가능`;
+  els.updateToastVersions.textContent = currentVer
+    ? `현재 ${currentVer} → 최신 ${nextVer}`
+    : `최신 ${nextVer}`;
+  const notes = String(info.body || "").trim();
+  if (notes) {
+    els.updateToastNotes.textContent = notes;
+    els.updateToastNotes.classList.remove("hidden");
+  } else {
+    els.updateToastNotes.textContent = "";
+    els.updateToastNotes.classList.add("hidden");
+  }
+  els.updateToastError.classList.add("hidden");
+  els.updateToast.classList.remove("hidden");
+}
+
+function hideUpdateToast() {
+  if (state.updatingApp || !els.updateToast) return;
+  els.updateToast.classList.add("hidden");
+}
+
+async function checkForAppUpdate({ silent = true } = {}) {
+  try {
+    const info = await invoke("check_for_update");
+    if (info?.available && info?.version) {
+      state.availableUpdate = info;
+      if (els.updatePillBtn) {
+        els.updatePillBtn.textContent = `${formatUpdateVersion(info.version)} 업데이트`;
+        els.updatePillBtn.classList.remove("hidden");
+      }
+      showUpdateToast();
+      appendLog(`새 버전 ${formatUpdateVersion(info.version)} 업데이트가 확인되었습니다.`);
+    } else if (!silent) {
+      appendLog("현재 최신 버전을 사용 중입니다.");
+    }
+  } catch (err) {
+    const parsed = parseAppError(err);
+    appendLog(`업데이트 확인 건너뜀: ${parsed.friendly}`);
+    if (!silent) {
+      presentParsedError(err, "업데이트 확인 실패");
+    }
+  }
+}
+
+async function installAppUpdate() {
+  if (state.updatingApp) return;
+  state.updatingApp = true;
+  els.updateToastInstallBtn.disabled = true;
+  els.updateToastLaterBtn.disabled = true;
+  els.updateToastCloseBtn.disabled = true;
+  els.updateToastError.classList.add("hidden");
+  els.updateToastProgress.classList.remove("hidden");
+  els.updateToastProgressFill.style.transform = "scaleX(0)";
+  els.updateToastStatus.textContent = "업데이트 다운로드 준비 중...";
+
+  try {
+    await invoke("install_update");
+  } catch (err) {
+    state.updatingApp = false;
+    els.updateToastInstallBtn.disabled = false;
+    els.updateToastLaterBtn.disabled = false;
+    els.updateToastCloseBtn.disabled = false;
+    const parsed = parseAppError(err);
+    els.updateToastError.textContent = parsed.friendly || "업데이트 설치에 실패했습니다.";
+    els.updateToastError.classList.remove("hidden");
+    appendLog(`업데이트 설치 실패: ${parsed.friendly}`);
+  }
+}
+
+els.updatePillBtn?.addEventListener("click", showUpdateToast);
+els.updateToastInstallBtn?.addEventListener("click", installAppUpdate);
+els.updateToastLaterBtn?.addEventListener("click", hideUpdateToast);
+els.updateToastCloseBtn?.addEventListener("click", hideUpdateToast);
+
+listen("update-progress", (event) => {
+  const payload = event.payload || {};
+  if (payload.finished) {
+    els.updateToastProgressFill.style.transform = "scaleX(1)";
+    els.updateToastStatus.textContent = "설치 완료! 앱을 재시작하는 중...";
+    return;
+  }
+  const pct = typeof payload.percent === "number" ? Math.max(0, Math.min(100, payload.percent)) : null;
+  if (pct !== null) {
+    els.updateToastProgressFill.style.transform = `scaleX(${pct / 100})`;
+    els.updateToastStatus.textContent = `다운로드 중... ${pct}%`;
+  } else if (typeof payload.downloaded === "number") {
+    const mb = (payload.downloaded / (1024 * 1024)).toFixed(1);
+    els.updateToastStatus.textContent = `다운로드 중... ${mb} MB`;
+  }
+});
+
 // ---------- Initial Boot ----------
 
 applyTheme(state.theme);
@@ -5504,3 +5622,4 @@ loadSavedPosts();
 loadImageSettings();
 loadBusinesses();
 runEnvironmentCheck({ autoEnter: true });
+setTimeout(() => void checkForAppUpdate({ silent: true }), 1500);

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tauri::{Emitter, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_updater::UpdaterExt;
 use tokio::sync::Mutex;
 
 pub struct AppState {
@@ -1123,12 +1124,124 @@ async fn pick_images(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     rx.await.map_err(|_| "파일 선택창 응답을 받지 못했습니다.".to_string())
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateInfo {
+    pub available: bool,
+    pub current_version: String,
+    pub version: Option<String>,
+    pub date: Option<String>,
+    pub body: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateProgressPayload {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub percent: Option<u8>,
+    pub finished: bool,
+}
+
+fn compute_update_percent(downloaded: u64, total: Option<u64>) -> Option<u8> {
+    let total = total.filter(|&t| t > 0)?;
+    let pct = ((downloaded.min(total) as u128 * 100) / total as u128) as u8;
+    Some(pct.min(100))
+}
+
+#[tauri::command]
+async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
+    let current_version = app.package_info().version.to_string();
+    let updater = app
+        .updater()
+        .map_err(|e| format!("업데이터 초기화 실패: {}", e))?;
+    let maybe_update = updater
+        .check()
+        .await
+        .map_err(|e| format!("업데이트 확인 실패: {}", e))?;
+
+    match maybe_update {
+        Some(update) => Ok(UpdateInfo {
+            available: true,
+            current_version,
+            version: Some(update.version),
+            date: update.date.map(|d| d.to_string()),
+            body: update.body,
+        }),
+        None => Ok(UpdateInfo {
+            available: false,
+            current_version,
+            version: None,
+            date: None,
+            body: None,
+        }),
+    }
+}
+
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    let updater = app
+        .updater()
+        .map_err(|e| format!("업데이터 초기화 실패: {}", e))?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| format!("업데이트 확인 실패: {}", e))?
+        .ok_or_else(|| "설치할 새 업데이트가 없습니다.".to_string())?;
+
+    let mut downloaded: u64 = 0;
+    let mut last_emitted_bytes: u64 = 0;
+    let mut last_emitted_pct: Option<u8> = None;
+    let app_for_progress = app.clone();
+    let app_for_finish = app.clone();
+
+    update
+        .download_and_install(
+            move |chunk_length, content_length| {
+                let is_start = downloaded == 0;
+                downloaded = downloaded.saturating_add(chunk_length as u64);
+                let pct = compute_update_percent(downloaded, content_length);
+                let bytes_step = downloaded.saturating_sub(last_emitted_bytes) >= 64 * 1024;
+                let pct_changed = pct.is_some() && pct != last_emitted_pct;
+                if is_start || bytes_step || pct_changed {
+                    last_emitted_bytes = downloaded;
+                    last_emitted_pct = pct;
+                    let _ = app_for_progress.emit(
+                        "update-progress",
+                        UpdateProgressPayload {
+                            downloaded,
+                            total: content_length,
+                            percent: pct,
+                            finished: false,
+                        },
+                    );
+                }
+            },
+            move || {
+                let _ = app_for_finish.emit(
+                    "update-progress",
+                    UpdateProgressPayload {
+                        downloaded: 0,
+                        total: None,
+                        percent: Some(100),
+                        finished: true,
+                    },
+                );
+            },
+        )
+        .await
+        .map_err(|e| format!("업데이트 다운로드/설치 실패: {}", e))?;
+
+    app.restart();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
+            check_for_update,
+            install_update,
             check_environment,
             verify_ai_auth,
             open_ai_login,
@@ -1454,5 +1567,13 @@ mod tests {
             manual_blog_input: Some("   ".to_string()),
         });
         assert!(!bad_manual.valid);
+    }
+
+    #[test]
+    fn compute_update_percent_handles_bounds_and_unknown_total() {
+        assert_eq!(compute_update_percent(0, None), None);
+        assert_eq!(compute_update_percent(512, Some(0)), None);
+        assert_eq!(compute_update_percent(50, Some(200)), Some(25));
+        assert_eq!(compute_update_percent(300, Some(200)), Some(100));
     }
 }

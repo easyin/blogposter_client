@@ -4357,3 +4357,77 @@ textarea:focus {
   margin: 0;
   word-break: break-word;
 }
+
+/* ---------- In-App Updater Toast ---------- */
+
+.update-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 95;
+  width: 340px;
+  max-width: calc(100vw - 32px);
+  background: var(--stage-bg);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 18px;
+  padding: 16px;
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.update-toast-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.update-toast-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.update-toast-versions {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.update-toast-notes {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  max-height: 96px;
+  overflow-y: auto;
+  white-space: pre-line;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.update-toast-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-toast-status {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.update-toast-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger-text);
+}
+
+.update-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
