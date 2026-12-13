@@ -1,8 +1,11 @@
+pub mod business;
+pub mod cardnews;
 pub mod cdp;
 pub mod clipboard;
 pub mod env_check;
 pub mod gemini;
 pub mod image_fetch;
+pub mod image_gen;
 pub mod platforms;
 
 use cdp::ChromeManager;
@@ -603,6 +606,233 @@ async fn fetch_web_images(
 }
 
 #[tauri::command]
+async fn load_image_settings() -> Result<image_gen::ImageSettings, String> {
+    tokio::task::spawn_blocking(|| {
+        image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("이미지 설정 불러오기 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn save_image_settings(
+    settings: image_gen::ImageSettings,
+) -> Result<image_gen::ImageSettings, String> {
+    tokio::task::spawn_blocking(move || {
+        image_gen::save_image_settings_to(&env_check::image_settings_file_path(), &settings)
+    })
+    .await
+    .map_err(|e| format!("이미지 설정 저장 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn check_image_provider_balance(
+    provider: String,
+    api_key: Option<String>,
+) -> Result<image_gen::BalanceResult, String> {
+    let settings = tokio::task::spawn_blocking(|| {
+        image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("이미지 설정 불러오기 작업 실패: {}", e))??;
+
+    let prov = provider.trim().to_ascii_lowercase();
+    let key = match api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
+        Some(k) => k,
+        None => match prov.as_str() {
+            "deapi" => settings.deapi_api_key,
+            "kie" => settings.kie_api_key,
+            _ => String::new(),
+        },
+    };
+
+    match prov.as_str() {
+        "deapi" => image_gen::fetch_deapi_balance(&key).await,
+        "kie" => image_gen::fetch_kie_balance(&key).await,
+        other => Err(format!(
+            "INVALID_INPUT|잔액 조회를 지원하지 않는 플랫폼입니다: {}",
+            other
+        )),
+    }
+}
+
+#[tauri::command]
+async fn list_image_models(provider: String) -> Result<Vec<image_gen::ImageModelInfo>, String> {
+    let prov = provider.trim().to_ascii_lowercase();
+    match prov.as_str() {
+        "deapi" => {
+            let settings = tokio::task::spawn_blocking(|| {
+                image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+            })
+            .await
+            .map_err(|e| format!("이미지 설정 불러오기 작업 실패: {}", e))??;
+            let key_opt = if settings.deapi_api_key.trim().is_empty() {
+                None
+            } else {
+                Some(settings.deapi_api_key)
+            };
+            Ok(image_gen::fetch_deapi_models(key_opt.as_deref()).await)
+        }
+        "kie" => Ok(image_gen::kie_models()),
+        "antigravity" => Ok(vec![image_gen::ImageModelInfo {
+            id: "antigravity-cli".to_string(),
+            name: "Antigravity CLI (내장 이미지 생성)".to_string(),
+            description: "API 키 없이 agy 에이전트가 직접 이미지 생성".to_string(),
+            default_width: 1024,
+            default_height: 768,
+            default_steps: 1,
+            default_guidance: None,
+            approx_price_usd: Some(0.0),
+            approx_credits: None,
+            price_display: "무료 (Antigravity 계정 할당량 사용)".to_string(),
+            supports_img2img: true,
+        }]),
+        other => Err(format!(
+            "INVALID_INPUT|지원하지 않는 이미지 플랫폼입니다: {}",
+            other
+        )),
+    }
+}
+
+#[tauri::command]
+async fn get_image_model_price(
+    provider: String,
+    model: String,
+    width: Option<u32>,
+    height: Option<u32>,
+    steps: Option<u32>,
+    guidance: Option<f64>,
+) -> Result<image_gen::ModelPriceResult, String> {
+    let prov = provider.trim().to_ascii_lowercase();
+    match prov.as_str() {
+        "deapi" => {
+            let settings = tokio::task::spawn_blocking(|| {
+                image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+            })
+            .await
+            .map_err(|e| format!("이미지 설정 불러오기 작업 실패: {}", e))??;
+            let key_opt = if settings.deapi_api_key.trim().is_empty() {
+                None
+            } else {
+                Some(settings.deapi_api_key)
+            };
+            Ok(image_gen::fetch_deapi_price(
+                key_opt.as_deref(),
+                &model,
+                width.unwrap_or(1024),
+                height.unwrap_or(768),
+                steps.unwrap_or(4),
+                guidance,
+            )
+            .await)
+        }
+        "kie" => Ok(image_gen::kie_model_price(&model)),
+        "antigravity" => Ok(image_gen::ModelPriceResult {
+            provider: "antigravity".to_string(),
+            model: "antigravity-cli".to_string(),
+            unit_price_usd: Some(0.0),
+            unit_credits: None,
+            display: "무료 (Antigravity 계정 할당량 사용)".to_string(),
+            live: false,
+            note: Some("별도 API 과금 없이 agy CLI 에이전트 할당량으로 생성합니다.".to_string()),
+        }),
+        other => Err(format!(
+            "INVALID_INPUT|단가 조회를 지원하지 않는 플랫폼입니다: {}",
+            other
+        )),
+    }
+}
+
+#[tauri::command]
+async fn generate_ai_images(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    provider: String,
+    model: Option<String>,
+    prompts: Vec<image_gen::ImagePromptInput>,
+) -> Result<Vec<image_gen::GeneratedImageResult>, String> {
+    let settings = tokio::task::spawn_blocking(|| {
+        image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("이미지 설정 불러오기 작업 실패: {}", e))??;
+
+    let agy_path = if provider.trim().eq_ignore_ascii_case("antigravity") {
+        let env = check_env_async().await?;
+        env.ai_cli.path
+    } else {
+        None
+    };
+
+    let app_handle = app.clone();
+    let on_progress = move |msg: &str| {
+        let _ = app_handle.emit("image-progress", msg);
+    };
+
+    run_cancellable(
+        &state.cancel_gen,
+        image_gen::generate_images_batch(
+            &provider,
+            model.as_deref(),
+            &prompts,
+            &settings,
+            agy_path.as_deref(),
+            &on_progress,
+        ),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn load_businesses() -> Result<Vec<business::BusinessProfile>, String> {
+    tokio::task::spawn_blocking(|| {
+        business::load_businesses_from(&env_check::businesses_file_path())
+    })
+    .await
+    .map_err(|e| format!("업체정보 불러오기 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn upsert_business(
+    profile: business::BusinessProfile,
+) -> Result<business::BusinessProfile, String> {
+    tokio::task::spawn_blocking(move || {
+        business::upsert_business_in(&env_check::businesses_file_path(), profile)
+    })
+    .await
+    .map_err(|e| format!("업체정보 저장 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn delete_business(id: String) -> Result<Vec<business::BusinessProfile>, String> {
+    tokio::task::spawn_blocking(move || {
+        business::delete_business_in(
+            &env_check::businesses_file_path(),
+            &env_check::business_images_dir(),
+            &id,
+        )
+    })
+    .await
+    .map_err(|e| format!("업체정보 삭제 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn import_business_images(
+    business_id: String,
+    paths: Vec<String>,
+) -> Result<Vec<business::ImportedBusinessImage>, String> {
+    tokio::task::spawn_blocking(move || {
+        business::import_business_images_into(
+            &env_check::business_images_dir(),
+            &business_id,
+            &paths,
+        )
+    })
+    .await
+    .map_err(|e| format!("업체 이미지 가져오기 작업 실패: {}", e))?
+}
+
+#[tauri::command]
 async fn read_image_thumbnail(path: String) -> Result<String, String> {
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
@@ -616,6 +846,263 @@ async fn read_image_thumbnail(path: String) -> Result<String, String> {
     })
     .await
     .map_err(|e| format!("썸네일 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn load_cardnews_config() -> Result<cardnews::CardNewsConfigResponse, String> {
+    tokio::task::spawn_blocking(|| {
+        cardnews::load_cardnews_config_from(&env_check::cardnews_config_file_path())
+    })
+    .await
+    .map_err(|e| format!("카드뉴스 설정 불러오기 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn save_cardnews_config(
+    config: cardnews::CardNewsConfig,
+) -> Result<cardnews::CardNewsConfigResponse, String> {
+    tokio::task::spawn_blocking(move || {
+        cardnews::save_cardnews_config_to(&env_check::cardnews_config_file_path(), config)
+    })
+    .await
+    .map_err(|e| format!("카드뉴스 설정 저장 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn load_cardnews_decks() -> Result<Vec<cardnews::CardNewsDeck>, String> {
+    tokio::task::spawn_blocking(|| {
+        cardnews::load_decks_from(&env_check::cardnews_decks_file_path())
+    })
+    .await
+    .map_err(|e| format!("카드뉴스 보관함 불러오기 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn upsert_cardnews_deck(
+    deck: cardnews::CardNewsDeck,
+) -> Result<cardnews::CardNewsDeck, String> {
+    tokio::task::spawn_blocking(move || {
+        cardnews::upsert_deck_in(&env_check::cardnews_decks_file_path(), deck)
+    })
+    .await
+    .map_err(|e| format!("카드뉴스 저장 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn delete_cardnews_deck(id: String) -> Result<Vec<cardnews::CardNewsDeck>, String> {
+    tokio::task::spawn_blocking(move || {
+        cardnews::delete_deck_in(
+            &env_check::cardnews_decks_file_path(),
+            &env_check::cardnews_images_dir(),
+            &id,
+        )
+    })
+    .await
+    .map_err(|e| format!("카드뉴스 삭제 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn draft_cardnews_mode(
+    state: State<'_, AppState>,
+    req: cardnews::DraftCardNewsModeRequest,
+) -> Result<cardnews::CardNewsModeDraft, String> {
+    let env = check_env_async().await?;
+    let agy_path = env
+        .ai_cli
+        .path
+        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
+    let config = tokio::task::spawn_blocking(|| {
+        cardnews::load_cardnews_config_from(&env_check::cardnews_config_file_path())
+    })
+    .await
+    .map_err(|e| format!("카드뉴스 설정 불러오기 작업 실패: {}", e))??;
+
+    run_cancellable(
+        &state.cancel_gen,
+        cardnews::draft_cardnews_mode(&agy_path, &req, &config),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn plan_cardnews_deck(
+    state: State<'_, AppState>,
+    req: cardnews::PlanCardNewsRequest,
+) -> Result<cardnews::PlanCardNewsResponse, String> {
+    let env = check_env_async().await?;
+    let agy_path = env
+        .ai_cli
+        .path
+        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
+    let config = tokio::task::spawn_blocking(|| {
+        cardnews::load_cardnews_config_from(&env_check::cardnews_config_file_path())
+    })
+    .await
+    .map_err(|e| format!("카드뉴스 설정 불러오기 작업 실패: {}", e))??;
+
+    run_cancellable(
+        &state.cancel_gen,
+        cardnews::plan_cardnews_deck(&agy_path, &req, &config),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn split_cardnews_series(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    req: cardnews::SplitSeriesRequest,
+) -> Result<cardnews::SplitSeriesResponse, String> {
+    let env = check_env_async().await?;
+    let agy_path = env
+        .ai_cli
+        .path
+        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
+    let config = tokio::task::spawn_blocking(|| {
+        cardnews::load_cardnews_config_from(&env_check::cardnews_config_file_path())
+    })
+    .await
+    .map_err(|e| format!("카드뉴스 설정 불러오기 작업 실패: {}", e))??;
+
+    let app_handle = app.clone();
+    let on_progress = move |prog: cardnews::SeriesSplitProgress| {
+        let _ = app_handle.emit("cardnews-series-progress", prog);
+    };
+
+    run_cancellable(
+        &state.cancel_gen,
+        cardnews::split_cardnews_series(&agy_path, &req, &config, &on_progress),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn generate_cardnews_slides(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    req: cardnews::GenerateCardSlidesRequest,
+) -> Result<Vec<cardnews::CardSlideGeneratedItem>, String> {
+    let settings = tokio::task::spawn_blocking(|| {
+        image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("이미지 설정 불러오기 작업 실패: {}", e))??;
+
+    let agy_path = if req.provider.trim().eq_ignore_ascii_case("antigravity") {
+        let env = check_env_async().await?;
+        env.ai_cli.path
+    } else {
+        None
+    };
+
+    let app_handle = app.clone();
+    let on_progress = move |prog: cardnews::CardSlideProgress| {
+        let _ = app_handle.emit("cardnews-progress", prog);
+    };
+
+    run_cancellable(
+        &state.cancel_gen,
+        cardnews::generate_cardnews_slides(
+            &req,
+            &settings,
+            agy_path.as_deref(),
+            &env_check::cardnews_images_dir(),
+            &on_progress,
+        ),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn review_cardnews_consistency(
+    state: State<'_, AppState>,
+    deck: cardnews::CardNewsDeck,
+    model: Option<String>,
+    focus_indices: Option<Vec<usize>>,
+) -> Result<cardnews::ConsistencyReport, String> {
+    let env = check_env_async().await?;
+    let agy_path = env
+        .ai_cli
+        .path
+        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
+
+    run_cancellable(
+        &state.cancel_gen,
+        cardnews::review_cardnews_consistency(
+            &agy_path,
+            &deck,
+            model.as_deref(),
+            &env_check::cardnews_images_dir(),
+            focus_indices.as_deref().unwrap_or(&[]),
+        ),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn pick_export_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_folder(move |folder| {
+        let path = folder
+            .and_then(|f| f.into_path().ok())
+            .map(|p| p.to_string_lossy().to_string());
+        let _ = tx.send(path);
+    });
+    rx.await
+        .map_err(|_| "폴더 선택창 응답을 받지 못했습니다.".to_string())
+}
+
+#[tauri::command]
+async fn import_cardnews_ref_images(
+    deck_id: String,
+    paths: Vec<String>,
+) -> Result<Vec<business::ImportedBusinessImage>, String> {
+    tokio::task::spawn_blocking(move || {
+        business::import_business_images_into(
+            &env_check::cardnews_images_dir().join(cardnews::sanitize_id(&deck_id)),
+            "refs",
+            &paths,
+        )
+    })
+    .await
+    .map_err(|e| format!("카드뉴스 참고 이미지 가져오기 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn export_cardnews_files(
+    dest_dir: String,
+    files: Vec<cardnews::ExportFilePayload>,
+    caption_text: Option<String>,
+) -> Result<cardnews::ExportResult, String> {
+    tokio::task::spawn_blocking(move || {
+        cardnews::export_cardnews_files_to(
+            Path::new(dest_dir.trim()),
+            &files,
+            caption_text.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("카드뉴스 내보내기 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn open_folder_path(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || cardnews::open_directory_in_os(Path::new(path.trim())))
+        .await
+        .map_err(|e| format!("폴더 열기 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn read_image_data_url(path: String) -> Result<String, String> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("이미지 경로가 비어 있습니다.".to_string());
+    }
+    tokio::task::spawn_blocking(move || {
+        cardnews::read_app_image_data_url(Path::new(&trimmed), &env_check::app_data_dir())
+    })
+    .await
+    .map_err(|e| format!("이미지 불러오기 작업 실패: {}", e))?
 }
 
 #[tauri::command]
@@ -660,8 +1147,33 @@ pub fn run() {
             open_external_url,
             open_in_dedicated_chrome,
             fetch_web_images,
+            load_image_settings,
+            save_image_settings,
+            check_image_provider_balance,
+            list_image_models,
+            get_image_model_price,
+            generate_ai_images,
+            load_businesses,
+            upsert_business,
+            delete_business,
+            import_business_images,
             read_image_thumbnail,
-            validate_funnel_step
+            validate_funnel_step,
+            load_cardnews_config,
+            save_cardnews_config,
+            load_cardnews_decks,
+            upsert_cardnews_deck,
+            delete_cardnews_deck,
+            draft_cardnews_mode,
+            plan_cardnews_deck,
+            split_cardnews_series,
+            generate_cardnews_slides,
+            review_cardnews_consistency,
+            pick_export_folder,
+            import_cardnews_ref_images,
+            export_cardnews_files,
+            open_folder_path,
+            read_image_data_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

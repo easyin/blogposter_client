@@ -70,6 +70,41 @@ pub fn fetched_images_dir() -> PathBuf {
     app_data_dir().join("fetched-images")
 }
 
+/// Returns the path where image generation provider settings and API keys are persisted.
+pub fn image_settings_file_path() -> PathBuf {
+    app_data_dir().join("image_settings.json")
+}
+
+/// Returns the directory where AI-generated images are stored locally.
+pub fn generated_images_dir() -> PathBuf {
+    app_data_dir().join("generated-images")
+}
+
+/// Returns the path where saved business profiles are persisted.
+pub fn businesses_file_path() -> PathBuf {
+    app_data_dir().join("businesses.json")
+}
+
+/// Returns the directory where business reference images are stored locally.
+pub fn business_images_dir() -> PathBuf {
+    app_data_dir().join("business-images")
+}
+
+/// Returns the path where saved card news decks are persisted.
+pub fn cardnews_decks_file_path() -> PathBuf {
+    app_data_dir().join("cardnews_decks.json")
+}
+
+/// Returns the path where card news modes and custom specs are persisted.
+pub fn cardnews_config_file_path() -> PathBuf {
+    app_data_dir().join("cardnews_config.json")
+}
+
+/// Returns the directory where generated card news slide images are stored locally.
+pub fn cardnews_images_dir() -> PathBuf {
+    app_data_dir().join("cardnews-images")
+}
+
 pub fn check_environment() -> EnvStatus {
     let os = current_os_name();
     let profile = dedicated_profile_dir();

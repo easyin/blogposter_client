@@ -55,3 +55,46 @@ test("flipGroup computes First-to-Last delta and invokes GPU transform animation
   assert.equal(newCall.keyframes[0].opacity, 0);
   assert.equal(newCall.keyframes.at(-1).opacity, 1);
 });
+
+test("animateExit clears forwards fill after onDone and cancels cleanly when superseded", () => {
+  const events = [];
+  const createMockEl = () => ({
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 240 }),
+    animate: (_keyframes, options) => {
+      const anim = {
+        options,
+        onfinish: null,
+        oncancel: null,
+        cancel() {
+          events.push("cancel");
+          if (typeof this.oncancel === "function") this.oncancel();
+        },
+      };
+      return anim;
+    },
+  });
+
+  // 1. animateExit calls onDone before cancelling to release fill: "forwards"
+  const el1 = createMockEl();
+  let exitAnim;
+  const origAnimate1 = el1.animate;
+  el1.animate = (kf, opts) => {
+    exitAnim = origAnimate1(kf, opts);
+    return exitAnim;
+  };
+  motion.animateExit(el1, () => events.push("onDone"));
+  assert.equal(exitAnim.options.fill, "forwards");
+  exitAnim.onfinish();
+  assert.deepEqual(events, ["onDone", "cancel"]);
+
+  // 2. Superseded by springAnimate while animateExit is in flight -> stale onDone must not run
+  events.length = 0;
+  let staleCalled = false;
+  const el2 = createMockEl();
+  motion.animateExit(el2, () => {
+    staleCalled = true;
+  });
+  motion.springAnimate(el2, { fromOpacity: 0, toOpacity: 1, preset: "pop" });
+  assert.equal(staleCalled, false);
+  assert.deepEqual(events, ["cancel"]);
+});

@@ -126,22 +126,52 @@
   <!-- 2. Main Workspace View -->
   <div id="workspace-view" class="workspace-view hidden">
     <div id="workspace-body" class="app-frame workspace-body">
-      <!-- Minimalist Left Icon Rail over Aero Vibrancy -->
-      <nav class="icon-rail" aria-label="빠른 도구" data-tauri-drag-region>
+      <!-- Minimalist Studio Rail over Aero Vibrancy -->
+      <nav class="icon-rail" aria-label="스튜디오 메뉴" data-tauri-drag-region>
         <div class="rail-top" data-tauri-drag-region>
-          <button id="new-post-btn" type="button" class="rail-btn rail-btn-primary" title="새 글 시작" aria-label="새 글 시작">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
-              <line x1="12" y1="5" x2="12" y2="19"/>
-              <line x1="5" y1="12" x2="19" y2="12"/>
+          <button id="nav-studio-blog" type="button" class="rail-btn rail-nav-btn active" title="블로그 자동 포스팅" aria-label="블로그">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 20h9"/>
+              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
             </svg>
+            <span class="rail-label">블로그</span>
           </button>
-          <button id="sidebar-toggle-btn" type="button" class="rail-btn" title="작성한 글 보관함 열기/닫기" aria-label="작성한 글 보관함 열기/닫기" aria-expanded="true">
+          <button id="nav-studio-cardnews" type="button" class="rail-btn rail-nav-btn" title="카드뉴스 스튜디오" aria-label="카드뉴스 스튜디오">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="14" height="14" rx="2.5"/>
+              <path d="M8 20h10a2.5 2.5 0 0 0 2.5-2.5V8"/>
+            </svg>
+            <span class="rail-label">카드뉴스</span>
+          </button>
+          <button id="nav-studio-single-image" type="button" class="rail-btn rail-nav-btn" title="단일 이미지 생성" aria-label="단일 이미지 생성">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2.5"/>
+              <circle cx="8.5" cy="8.5" r="1.5"/>
+              <polyline points="21 15 16 10 5 21"/>
+            </svg>
+            <span class="rail-label">이미지 생성</span>
+          </button>
+          <button id="business-tab-btn" type="button" class="rail-btn rail-nav-btn" title="내 업체정보 관리" aria-label="내 업체정보 관리">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 9l2-5h14l2 5"/>
+              <path d="M3 9a2 2 0 0 0 4 0 2 2 0 0 0 4 0 2 2 0 0 0 4 0 2 2 0 0 0 4 0"/>
+              <path d="M5 11v9a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-9"/>
+              <path d="M10 21v-6h4v6"/>
+            </svg>
+            <span class="rail-label">업체정보</span>
+            <span id="business-nav-count" class="rail-count-pill">0</span>
+          </button>
+        </div>
+
+        <div class="rail-bottom" data-tauri-drag-region>
+          <button id="sidebar-toggle-btn" type="button" class="rail-btn rail-nav-btn" title="작성한 글 보관함 열기/닫기" aria-label="작성한 글 보관함 열기/닫기" aria-expanded="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="3" y="4" width="18" height="16" rx="3"/>
               <line x1="9" y1="4" x2="9" y2="20"/>
             </svg>
+            <span class="rail-label">보관함</span>
           </button>
-          <button id="theme-toggle-btn" type="button" class="rail-btn" title="라이트/다크 테마 전환" aria-label="라이트/다크 테마 전환">
+          <button id="theme-toggle-btn" type="button" class="rail-btn rail-nav-btn" title="라이트/다크 테마 전환" aria-label="라이트/다크 테마 전환">
             <svg id="theme-icon-sun" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
               <circle cx="12" cy="12" r="4"/>
               <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>
@@ -149,32 +179,75 @@
             <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
             </svg>
+            <span class="rail-label">테마</span>
           </button>
-        </div>
-
-        <div class="rail-bottom" data-tauri-drag-region>
+          <button id="settings-btn" type="button" class="rail-btn rail-nav-btn" title="이미지 API 설정 및 잔액" aria-label="이미지 API 설정 및 잔액">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+            <span class="rail-label">API 설정</span>
+            <span id="api-status-dot" class="rail-dot-live hidden" aria-hidden="true"></span>
+          </button>
           <div class="brand-badge brand-badge-rail" title="BlogPoster" aria-hidden="true">B</div>
         </div>
       </nav>
 
-      <!-- Translucent Aero Glass Sidebar: Saved Posts CRUD & Upload Icons -->
-      <aside id="posts-sidebar" class="posts-sidebar" aria-label="작성한 글 보관함">
-        <div class="sidebar-head" data-tauri-drag-region>
-          <div class="sidebar-title-wrap" data-tauri-drag-region>
-            <h2 data-tauri-drag-region>작성한 글</h2>
-            <span id="posts-count" class="count-badge">0</span>
+      <!-- Translucent Aero Glass Sidebar: Blog Posts & Card News Decks -->
+      <aside id="posts-sidebar" class="posts-sidebar" aria-label="콘텐츠 보관함">
+        <div id="blog-sidebar-pane" class="sidebar-pane">
+          <div class="sidebar-head" data-tauri-drag-region>
+            <div class="sidebar-title-wrap" data-tauri-drag-region>
+              <h2 data-tauri-drag-region>작성한 글</h2>
+              <span id="posts-count" class="count-badge">0</span>
+            </div>
           </div>
+
+          <button id="new-post-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 글 작성 시작" aria-label="새 글 작성">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+            <span>새 글 작성</span>
+          </button>
+
+          <div class="sidebar-search">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input id="post-search-input" type="text" placeholder="제목 또는 주제 검색..." aria-label="저장된 글 검색" />
+          </div>
+
+          <div id="posts-list" class="posts-list"></div>
         </div>
 
-        <div class="sidebar-search">
-          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="11" cy="11" r="8"/>
-            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-          </svg>
-          <input id="post-search-input" type="text" placeholder="제목 또는 주제 검색..." aria-label="저장된 글 검색" />
-        </div>
+        <div id="cardnews-sidebar-pane" class="sidebar-pane hidden">
+          <div class="sidebar-head" data-tauri-drag-region>
+            <div class="sidebar-title-wrap" data-tauri-drag-region>
+              <h2 data-tauri-drag-region>제작한 카드뉴스</h2>
+              <span id="cn-decks-count" class="count-badge">0</span>
+            </div>
+          </div>
 
-        <div id="posts-list" class="posts-list"></div>
+          <button id="cn-new-deck-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 카드뉴스 만들기" aria-label="새 카드뉴스">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+            <span>새 카드뉴스</span>
+          </button>
+
+          <div class="sidebar-search">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input id="cn-deck-search-input" type="text" placeholder="카드뉴스 제목·주제 검색..." aria-label="저장된 카드뉴스 검색" />
+          </div>
+
+          <div id="cn-decks-list" class="posts-list"></div>
+        </div>
       </aside>
 
       <!-- Rounded Luminous Main Stage -->
@@ -183,13 +256,17 @@
         <div class="stage-content">
           <header class="topbar" data-tauri-drag-region>
             <div class="topbar-left" data-tauri-drag-region>
-              <div class="model-chip" id="topbar-model-pill" title="현재 선택된 AI 모델">
-                <span class="model-chip-spark" aria-hidden="true">✦</span>
-                <span id="topbar-model-label">gemini-3.8-flash-low</span>
-              </div>
+              <span id="topbar-section-title" class="topbar-section-title" data-tauri-drag-region>블로그 스튜디오</span>
             </div>
             <div class="topbar-center" data-tauri-drag-region>
-              <span class="topbar-title" data-tauri-drag-region>BlogPoster Studio</span>
+              <button type="button" class="model-chip model-chip-btn" id="topbar-model-pill" title="글 생성 AI 모델 (클릭하여 설정)">
+                <span class="model-chip-spark" aria-hidden="true">✦</span>
+                <span id="topbar-model-label">gemini-4-hydrogen-low</span>
+              </button>
+              <button type="button" class="model-chip model-chip-btn" id="topbar-image-pill" title="이미지 생성 플랫폼 및 API 설정">
+                <span class="model-chip-spark" aria-hidden="true">🖼</span>
+                <span id="topbar-image-label">Antigravity CLI</span>
+              </button>
             </div>
             <div class="topbar-right" data-tauri-drag-region>
               <button id="env-status-btn" type="button" class="pill pill-btn pill-ok" title="클릭하여 설치·로그인 환경 점검 열기">
@@ -281,6 +358,13 @@
                           <polyline points="12 5 19 12 12 19"/>
                         </svg>
                       </button>
+                    </div>
+                    <div class="composer-business-row">
+                      <label for="post-business-select" class="composer-business-label">기초자료 업체</label>
+                      <select id="post-business-select" class="composer-business-select" aria-label="글 작성 기초자료 업체 선택">
+                        <option value="">선택 안 함 (일반 주제로 작성)</option>
+                      </select>
+                      <button id="manage-business-shortcut-btn" type="button" class="btn btn-ghost btn-sm">업체 관리 →</button>
                     </div>
                     <div class="composer-chips">
                       <button type="button" class="chip-pill quick-topic-chip" data-topic="맥북 개발 환경 깔끔하게 세팅하는 방법">💻 맥북 개발 세팅</button>
@@ -388,11 +472,12 @@
                     <div class="soft-tile">
                       <div class="field">
                         <label for="model-input">AI 모델 (선택)</label>
-                        <input id="model-input" type="text" list="model-presets" value="gemini-3.8-flash-low" placeholder="비우면 기본 모델 사용" />
+                        <input id="model-input" type="text" list="model-presets" value="gemini-4-hydrogen-low" placeholder="비우면 기본 모델 사용" />
                         <datalist id="model-presets">
-                          <option value="gemini-3.8-flash-low">빠른 생성 (~20초, 추천)</option>
-                          <option value="gemini-4-argon-low">균형 품질</option>
+                          <option value="gemini-4-hydrogen-low">빠른 생성 (추천)</option>
+                          <option value="gemini-4-carbon-low">균형 품질</option>
                           <option value="gemini-4-neon-low">고품질</option>
+                          <option value="claude-sonnet-5-5-low">Claude Sonnet</option>
                         </datalist>
                         <p class="hint">빠른 응답이 필요하면 기본 추천 모델을 유지하세요.</p>
                       </div>
@@ -436,14 +521,63 @@
                             <option value="4">4장</option>
                             <option value="5">5장</option>
                           </select>
-                          <button id="auto-fetch-images-btn" type="button" class="btn btn-secondary btn-sm">이미지 자동 찾기</button>
+                          <button id="auto-fetch-images-btn" type="button" class="btn btn-secondary btn-sm">AI 이미지 생성</button>
                           <button id="pick-images-btn" type="button" class="btn btn-secondary btn-sm">이미지 추가</button>
                         </div>
                       </div>
+
+                      <div class="image-gen-bar">
+                        <div class="image-gen-grid">
+                          <div class="image-gen-field">
+                            <label for="image-provider-select" class="image-gen-label">이미지 플랫폼</label>
+                            <div class="image-gen-inline">
+                              <select id="image-provider-select" class="image-gen-select" aria-label="이미지 생성 플랫폼 선택">
+                                <option value="deapi">deAPI (설정에서 API 키 필요)</option>
+                                <option value="kie">Kie.ai (설정에서 API 키 필요)</option>
+                                <option value="antigravity">Antigravity CLI (내장)</option>
+                                <option value="web">웹 이미지 검색 (Bing/Wikimedia)</option>
+                              </select>
+                              <button id="open-image-settings-btn" type="button" class="btn btn-secondary btn-sm">API 키·잔액</button>
+                            </div>
+                          </div>
+
+                          <div id="image-model-row" class="image-gen-field">
+                            <label for="image-model-select" class="image-gen-label">이미지 모델 &amp; 단가</label>
+                            <div class="image-gen-inline">
+                              <select id="image-model-select" class="image-model-select" aria-label="이미지 생성 모델 선택"></select>
+                              <button id="refresh-models-btn" type="button" class="btn btn-ghost btn-sm" title="모델 목록·단가 새로고침">↻</button>
+                            </div>
+                            <div id="image-price-bar" class="image-price-bar">
+                              <span id="image-price-text" class="image-price-badge">단가 확인 중...</span>
+                              <span id="image-price-note" class="image-price-note"></span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div id="business-img-ref-row" class="image-gen-ref-row">
+                          <div id="business-ref-empty-hint" class="business-ref-empty">
+                            <span>등록된 업체 사진으로 <strong>img2img</strong> 생성을 원하면 기초자료 업체를 선택하세요.</span>
+                            <button id="business-ref-go-btn" type="button" class="btn btn-ghost btn-sm">업체 관리 →</button>
+                          </div>
+                          <div id="business-ref-active-bar" class="business-ref-active hidden">
+                            <label for="options-business-select" class="image-gen-label">업체 참고</label>
+                            <select id="options-business-select" class="image-gen-select" aria-label="이미지 생성용 업체 선택">
+                              <option value="">업체 미선택</option>
+                            </select>
+                            <select id="image-ref-mode-select" class="image-gen-select" aria-label="업체 이미지 참고 방식">
+                              <option value="auto">자동 판단 (txt2img + img2img)</option>
+                              <option value="always_img2img">항상 업체 이미지 img2img</option>
+                              <option value="txt2img_only">텍스트만 참고 (txt2img)</option>
+                            </select>
+                            <span id="business-ref-summary" class="image-price-note"></span>
+                          </div>
+                        </div>
+                      </div>
+
                       <div id="image-list" class="image-list">
                         <span class="muted">첨부된 이미지가 없습니다. 추가하면 본문의 [[IMG:0]] 자리에 정식 이미지 블록으로 업로드됩니다.</span>
                       </div>
-                      <p class="hint">자동 수집된 외부 이미지는 출처·저작권을 확인한 뒤 사용해 주세요.</p>
+                      <p id="image-source-hint" class="hint">글 생성 후 문맥에 맞는 이미지 프롬프트를 만들어 선택한 플랫폼으로 자연스럽게 이미지를 생성·삽입합니다.</p>
                     </div>
                   </div>
 
@@ -517,12 +651,13 @@
                     <strong id="editor-summary-title" class="editor-summary-title">작성된 글 없음</strong>
                     <div id="editor-summary-uploads" class="upload-badges"></div>
                   </div>
-                  <div id="editor-summary-meta" class="editor-summary-meta">본문 0자 · 더보기를 눌러 내용을 확인하거나 직접 수정할 수 있습니다.</div>
+                  <div id="editor-summary-meta" class="editor-summary-meta">본문 0자 · 글·이미지 보기를 눌러 내용을 확인하거나 직접 수정할 수 있습니다.</div>
+                  <div id="editor-summary-thumbs" class="editor-summary-thumbs hidden"></div>
                 </div>
                 <div class="editor-summary-actions">
                   <button id="save-post-btn" type="button" class="btn btn-secondary btn-sm">보관함에 저장</button>
                   <button id="toggle-editor-btn" type="button" class="btn btn-secondary btn-sm" aria-expanded="false">
-                    <span id="toggle-editor-label">더보기</span>
+                    <span id="toggle-editor-label">글·이미지 보기</span>
                     <svg class="btn-icon chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                       <polyline points="6 9 12 15 18 9"/>
                     </svg>
@@ -579,6 +714,454 @@
               </div>
             </section>
           </main>
+
+          <!-- Business Profiles Management View -->
+          <section id="business-view" class="business-view hidden" aria-label="내 업체정보 관리">
+            <div class="business-header">
+              <div>
+                <h2 class="business-title">내 업체정보 관리</h2>
+                <p class="subtitle">사업장별 소개 텍스트와 참고 이미지를 등록하면 글·이미지(img2img 포함) 생성의 기초자료로 자동 활용됩니다.</p>
+              </div>
+              <button id="new-business-btn" type="button" class="btn btn-primary btn-sm">+ 새 업체 등록</button>
+            </div>
+
+            <div class="business-layout">
+              <div class="business-list-pane">
+                <div class="business-pane-title">등록된 사업장</div>
+                <div id="business-list" class="business-list"></div>
+              </div>
+
+              <div class="business-editor-pane">
+                <div class="business-editor-head">
+                  <h3 id="biz-form-title">새 업체 등록</h3>
+                  <div class="row-actions">
+                    <button id="biz-use-for-post-btn" type="button" class="btn btn-secondary btn-sm hidden">이 업체로 새 글 쓰기 →</button>
+                    <button id="biz-delete-btn" type="button" class="btn btn-danger-soft btn-sm hidden">업체 삭제</button>
+                    <button id="biz-save-btn" type="button" class="btn btn-primary btn-sm">업체정보 저장</button>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <label for="biz-name-input">업체명 *</label>
+                  <input id="biz-name-input" type="text" placeholder="예: 연남동 스페셜티 로스터리" />
+                </div>
+
+                <div class="field">
+                  <label for="biz-category-input">업종 / 한 줄 소개</label>
+                  <input id="biz-category-input" type="text" placeholder="예: 직접 로스팅 원두와 말차 디저트를 파는 카페" />
+                </div>
+
+                <div class="field">
+                  <label for="biz-description-input">상세 정보 (메뉴, 특징, 위치, 운영 포인트 등 기초자료)</label>
+                  <textarea id="biz-description-input" rows="7" placeholder="글 생성 시 참고할 사실 정보(대표 메뉴, 강점, 분위기, 추천 타겟, 위치, 주차 여부 등)를 자유롭게 적어주세요."></textarea>
+                </div>
+
+                <div class="field">
+                  <div class="label-row">
+                    <label>업체 참고 이미지 (img2img 기초자료)</label>
+                    <button id="biz-pick-images-btn" type="button" class="btn btn-secondary btn-sm">이미지 첨부</button>
+                  </div>
+                  <div id="biz-images-list" class="biz-img-grid">
+                    <span class="muted">등록된 참고 이미지가 없습니다. 매장/제품 사진을 추가하고 설명을 적어두면 AI가 알맞은 자리에 img2img로 활용합니다.</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Card News Studio -->
+          <section id="cardnews-view" class="cardnews-view hidden" aria-label="카드뉴스 스튜디오">
+            <!-- Dismissible warning when neither deAPI nor Kie.ai API key is configured -->
+            <div id="cn-no-api-warning" class="cn-warning-banner hidden" role="status">
+              <div class="cn-warning-text">
+                <strong>기본 Gemini(Antigravity CLI) 사용량을 소모합니다</strong>
+                <span>별도 이미지 API(deAPI·Kie.ai) 키가 등록되지 않았습니다. 카드뉴스·만화는 여러 장을 연속 생성하므로 무료/기본 할당량 한도에 빠르게 도달할 수 있어요.</span>
+              </div>
+              <div class="cn-warning-actions">
+                <button id="cn-open-settings-btn" type="button" class="btn btn-secondary btn-sm">API 설정 열기</button>
+                <button id="cn-warning-dismiss-btn" type="button" class="btn btn-ghost btn-sm" aria-label="경고 닫기" title="닫기">×</button>
+              </div>
+            </div>
+
+            <!-- Inline Error / Notice for Card News -->
+            <div id="cn-alert-banner" class="alert-card hidden" role="alert">
+              <div class="alert-head">
+                <h2 id="cn-alert-title">안내</h2>
+                <button id="cn-alert-close-btn" type="button" class="btn btn-secondary btn-sm">닫기</button>
+              </div>
+              <p id="cn-alert-body" class="alert-body"></p>
+            </div>
+
+            <!-- 1. Setup & Mode Card -->
+            <div class="cn-card">
+              <div class="cn-card-head">
+                <div>
+                  <h2 class="cn-card-title">카드뉴스 · 인스타툰 기획 및 제작</h2>
+                  <p class="hint">모드를 고르면 화풍·일관성 참조·텍스트 표현 방식이 자동으로 최적화됩니다.</p>
+                </div>
+                <button id="cn-custom-manage-btn" type="button" class="btn btn-secondary btn-sm">+ 모드·규격 관리</button>
+              </div>
+
+              <div id="cn-mode-pills" class="cn-mode-pills" role="tablist" aria-label="콘텐츠 모드"></div>
+
+              <!-- Sequel Continuity Banner -->
+              <div id="cn-sequel-banner" class="cn-sequel-banner hidden">
+                <div class="cn-sequel-banner-info">
+                  <strong id="cn-sequel-banner-title">후속작 이어쓰기 모드</strong>
+                  <span id="cn-sequel-banner-desc" class="hint"></span>
+                </div>
+                <div class="cn-sequel-banner-actions">
+                  <button id="cn-sync-anchors-btn" type="button" class="btn btn-secondary btn-sm" title="이전 화들(1화~직전 화)에서 새 인물/장소 앵커와 비주얼 바이블을 다시 수집해 동기화합니다.">🔄 이전 화 앵커 갱신</button>
+                  <button id="cn-clear-sequel-btn" type="button" class="btn btn-ghost btn-sm" title="후속작 연결을 해제하고 단독 작품으로 전환합니다.">연결 해제</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <div class="label-row">
+                  <label for="cn-topic-input">주제 또는 스토리라인</label>
+                  <label class="check-option check-option-sm" title="체크하면 짧은 주제나 줄거리에 배경 설명·중간 연결 장면·대화·감정선을 풍부하게 살을 붙여 기획합니다.">
+                    <input id="cn-enrich-story-checkbox" type="checkbox" />
+                    <span>이야기에 살 붙이기</span>
+                  </label>
+                </div>
+                <textarea id="cn-topic-input" rows="3" placeholder="예: 월요일 아침 커피 없이 버티려다 결국 카페로 달려가는 직장인 6컷 공감툰"></textarea>
+              </div>
+
+              <!-- Per-Generation Reference Image Bundle -->
+              <div class="cn-ref-bundle-box">
+                <div class="label-row">
+                  <div class="cn-ref-title-wrap">
+                    <span class="cn-ref-title">이번 생성 참고 이미지 묶음</span>
+                    <span id="cn-ref-count" class="pill pill-neutral">0장</span>
+                  </div>
+                  <div class="row-actions">
+                    <button id="cn-pick-refs-btn" type="button" class="btn btn-secondary btn-sm">+ 이미지 묶음 첨부</button>
+                    <button id="cn-clear-refs-btn" type="button" class="btn btn-ghost btn-sm hidden">비우기</button>
+                  </div>
+                </div>
+                <p class="hint">업체정보 외에 이번 작업에만 참고할 캐릭터 시트·레퍼런스 컷·제품 사진을 여러 장 첨부해 두면 기획과 img2img에 함께 반영됩니다.</p>
+                <div id="cn-refs-list" class="cn-ref-bundle-grid hidden"></div>
+              </div>
+
+              <div class="cn-controls-grid">
+                <div class="field">
+                  <label for="cn-business-select">업체정보 연동</label>
+                  <select id="cn-business-select"></select>
+                </div>
+                <div class="field">
+                  <label for="cn-spec-select">규격 (비율·해상도)</label>
+                  <select id="cn-spec-select"></select>
+                </div>
+                <div class="field">
+                  <label for="cn-slide-count-select">총 장수</label>
+                  <select id="cn-slide-count-select">
+                    <option value="3">3장</option>
+                    <option value="4">4장</option>
+                    <option value="5">5장</option>
+                    <option value="6" selected>6장</option>
+                    <option value="7">7장</option>
+                    <option value="8">8장</option>
+                    <option value="9">9장</option>
+                    <option value="10">10장</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cn-layout-mode-select">컷 배치 방식</label>
+                  <select id="cn-layout-mode-select">
+                    <option value="single" selected>1장 1컷 (기본)</option>
+                    <option value="webtoon_2cut">웹툰 2컷 분할 (최대 20컷 / 10장)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cn-text-mode-select">한글 텍스트 방식</label>
+                  <select id="cn-text-mode-select">
+                    <option value="overlay">앱 한글 오버레이 (깨짐 0%)</option>
+                    <option value="ai_render">AI 이미지 내 렌더링 (만화 말풍선)</option>
+                  </select>
+                </div>
+                <div id="cn-overlay-theme-field" class="field">
+                  <label for="cn-overlay-theme-select">오버레이 디자인 테마</label>
+                  <select id="cn-overlay-theme-select">
+                    <option value="editorial">에디토리얼 (깔끔 그라데이션)</option>
+                    <option value="bold_card">볼드 카드 (상단 강조 배지)</option>
+                    <option value="magazine">감성 매거진 (중앙 프레이밍)</option>
+                    <option value="comic_strip">만화 자막 (하단 말풍선 박스)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cn-ref-strategy-select">일관성 img2img 전략</label>
+                  <select id="cn-ref-strategy-select">
+                    <option value="anchor_lock">앵커 고정 (1장 후 나머지 병렬 · 추천)</option>
+                    <option value="hybrid_chain">만화 앵커 병렬 (1장 캐릭터 고정 후 병렬)</option>
+                    <option value="business_anchor">업체 사진 + 1장 톤 병렬 결합</option>
+                    <option value="prev_chain">직전 컷 순차 연쇄 (1장씩 순차 생성 · 느림)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cn-provider-select">이미지 생성 엔진</label>
+                  <select id="cn-provider-select"></select>
+                </div>
+                <div class="field">
+                  <label for="cn-model-select">이미지 모델 · 예상 비용</label>
+                  <div class="cn-model-row">
+                    <select id="cn-model-select"></select>
+                    <span id="cn-price-badge" class="image-price-badge">무료</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="cn-action-row">
+                <button id="cn-plan-btn" type="button" class="btn btn-primary">스토리보드 기획하기</button>
+                <button id="cn-cancel-btn" type="button" class="btn btn-danger hidden">중단</button>
+                <span id="cn-status-text" class="status-inline"></span>
+              </div>
+
+              <div id="cn-progress-wrap" class="cn-progress-wrap hidden">
+                <div class="progress-track">
+                  <div id="cn-progress-fill" class="progress-fill"></div>
+                </div>
+                <div id="cn-progress-stage" class="hint"></div>
+              </div>
+            </div>
+
+            <!-- 2. Storyboard & Style Bible Section -->
+            <section id="cn-storyboard-section" class="cn-card hidden" aria-label="스토리보드 편집">
+              <div class="cn-card-head">
+                <div>
+                  <h2 class="cn-card-title">스토리보드 &amp; 일관성 비주얼 바이블</h2>
+                  <p class="hint">표지 썸네일 복제를 막기 위해 각 장의 카메라 샷과 장면 변화가 분리되어 있습니다. 문구·프롬프트를 다듬은 뒤 이미지를 생성하세요.</p>
+                </div>
+                <button id="cn-generate-images-btn" type="button" class="btn btn-primary">이 스토리보드로 이미지 생성 + 검수</button>
+              </div>
+
+              <!-- Series Part Navigation Bar (1화, 2화, 3화...) -->
+              <div id="cn-series-bar" class="cn-series-bar hidden">
+                <div class="cn-series-bar-info">
+                  <span class="pill pill-accent">연재 시리즈</span>
+                  <strong id="cn-series-bar-title" class="cn-series-bar-title"></strong>
+                </div>
+                <div class="cn-series-bar-right">
+                  <div id="cn-series-pills" class="cn-series-pills"></div>
+                  <button id="cn-series-next-btn" type="button" class="btn btn-secondary btn-sm" title="현재 화의 앵커와 스토리·인물 설정을 이어받아 다음 화 후속작을 작성합니다.">+ 다음 화 이어쓰기</button>
+                </div>
+              </div>
+
+              <!-- Story Fit / Density Warning Banner -->
+              <div id="cn-story-fit-banner" class="cn-story-fit-banner hidden" role="status">
+                <div class="cn-story-fit-head">
+                  <strong id="cn-fit-title">스토리가 현재 장수에 비해 길어요</strong>
+                  <span id="cn-fit-meta" class="pill pill-warn"></span>
+                </div>
+                <p id="cn-fit-body" class="cn-story-fit-body"></p>
+                <div class="cn-story-fit-actions">
+                  <button id="cn-fit-2cut-btn" type="button" class="btn btn-primary btn-sm">웹툰 2컷 분할로 재기획</button>
+                  <div class="cn-fit-parts-group">
+                    <select id="cn-fit-parts-select" class="blog-preset-select" aria-label="시리즈 분할 화수">
+                      <option value="">자동 (2화)</option>
+                      <option value="2">2화로 나누기</option>
+                      <option value="3">3화로 나누기</option>
+                      <option value="4">4화로 나누기</option>
+                      <option value="5">5화로 나누기</option>
+                      <option value="6">6화로 나누기</option>
+                    </select>
+                    <button id="cn-fit-split-parts-btn" type="button" class="btn btn-secondary btn-sm">1화~2화 연재로 나누기</button>
+                  </div>
+                  <button id="cn-fit-ignore-btn" type="button" class="btn btn-ghost btn-sm">무시하고 이미지 생성</button>
+                </div>
+              </div>
+
+              <details class="profile-disclosure">
+                <summary>비주얼 바이블 (시리즈 공통 화풍·색감·캐릭터 고정 규칙)</summary>
+                <div class="cn-bible-grid">
+                  <div class="field">
+                    <label for="cn-bible-art">화풍 (Art Style)</label>
+                    <input id="cn-bible-art" type="text" />
+                  </div>
+                  <div class="field">
+                    <label for="cn-bible-palette">색감 팔레트</label>
+                    <input id="cn-bible-palette" type="text" />
+                  </div>
+                  <div class="field">
+                    <label for="cn-bible-char">캐릭터 / 피사체 시트</label>
+                    <input id="cn-bible-char" type="text" />
+                  </div>
+                  <div class="field">
+                    <label for="cn-bible-light">조명 / 분위기</label>
+                    <input id="cn-bible-light" type="text" />
+                  </div>
+                </div>
+              </details>
+
+              <div id="cn-storyboard-list" class="cn-storyboard-list"></div>
+            </section>
+
+            <!-- 3. Preview, Consistency QC & Batch Export Section -->
+            <section id="cn-preview-section" class="cn-card hidden" aria-label="카드뉴스 미리보기 및 일관성 검수">
+              <div class="cn-card-head">
+                <div class="cn-view-tabs">
+                  <button id="cn-view-carousel-btn" type="button" class="tab-pill active">인스타 스와이프 뷰</button>
+                  <button id="cn-view-grid-btn" type="button" class="tab-pill">전체 그리드 일관성 뷰</button>
+                </div>
+                <div class="row-actions">
+                  <button id="cn-save-deck-btn" type="button" class="btn btn-secondary btn-sm">보관함 저장</button>
+                  <button id="cn-export-btn" type="button" class="btn btn-primary btn-sm">PNG 일괄 내보내기</button>
+                </div>
+              </div>
+
+              <!-- Consistency QC Dashboard -->
+              <div id="cn-qc-card" class="cn-qc-card">
+                <div class="cn-qc-top">
+                  <div class="cn-qc-scores">
+                    <span id="cn-qc-overall" class="pill pill-neutral">검수 전</span>
+                    <span id="cn-qc-style" class="cn-score-chip">화풍 -</span>
+                    <span id="cn-qc-continuity" class="cn-score-chip">연속성 -</span>
+                    <span id="cn-qc-progression" class="cn-score-chip">전개·구도차별 -</span>
+                    <span id="cn-qc-readability" class="cn-score-chip">가독성 -</span>
+                  </div>
+                  <div class="row-actions">
+                    <button id="cn-run-qc-btn" type="button" class="btn btn-secondary btn-sm">전체 일관성 검수</button>
+                    <button id="cn-fix-flagged-btn" type="button" class="btn btn-primary btn-sm hidden">문제 장만 보강 재생성</button>
+                  </div>
+                </div>
+                <p id="cn-qc-summary" class="hint">모든 슬라이드 생성 후 전체 컷을 한 화면에서 비교·검수합니다.</p>
+                <div id="cn-qc-slide-pills" class="cn-qc-slide-pills"></div>
+              </div>
+
+              <!-- Carousel Stage -->
+              <div id="cn-carousel-stage" class="cn-carousel-stage">
+                <div class="cn-carousel-viewer">
+                  <button id="cn-prev-slide-btn" type="button" class="btn btn-secondary cn-nav-arrow" aria-label="이전 슬라이드">‹</button>
+                  <div class="cn-canvas-frame">
+                    <canvas id="cn-active-canvas"></canvas>
+                  </div>
+                  <button id="cn-next-slide-btn" type="button" class="btn btn-secondary cn-nav-arrow" aria-label="다음 슬라이드">›</button>
+                </div>
+                <div class="cn-carousel-meta">
+                  <div id="cn-carousel-dots" class="cn-carousel-dots"></div>
+                  <div id="cn-active-slide-meta" class="hint"></div>
+                </div>
+                <div class="cn-quick-edit-bar">
+                  <div class="field">
+                    <label for="cn-active-headline">선택 슬라이드 제목 (실시간 미리보기)</label>
+                    <input id="cn-active-headline" type="text" placeholder="제목 입력" />
+                  </div>
+                  <div class="field">
+                    <label for="cn-active-body">선택 슬라이드 본문 / 대사 (말풍선 여러 개는 줄바꿈 구분)</label>
+                    <textarea id="cn-active-body" rows="2" placeholder="본문 또는 줄바꿈으로 말풍선 여러 개 입력 (예: 엄마: 대사)"></textarea>
+                  </div>
+                  <button id="cn-regen-active-btn" type="button" class="btn btn-secondary btn-sm">이 장만 새로 재생성</button>
+                </div>
+
+                <!-- Targeted Slide Prompt Modification Box -->
+                <div class="cn-scene-edit-box">
+                  <div class="label-row">
+                    <strong id="cn-edit-target-label" class="cn-scene-edit-title">1번 장면 프롬프트 수정</strong>
+                    <label class="check-option check-option-sm">
+                      <input id="cn-edit-from-current" type="checkbox" checked />
+                      <span>현재 이미지 유지하며 부분 수정 (img2img)</span>
+                    </label>
+                  </div>
+                  <div class="cn-scene-edit-row">
+                    <textarea id="cn-edit-slide-prompt" rows="2" placeholder="이 장면에 적용할 수정 지시를 입력하세요 (예: 배경을 비 오는 카페 창가로 바꾸고 캐릭터가 더 놀란 표정으로 수정 · ⌘Enter 적용)"></textarea>
+                    <button id="cn-apply-edit-btn" type="button" class="btn btn-primary btn-sm">프롬프트로 수정 적용</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Full Grid Contact-Sheet Stage -->
+              <div id="cn-grid-stage" class="cn-grid-stage hidden"></div>
+
+              <!-- Instagram Caption & Hashtags -->
+              <div class="cn-caption-box">
+                <div class="label-row">
+                  <label for="cn-caption-input">인스타그램 업로드 캡션 &amp; 해시태그</label>
+                  <button id="cn-copy-caption-btn" type="button" class="btn btn-secondary btn-sm">캡션 + 해시태그 복사</button>
+                </div>
+                <textarea id="cn-caption-input" rows="3" placeholder="인스타 피드 본문 캡션"></textarea>
+                <input id="cn-hashtags-input" type="text" placeholder="해시태그 (쉼표 또는 공백 구분, 예: 카드뉴스, 직장인툰, 커피)" />
+              </div>
+            </section>
+          </section>
+
+          <!-- Single Image Generation Studio -->
+          <section id="single-image-view" class="single-image-view cardnews-view hidden" aria-label="단일 이미지 생성">
+            <div id="si-alert-banner" class="alert-card hidden" role="alert">
+              <div class="alert-head">
+                <h2 id="si-alert-title">안내</h2>
+                <button id="si-alert-close-btn" type="button" class="btn btn-secondary btn-sm">닫기</button>
+              </div>
+              <p id="si-alert-body" class="alert-body"></p>
+            </div>
+
+            <div class="cn-card">
+              <div class="cn-card-head">
+                <div>
+                  <h2 class="cn-card-title">단일 이미지 생성</h2>
+                  <p class="hint">플랫폼, 모델, 갯수를 선택하고 프롬프트를 입력하면 이미지를 생성합니다.</p>
+                </div>
+                <button id="si-open-settings-btn" type="button" class="btn btn-secondary btn-sm">API 키·잔액</button>
+              </div>
+
+              <div class="cn-controls-grid">
+                <div class="field">
+                  <label for="si-provider-select">플랫폼</label>
+                  <select id="si-provider-select" aria-label="이미지 생성 플랫폼 선택"></select>
+                </div>
+                <div class="field">
+                  <label for="si-model-select">모델</label>
+                  <div class="cn-model-row">
+                    <select id="si-model-select" aria-label="이미지 생성 모델 선택"></select>
+                    <button id="si-refresh-models-btn" type="button" class="btn btn-ghost btn-sm" title="모델 목록·단가 새로고침" aria-label="모델 목록·단가 새로고침">↻</button>
+                    <span id="si-price-badge" class="image-price-badge">무료</span>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="si-count-select">생성 갯수</label>
+                  <select id="si-count-select" aria-label="생성 이미지 갯수 선택">
+                    <option value="1" selected>1장</option>
+                    <option value="2">2장</option>
+                    <option value="3">3장</option>
+                    <option value="4">4장</option>
+                    <option value="5">5장</option>
+                    <option value="6">6장</option>
+                    <option value="8">8장</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="si-prompt-input">프롬프트</label>
+                <textarea id="si-prompt-input" rows="4" placeholder="생성할 이미지를 자유롭게 설명해 주세요 (⌘/Ctrl+Enter로 바로 생성)"></textarea>
+              </div>
+
+              <div class="cn-action-row">
+                <button id="si-generate-btn" type="button" class="btn btn-primary">이미지 생성</button>
+                <button id="si-cancel-btn" type="button" class="btn btn-danger-soft hidden">중단</button>
+                <span id="si-status-text" class="status-inline"></span>
+              </div>
+
+              <div id="si-progress-wrap" class="cn-progress-wrap hidden">
+                <div class="progress-track">
+                  <div id="si-progress-fill" class="progress-fill"></div>
+                </div>
+                <div id="si-progress-stage" class="hint"></div>
+              </div>
+            </div>
+
+            <section id="si-results-section" class="cn-card hidden" aria-label="생성된 이미지">
+              <div class="cn-card-head">
+                <div class="cn-ref-title-wrap">
+                  <h2 class="cn-card-title">생성된 이미지</h2>
+                  <span id="si-results-count" class="pill pill-neutral">0장</span>
+                </div>
+                <div class="row-actions">
+                  <button id="si-export-all-btn" type="button" class="btn btn-primary btn-sm">전체 저장</button>
+                  <button id="si-clear-results-btn" type="button" class="btn btn-secondary btn-sm">비우기</button>
+                </div>
+              </div>
+              <div id="si-results-grid" class="si-results-grid"></div>
+            </section>
+          </section>
         </div>
       </div>
     </div>
@@ -615,9 +1198,200 @@
     </div>
   </div>
 
+  <!-- Image API Settings Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-head">
+        <h2 id="settings-modal-title">이미지 생성 API 설정</h2>
+        <button id="settings-close-btn" type="button" class="btn btn-ghost btn-sm" aria-label="닫기">×</button>
+      </div>
+      <p class="modal-desc">API 키를 입력하면 해당 이미지 플랫폼이 활성화됩니다. (기본 우선순위: deAPI → Kie.ai · 키가 없으면 Antigravity CLI만 사용)</p>
+
+      <div class="settings-provider-card">
+        <div class="settings-provider-head">
+          <div class="settings-provider-title">
+            <strong>deAPI (기본)</strong>
+            <span id="deapi-status-pill" class="pill pill-neutral">미설정</span>
+          </div>
+          <button id="deapi-docs-btn" type="button" class="btn btn-ghost btn-sm">문서 ↗</button>
+        </div>
+        <div class="settings-key-row">
+          <input id="deapi-key-input" type="password" placeholder="deAPI API 키 입력 (Bearer 토큰)" autocomplete="off" />
+          <button id="deapi-key-toggle" type="button" class="btn btn-secondary btn-sm">보기</button>
+        </div>
+        <div class="settings-balance-row">
+          <span class="settings-balance-label">잔여 밸런스</span>
+          <span id="deapi-balance-text" class="settings-balance-value">-</span>
+          <button id="deapi-balance-btn" type="button" class="btn btn-secondary btn-sm">잔액 조회</button>
+        </div>
+        <p id="deapi-balance-hint" class="hint hidden"></p>
+      </div>
+
+      <div class="settings-provider-card">
+        <div class="settings-provider-head">
+          <div class="settings-provider-title">
+            <strong>Kie.ai</strong>
+            <span id="kie-status-pill" class="pill pill-neutral">미설정</span>
+          </div>
+          <button id="kie-docs-btn" type="button" class="btn btn-ghost btn-sm">문서 ↗</button>
+        </div>
+        <div class="settings-key-row">
+          <input id="kie-key-input" type="password" placeholder="Kie.ai API 키 입력 (Bearer 토큰)" autocomplete="off" />
+          <button id="kie-key-toggle" type="button" class="btn btn-secondary btn-sm">보기</button>
+        </div>
+        <div class="settings-balance-row">
+          <span class="settings-balance-label">잔여 밸런스</span>
+          <span id="kie-balance-text" class="settings-balance-value">-</span>
+          <button id="kie-balance-btn" type="button" class="btn btn-secondary btn-sm">잔액 조회</button>
+        </div>
+        <p id="kie-balance-hint" class="hint hidden"></p>
+      </div>
+
+      <div class="modal-footer-row">
+        <button id="settings-cancel-btn" type="button" class="btn btn-secondary">닫기</button>
+        <button id="settings-save-btn" type="button" class="btn btn-primary">저장</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Custom Mode & Custom Spec Modal -->
+  <div id="cn-custom-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cn-custom-modal-title">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-head">
+        <h2 id="cn-custom-modal-title">커스텀 모드 · 규격 관리</h2>
+        <button id="cn-custom-close-btn" type="button" class="btn btn-ghost btn-sm" aria-label="닫기">×</button>
+      </div>
+
+      <div class="platform-tabs">
+        <button id="cn-tab-custom-modes" type="button" class="tab-pill active">콘텐츠 모드 관리</button>
+        <button id="cn-tab-custom-specs" type="button" class="tab-pill">이미지 규격 관리</button>
+      </div>
+
+      <div id="cn-pane-custom-modes" class="cn-custom-pane">
+        <div class="label-row">
+          <span class="cn-ref-title">등록된 모드 목록</span>
+          <button id="cn-restore-builtin-modes-btn" type="button" class="btn btn-ghost btn-sm hidden">기본 모드 복원</button>
+        </div>
+        <div id="cn-custom-modes-list" class="cn-custom-list"></div>
+
+        <div class="cn-ai-draft-box">
+          <label for="cn-cm-ai-prompt">어떤 모드를 추가할까요? (AI가 아래 빈칸을 자동으로 채워드립니다)</label>
+          <div class="cn-ai-draft-row">
+            <input id="cn-cm-ai-prompt" type="text" placeholder="예: 카페 신메뉴를 따뜻한 수채화 4컷 만화로 소개하는 모드" />
+            <button id="cn-cm-ai-fill-btn" type="button" class="btn btn-secondary btn-sm">✦ AI 분석·채우기</button>
+          </div>
+          <p id="cn-cm-ai-status" class="hint hidden"></p>
+        </div>
+
+        <div class="cn-custom-form">
+          <div class="field">
+            <label for="cn-cm-name">모드 이름</label>
+            <input id="cn-cm-name" type="text" placeholder="예: 4컷 브랜드 스토리툰" />
+          </div>
+          <div class="field">
+            <label for="cn-cm-desc">짧은 설명</label>
+            <input id="cn-cm-desc" type="text" placeholder="예: 따뜻한 수채화 톤 4컷 만화" />
+          </div>
+          <div class="field">
+            <label for="cn-cm-rules">모드 연출·프롬프트 규칙</label>
+            <textarea id="cn-cm-rules" rows="3" placeholder="예: 매 컷 손글씨 느낌 말풍선과 귀여운 고양이 마스코트가 등장하며..."></textarea>
+          </div>
+          <div class="cn-controls-grid">
+            <div class="field">
+              <label for="cn-cm-strategy">참조 전략</label>
+              <select id="cn-cm-strategy">
+                <option value="anchor_lock">앵커 고정 (1장 후 병렬)</option>
+                <option value="hybrid_chain">만화 앵커 병렬 (캐릭터 고정)</option>
+                <option value="business_anchor">업체 사진 + 앵커 병렬</option>
+                <option value="prev_chain">직전 컷 순차 연쇄 (느림)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cn-cm-textmode">기본 텍스트 방식</label>
+              <select id="cn-cm-textmode">
+                <option value="overlay">앱 한글 오버레이</option>
+                <option value="ai_render">AI 이미지 내 렌더링</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cn-cm-theme">오버레이 테마</label>
+              <select id="cn-cm-theme">
+                <option value="editorial">에디토리얼</option>
+                <option value="bold_card">볼드 카드</option>
+                <option value="magazine">감성 매거진</option>
+                <option value="comic_strip">만화 자막</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cn-cm-slides">기본 장수</label>
+              <input id="cn-cm-slides" type="number" min="3" max="10" value="6" />
+            </div>
+            <div class="field">
+              <label for="cn-cm-spec">기본 규격</label>
+              <select id="cn-cm-spec"></select>
+            </div>
+          </div>
+          <div class="row-actions">
+            <button id="cn-cm-add-btn" type="button" class="btn btn-primary btn-sm">모드 추가 (OK)</button>
+            <button id="cn-cm-cancel-edit-btn" type="button" class="btn btn-secondary btn-sm hidden">수정 취소</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="cn-pane-custom-specs" class="cn-custom-pane hidden">
+        <div id="cn-custom-specs-list" class="cn-custom-list"></div>
+        <div class="cn-custom-form">
+          <div class="field">
+            <label for="cn-cs-name">규격 이름</label>
+            <input id="cn-cs-name" type="text" placeholder="예: 세로형 고화질 1200×1500" />
+          </div>
+          <div class="cn-controls-grid">
+            <div class="field">
+              <label for="cn-cs-ratio">비율 (예: 4:5, 1:1, 16:9)</label>
+              <input id="cn-cs-ratio" type="text" value="4:5" />
+            </div>
+            <div class="field">
+              <label for="cn-cs-width">가로 픽셀 (px)</label>
+              <input id="cn-cs-width" type="number" min="320" max="4096" value="1200" />
+            </div>
+            <div class="field">
+              <label for="cn-cs-height">세로 픽셀 (px)</label>
+              <input id="cn-cs-height" type="number" min="320" max="4096" value="1500" />
+            </div>
+          </div>
+          <div class="row-actions">
+            <button id="cn-cs-add-btn" type="button" class="btn btn-primary btn-sm">커스텀 규격 추가</button>
+            <button id="cn-cs-cancel-edit-btn" type="button" class="btn btn-secondary btn-sm hidden">수정 취소</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer-row">
+        <button id="cn-custom-done-btn" type="button" class="btn btn-secondary">닫기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Single Image Lightbox Modal -->
+  <div id="si-lightbox-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="si-lightbox-title">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-head">
+        <h2 id="si-lightbox-title">이미지 미리보기</h2>
+        <div class="row-actions">
+          <button id="si-lightbox-save-btn" type="button" class="btn btn-primary btn-sm">저장</button>
+          <button id="si-lightbox-close-btn" type="button" class="btn btn-ghost btn-sm" aria-label="닫기">×</button>
+        </div>
+      </div>
+      <img id="si-lightbox-img" class="si-lightbox-img" alt="생성된 이미지 미리보기" />
+      <p id="si-lightbox-prompt" class="hint si-lightbox-prompt"></p>
+    </div>
+  </div>
+
   <div id="badge-tooltip" class="badge-tooltip hidden" role="tooltip"></div>
 
   <script src="motion.js"></script>
   <script src="app.js"></script>
+  <script src="cardnews.js"></script>
+  <script src="single-image.js"></script>
 </body>
 </html>

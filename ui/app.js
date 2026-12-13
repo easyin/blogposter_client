@@ -15,6 +15,8 @@ const STORAGE_KEYS = {
   targetPrefs: "blogposter.targetPrefs",
   autoImageEnabled: "blogposter.autoImageEnabled",
   autoImageCount: "blogposter.autoImageCount",
+  selectedBusinessId: "blogposter.selectedBusinessId",
+  imageRefMode: "blogposter.imageRefMode",
 };
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -152,6 +154,28 @@ const state = {
   autoImageEnabled: localStorage.getItem(STORAGE_KEYS.autoImageEnabled) === "true",
   autoImageCount: Math.min(5, Math.max(1, parseInt(localStorage.getItem(STORAGE_KEYS.autoImageCount) || "2", 10) || 2)),
   busyImageFetch: false,
+  imageSettings: {
+    deapi_api_key: "",
+    kie_api_key: "",
+    provider: null,
+    deapi_model: null,
+    kie_model: null,
+  },
+  imageProvider: "antigravity",
+  imageModelsByProvider: { deapi: [], kie: [], antigravity: [] },
+  imagePriceCache: {},
+  activeImagePrice: null,
+  balances: { deapi: null, kie: null },
+  busySettingsSave: false,
+  stageTab: "compose",
+  businesses: [],
+  editingBusinessId: null,
+  editingBusinessDraftId: "",
+  editingBusinessImages: [],
+  confirmDeleteBizId: null,
+  confirmDeleteBizTimer: null,
+  selectedBusinessId: localStorage.getItem(STORAGE_KEYS.selectedBusinessId) || "",
+  imageRefMode: localStorage.getItem(STORAGE_KEYS.imageRefMode) || "auto",
   presets: [],
   selectedPresetId: "",
   busyLoginCheck: false,
@@ -184,12 +208,49 @@ const els = {
   // Workspace chrome
   workspaceView: document.getElementById("workspace-view"),
   workspaceBody: document.getElementById("workspace-body"),
+  workspaceMain: document.getElementById("workspace-main"),
+  businessView: document.getElementById("business-view"),
+  cardnewsView: document.getElementById("cardnews-view"),
+  singleImageView: document.getElementById("single-image-view"),
+  blogSidebarPane: document.getElementById("blog-sidebar-pane"),
+  cardnewsSidebarPane: document.getElementById("cardnews-sidebar-pane"),
   sidebarToggleBtn: document.getElementById("sidebar-toggle-btn"),
+  navStudioBlog: document.getElementById("nav-studio-blog"),
+  navStudioCardnews: document.getElementById("nav-studio-cardnews"),
+  navStudioSingleImage: document.getElementById("nav-studio-single-image"),
+  businessTabBtn: document.getElementById("business-tab-btn"),
+  businessNavCount: document.getElementById("business-nav-count"),
+  apiStatusDot: document.getElementById("api-status-dot"),
   envStatusBtn: document.getElementById("env-status-btn"),
   themeToggleBtn: document.getElementById("theme-toggle-btn"),
   themeIconSun: document.getElementById("theme-icon-sun"),
   themeIconMoon: document.getElementById("theme-icon-moon"),
+  topbarSectionTitle: document.getElementById("topbar-section-title"),
+  topbarModelPill: document.getElementById("topbar-model-pill"),
   topbarModelLabel: document.getElementById("topbar-model-label"),
+  topbarImagePill: document.getElementById("topbar-image-pill"),
+  topbarImageLabel: document.getElementById("topbar-image-label"),
+
+  // Business management & selectors
+  postBusinessSelect: document.getElementById("post-business-select"),
+  manageBusinessShortcutBtn: document.getElementById("manage-business-shortcut-btn"),
+  optionsBusinessSelect: document.getElementById("options-business-select"),
+  imageRefModeSelect: document.getElementById("image-ref-mode-select"),
+  businessRefEmptyHint: document.getElementById("business-ref-empty-hint"),
+  businessRefGoBtn: document.getElementById("business-ref-go-btn"),
+  businessRefActiveBar: document.getElementById("business-ref-active-bar"),
+  businessRefSummary: document.getElementById("business-ref-summary"),
+  newBusinessBtn: document.getElementById("new-business-btn"),
+  businessList: document.getElementById("business-list"),
+  bizFormTitle: document.getElementById("biz-form-title"),
+  bizUseForPostBtn: document.getElementById("biz-use-for-post-btn"),
+  bizDeleteBtn: document.getElementById("biz-delete-btn"),
+  bizSaveBtn: document.getElementById("biz-save-btn"),
+  bizNameInput: document.getElementById("biz-name-input"),
+  bizCategoryInput: document.getElementById("biz-category-input"),
+  bizDescriptionInput: document.getElementById("biz-description-input"),
+  bizPickImagesBtn: document.getElementById("biz-pick-images-btn"),
+  bizImagesList: document.getElementById("biz-images-list"),
 
   // Funnel
   funnelStack: document.getElementById("funnel-stack"),
@@ -251,7 +312,35 @@ const els = {
   autoImageCount: document.getElementById("auto-image-count"),
   autoFetchImagesBtn: document.getElementById("auto-fetch-images-btn"),
   pickImagesBtn: document.getElementById("pick-images-btn"),
+  imageProviderSelect: document.getElementById("image-provider-select"),
+  openImageSettingsBtn: document.getElementById("open-image-settings-btn"),
+  imageModelRow: document.getElementById("image-model-row"),
+  imageModelSelect: document.getElementById("image-model-select"),
+  refreshModelsBtn: document.getElementById("refresh-models-btn"),
+  imagePriceBar: document.getElementById("image-price-bar"),
+  imagePriceText: document.getElementById("image-price-text"),
+  imagePriceNote: document.getElementById("image-price-note"),
+  imageSourceHint: document.getElementById("image-source-hint"),
   imageList: document.getElementById("image-list"),
+  settingsBtn: document.getElementById("settings-btn"),
+  settingsModal: document.getElementById("settings-modal"),
+  settingsCloseBtn: document.getElementById("settings-close-btn"),
+  settingsCancelBtn: document.getElementById("settings-cancel-btn"),
+  settingsSaveBtn: document.getElementById("settings-save-btn"),
+  deapiStatusPill: document.getElementById("deapi-status-pill"),
+  deapiDocsBtn: document.getElementById("deapi-docs-btn"),
+  deapiKeyInput: document.getElementById("deapi-key-input"),
+  deapiKeyToggle: document.getElementById("deapi-key-toggle"),
+  deapiBalanceText: document.getElementById("deapi-balance-text"),
+  deapiBalanceBtn: document.getElementById("deapi-balance-btn"),
+  deapiBalanceHint: document.getElementById("deapi-balance-hint"),
+  kieStatusPill: document.getElementById("kie-status-pill"),
+  kieDocsBtn: document.getElementById("kie-docs-btn"),
+  kieKeyInput: document.getElementById("kie-key-input"),
+  kieKeyToggle: document.getElementById("kie-key-toggle"),
+  kieBalanceText: document.getElementById("kie-balance-text"),
+  kieBalanceBtn: document.getElementById("kie-balance-btn"),
+  kieBalanceHint: document.getElementById("kie-balance-hint"),
   startBtn: document.getElementById("start-btn"),
   startBtnLabel: document.getElementById("start-btn-label"),
   generateOnlyBtn: document.getElementById("generate-only-btn"),
@@ -273,6 +362,7 @@ const els = {
   editorCard: document.getElementById("editor-card"),
   editorSummaryTitle: document.getElementById("editor-summary-title"),
   editorSummaryMeta: document.getElementById("editor-summary-meta"),
+  editorSummaryThumbs: document.getElementById("editor-summary-thumbs"),
   editorSummaryUploads: document.getElementById("editor-summary-uploads"),
   savePostBtn: document.getElementById("save-post-btn"),
   toggleEditorBtn: document.getElementById("toggle-editor-btn"),
@@ -317,6 +407,7 @@ function getMotion() {
     flipGroup: (_getEls, mutate) => mutate(),
     springAnimate: () => null,
     animateExit: (_el, onDone) => onDone && onDone(),
+    cancelAnimation: () => {},
     springShake: () => {},
     springScaleX: (el, _from, to) => {
       if (el) el.style.transform = `scaleX(${to})`;
@@ -357,7 +448,7 @@ function setEditorExpanded(expanded, { animate = true } = {}) {
     state.editorExpanded = next;
     els.editorCollapsible.classList.toggle("hidden", !state.editorExpanded);
     els.toggleEditorBtn.setAttribute("aria-expanded", String(state.editorExpanded));
-    els.toggleEditorLabel.textContent = state.editorExpanded ? "접기" : "더보기";
+    els.toggleEditorLabel.textContent = state.editorExpanded ? "접기" : "글·이미지 보기";
   };
   if (animate) {
     getMotion().flipGroup(() => [...getFunnelFlipElements(), els.editorCollapsible], mutate, {
@@ -405,8 +496,16 @@ function syncTopbarModelLabel() {
 
 function updateFunnelSummaries() {
   const topic = els.topicInput.value.trim();
+  const selectedBiz = getSelectedBusiness();
   if (els.summaryTopicValue) {
-    els.summaryTopicValue.textContent = topic || (els.postTitle.value.trim() ? `직접 작성 · ${els.postTitle.value.trim()}` : "미입력");
+    const baseTopic =
+      topic || (els.postTitle.value.trim() ? `직접 작성 · ${els.postTitle.value.trim()}` : "미입력");
+    els.summaryTopicValue.textContent =
+      selectedBiz && baseTopic !== "미입력"
+        ? `${baseTopic} · [${selectedBiz.name}]`
+        : selectedBiz
+          ? `[${selectedBiz.name}]`
+          : baseTopic;
   }
 
   const checked = getCheckedTargets();
@@ -425,10 +524,11 @@ function updateFunnelSummaries() {
   const vis = document.querySelector('input[name="visibility"]:checked')?.value || "public";
   const modeLabel = mode === "publish" ? `바로 발행 (${visMap[vis] || "전체"})` : "임시저장";
   const imgCount = getActiveImages().length;
+  const provLabels = { deapi: "deAPI", kie: "Kie.ai", antigravity: "Antigravity", web: "웹검색" };
   const imgLabel = imgCount > 0
     ? `이미지 ${imgCount}장`
     : state.autoImageEnabled
-      ? `자동 이미지 ${state.autoImageCount}장`
+      ? `자동 이미지 ${state.autoImageCount}장 (${provLabels[state.imageProvider] || state.imageProvider})`
       : "이미지 없음";
   if (els.summaryOptionsValue) {
     els.summaryOptionsValue.textContent = `${modeLabel} · ${imgLabel}`;
@@ -649,6 +749,7 @@ function showAlert({ level = "err", title, message, detail = "", actionLabel = "
       enterOffsetY: -10,
     });
   } else {
+    getMotion().cancelAnimation(els.alertBanner);
     apply();
   }
 }
@@ -669,6 +770,9 @@ function parseAppError(err) {
     "PARSE_ERROR",
     "INVALID_INPUT",
     "IMAGE_FETCH_EMPTY",
+    "INVALID_API_KEY",
+    "INSUFFICIENT_BALANCE",
+    "IMAGE_GEN_ERROR",
     "CANCELLED",
   ]);
   if (parts.length >= 2 && knownCodes.has(parts[0])) {
@@ -783,6 +887,18 @@ function presentParsedError(err, fallbackTitle, platformHint = null) {
     return parsed;
   }
 
+  if (parsed.code === "INVALID_API_KEY" || parsed.code === "INSUFFICIENT_BALANCE") {
+    showAlert({
+      level: "warn",
+      title: parsed.code === "INVALID_API_KEY" ? "이미지 API 키를 확인해 주세요" : "이미지 API 잔액이 부족합니다",
+      message: parsed.friendly,
+      detail: parsed.detail,
+      actionLabel: "이미지 API 설정 열기",
+      onAction: () => openSettingsModal(),
+    });
+    return parsed;
+  }
+
   const titles = {
     TIMEOUT: "응답 시간이 초과되었습니다",
     QUOTA_EXCEEDED: "AI 사용량 한도에 도달했습니다",
@@ -790,6 +906,7 @@ function presentParsedError(err, fallbackTitle, platformHint = null) {
     PARSE_ERROR: "응답 형식을 읽지 못했습니다",
     INVALID_INPUT: "입력을 확인해 주세요",
     AI_ERROR: "Antigravity CLI 실행 오류",
+    IMAGE_GEN_ERROR: "AI 이미지 생성 오류",
   };
 
   showAlert({
@@ -1719,11 +1836,40 @@ function renderEditorSummary() {
   } else if (getCurrentActivePostRecord()) {
     parts.push("보관함 저장됨");
   }
-  parts.push(state.editorExpanded ? "접기를 눌러 닫기" : "더보기를 눌러 확인/수정");
+  parts.push(state.editorExpanded ? "접기를 눌러 닫기" : "글·이미지 보기를 눌러 확인/수정");
   els.editorSummaryMeta.textContent = parts.join(" · ");
 
+  renderEditorSummaryThumbs();
   const activePost = getCurrentActivePostRecord();
   renderUploadBadges(activePost?.uploads || [], els.editorSummaryUploads);
+}
+
+function renderEditorSummaryThumbs() {
+  if (!els.editorSummaryThumbs) return;
+  const imgs = getActiveImages();
+  els.editorSummaryThumbs.innerHTML = "";
+  if (!imgs || imgs.length === 0) {
+    els.editorSummaryThumbs.classList.add("hidden");
+    return;
+  }
+  els.editorSummaryThumbs.classList.remove("hidden");
+  const maxShow = 4;
+  imgs.slice(0, maxShow).forEach((path, i) => {
+    const meta = state.imageMeta[path];
+    if (meta?.thumb) {
+      const el = document.createElement("img");
+      el.className = "editor-summary-thumb";
+      el.src = meta.thumb;
+      el.alt = meta.title || `이미지 ${i + 1}`;
+      els.editorSummaryThumbs.appendChild(el);
+    }
+  });
+  if (imgs.length > maxShow) {
+    const more = document.createElement("span");
+    more.className = "editor-summary-thumb-more";
+    more.textContent = `+${imgs.length - maxShow}`;
+    els.editorSummaryThumbs.appendChild(more);
+  }
 }
 
 function updateStartButtonLabel() {
@@ -2254,6 +2400,7 @@ function scheduleAutoSave() {
 function selectSavedPost(postId) {
   const post = state.posts.find((p) => p.id === postId);
   if (!post) return;
+  setStageTab("compose");
 
   clearTimeout(state.autoSaveTimer);
   state.editorDirty = false;
@@ -2284,11 +2431,20 @@ function selectSavedPost(postId) {
   setStepError(0, "");
   setStepError(1, "");
   setStepError(2, "");
+  if (state.logVisible) {
+    state.logVisible = false;
+    els.progressLog.classList.add("hidden");
+    els.toggleLogBtn.setAttribute("aria-expanded", "false");
+    els.toggleLogBtn.textContent = "로그 보기";
+  }
+  els.resultBanner.classList.add("hidden");
+  setProgress(0, "불러온 글 준비됨 — 바로 포스팅하거나 '글·이미지 보기'로 편집할 수 있습니다.", "idle");
   renderFunnel({ animate: true, focus: true });
   setInlineStatus(els.publishStatus, `저장된 글을 불러왔습니다: '${post.title}'`);
 }
 
 function resetForNewPost() {
+  setStageTab("compose");
   clearTimeout(state.autoSaveTimer);
   state.editorDirty = false;
   state.confirmDeleteId = null;
@@ -2533,6 +2689,7 @@ function renderImages() {
       els.imageList.appendChild(chip);
     });
     refreshEditorImageBlocks();
+    renderEditorSummaryThumbs();
     updateFunnelSummaries();
   }, { preset: "snappy", enterOffsetY: 10 });
 }
@@ -2665,6 +2822,988 @@ async function fetchImagePoolForTargets(query, targets, perTargetCount, { silent
   }
 }
 
+// ---------- AI Image Providers, Settings, Balance & Pricing ----------
+
+function isAiImageProvider(provider) {
+  return provider === "deapi" || provider === "kie" || provider === "antigravity";
+}
+
+function isProviderConfigured(provider) {
+  if (provider === "deapi") return Boolean(state.imageSettings.deapi_api_key?.trim());
+  if (provider === "kie") return Boolean(state.imageSettings.kie_api_key?.trim());
+  return provider === "antigravity" || provider === "web";
+}
+
+function resolveEffectiveImageProvider(preferred) {
+  if (["deapi", "kie", "antigravity", "web"].includes(preferred) && isProviderConfigured(preferred)) {
+    return preferred;
+  }
+  if (isProviderConfigured("deapi")) return "deapi";
+  if (isProviderConfigured("kie")) return "kie";
+  return "antigravity";
+}
+
+function getSelectedImageModel(provider) {
+  if (provider === "deapi") {
+    return (
+      state.imageSettings.deapi_model ||
+      state.imageModelsByProvider.deapi?.[0]?.id ||
+      "Flux1schnell"
+    );
+  }
+  if (provider === "kie") {
+    return (
+      state.imageSettings.kie_model ||
+      state.imageModelsByProvider.kie?.[0]?.id ||
+      "z-image"
+    );
+  }
+  if (provider === "antigravity") return "antigravity-cli";
+  return null;
+}
+
+function formatUsdShort(usd) {
+  if (!Number.isFinite(usd)) return "-";
+  if (Math.abs(usd) < 0.01 && usd !== 0) return `$${usd.toFixed(4)}`;
+  return `$${usd.toFixed(3)}`;
+}
+
+function updateImagePriceDisplay() {
+  if (!els.imagePriceText || !els.imagePriceNote) return;
+  if (state.imageProvider === "web") {
+    els.imagePriceText.textContent = "";
+    els.imagePriceNote.textContent = "";
+    return;
+  }
+  if (state.imageProvider === "antigravity") {
+    els.imagePriceText.textContent = "무료 (Antigravity 할당량)";
+    els.imagePriceNote.textContent = "API 키 없이 agy CLI로 생성";
+    return;
+  }
+
+  const priceInfo = state.activeImagePrice;
+  const count = state.autoImageCount || 1;
+  if (!priceInfo) {
+    els.imagePriceText.textContent = "단가 확인 중...";
+    els.imagePriceNote.textContent = "";
+    return;
+  }
+
+  if (state.imageProvider === "kie" && Number.isFinite(priceInfo.unit_credits)) {
+    const c1 = priceInfo.unit_credits;
+    const u1 = priceInfo.unit_price_usd ?? c1 * 0.005;
+    const cTotal = c1 * count;
+    const uTotal = u1 * count;
+    els.imagePriceText.textContent =
+      `1장 약 ${c1} credits (~${formatUsdShort(u1)}) · ${count}장 약 ${cTotal} credits (~${formatUsdShort(uTotal)})`;
+  } else if (Number.isFinite(priceInfo.unit_price_usd)) {
+    const u1 = priceInfo.unit_price_usd;
+    const uTotal = u1 * count;
+    els.imagePriceText.textContent =
+      `1장 약 ${formatUsdShort(u1)} · ${count}장 약 ${formatUsdShort(uTotal)}`;
+  } else {
+    els.imagePriceText.textContent = priceInfo.display || "단가 정보 없음";
+  }
+  els.imagePriceNote.textContent = priceInfo.note || "";
+}
+
+async function loadPriceForSelection({ force = false } = {}) {
+  const provider = state.imageProvider;
+  if (provider === "web") return;
+  const model = els.imageModelSelect?.value || getSelectedImageModel(provider) || "";
+  const models = state.imageModelsByProvider[provider] || [];
+  const meta = models.find((m) => m.id === model);
+  const width = meta?.default_width || 1024;
+  const height = meta?.default_height || 768;
+  const steps = meta?.default_steps || 4;
+  const guidance = meta?.default_guidance ?? null;
+
+  const cacheKey = `${provider}:${model}:${width}x${height}:${steps}`;
+  if (!force && state.imagePriceCache[cacheKey]) {
+    state.activeImagePrice = state.imagePriceCache[cacheKey];
+    updateImagePriceDisplay();
+    return;
+  }
+
+  state.activeImagePrice = null;
+  if (els.imagePriceText) {
+    els.imagePriceText.textContent = "단가 조회 중...";
+  }
+
+  try {
+    const res = await invoke("get_image_model_price", {
+      provider,
+      model,
+      width,
+      height,
+      steps,
+      guidance,
+    });
+    state.imagePriceCache[cacheKey] = res;
+    const currentModel = els.imageModelSelect?.value || getSelectedImageModel(state.imageProvider) || "";
+    if (state.imageProvider === provider && currentModel === model) {
+      state.activeImagePrice = res;
+      updateImagePriceDisplay();
+    }
+  } catch (err) {
+    const currentModel = els.imageModelSelect?.value || getSelectedImageModel(state.imageProvider) || "";
+    if (state.imageProvider === provider && currentModel === model) {
+      state.activeImagePrice = {
+        display: "단가 조회 실패",
+        note: String(err),
+      };
+      updateImagePriceDisplay();
+    }
+  }
+}
+
+let blogModelLoadSeq = 0;
+
+async function loadModelsForProvider(provider, { force = false, updateBlogUi = true } = {}) {
+  const shouldUpdateBlog = updateBlogUi && state.imageProvider === provider;
+  if (provider === "web") {
+    if (shouldUpdateBlog) {
+      blogModelLoadSeq += 1;
+      if (els.imageModelRow) els.imageModelRow.classList.add("hidden");
+      state.activeImagePrice = null;
+      updateImagePriceDisplay();
+    }
+    return;
+  }
+
+  const reqSeq = shouldUpdateBlog ? ++blogModelLoadSeq : null;
+  if (shouldUpdateBlog && els.imageModelRow) {
+    els.imageModelRow.classList.remove("hidden");
+  }
+
+  if (force || !Array.isArray(state.imageModelsByProvider[provider]) || state.imageModelsByProvider[provider].length === 0) {
+    if (shouldUpdateBlog && els.imageModelSelect) {
+      els.imageModelSelect.innerHTML = "";
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "모델 목록 불러오는 중...";
+      els.imageModelSelect.appendChild(opt);
+    }
+    try {
+      const models = await invoke("list_image_models", { provider });
+      state.imageModelsByProvider[provider] = Array.isArray(models) ? models : [];
+    } catch (err) {
+      state.imageModelsByProvider[provider] = [];
+      appendLog(`이미지 모델 목록 조회 실패 (${provider}): ${err}`);
+    }
+  }
+
+  if (!shouldUpdateBlog || state.imageProvider !== provider || reqSeq !== blogModelLoadSeq) {
+    return;
+  }
+  if (!els.imageModelRow || !els.imageModelSelect) return;
+
+  const list = state.imageModelsByProvider[provider] || [];
+  els.imageModelSelect.innerHTML = "";
+  if (list.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "사용 가능한 모델 없음";
+    els.imageModelSelect.appendChild(opt);
+    state.activeImagePrice = null;
+    updateImagePriceDisplay();
+    return;
+  }
+
+  for (const m of list) {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = m.description ? `${m.name} — ${m.description}` : m.name;
+    els.imageModelSelect.appendChild(opt);
+  }
+
+  const desired = getSelectedImageModel(provider);
+  const chosen = list.some((m) => m.id === desired) ? desired : list[0].id;
+  els.imageModelSelect.value = chosen;
+  if (provider === "deapi") state.imageSettings.deapi_model = chosen;
+  if (provider === "kie") state.imageSettings.kie_model = chosen;
+
+  syncImageProviderUi({ reloadModels: false });
+  await loadPriceForSelection({ force });
+}
+
+function syncImageProviderUi({ reloadModels = true } = {}) {
+  if (!els.imageProviderSelect) return;
+  const hasDeapi = isProviderConfigured("deapi");
+  const hasKie = isProviderConfigured("kie");
+
+  const deapiOpt = els.imageProviderSelect.querySelector('option[value="deapi"]');
+  const kieOpt = els.imageProviderSelect.querySelector('option[value="kie"]');
+  if (deapiOpt) {
+    deapiOpt.disabled = !hasDeapi;
+    deapiOpt.textContent = hasDeapi ? "deAPI (기본)" : "deAPI (설정에서 API 키 필요)";
+  }
+  if (kieOpt) {
+    kieOpt.disabled = !hasKie;
+    kieOpt.textContent = hasKie ? "Kie.ai" : "Kie.ai (설정에서 API 키 필요)";
+  }
+
+  state.imageProvider = resolveEffectiveImageProvider(state.imageProvider);
+  els.imageProviderSelect.value = state.imageProvider;
+
+  const isWeb = state.imageProvider === "web";
+  if (els.autoFetchImagesBtn && !state.busyImageFetch) {
+    els.autoFetchImagesBtn.textContent = isWeb ? "이미지 자동 찾기" : "AI 이미지 생성";
+  }
+  if (els.imageSourceHint) {
+    els.imageSourceHint.textContent = isWeb
+      ? "자동 수집된 외부 이미지는 출처·저작권을 확인한 뒤 사용해 주세요."
+      : "글 생성 후 본문 문맥에 맞는 이미지 프롬프트를 만들어 선택한 플랫폼으로 자연스럽게 이미지를 생성·삽입합니다.";
+  }
+
+  if (els.apiStatusDot) {
+    els.apiStatusDot.classList.toggle("hidden", !hasDeapi && !hasKie);
+  }
+
+  const provTitleMap = {
+    deapi: "deAPI",
+    kie: "Kie.ai",
+    antigravity: "Antigravity CLI",
+    web: "웹 이미지 검색",
+  };
+  const activeProvLabel = provTitleMap[state.imageProvider] || state.imageProvider;
+  const activeModelId = isAiImageProvider(state.imageProvider)
+    ? getSelectedImageModel(state.imageProvider)
+    : null;
+  const topbarImgText =
+    activeModelId && state.imageProvider !== "antigravity"
+      ? `${activeProvLabel} · ${activeModelId}`
+      : activeProvLabel;
+  if (els.topbarImageLabel) els.topbarImageLabel.textContent = topbarImgText;
+
+  syncBusinessImageRefUi();
+  updateFunnelSummaries();
+  window.CardNewsStudio?.onSharedStateChanged();
+  window.SingleImageStudio?.onSharedStateChanged();
+  if (reloadModels) {
+    void loadModelsForProvider(state.imageProvider);
+  }
+}
+
+// ---------- Business Profiles Management & Context ----------
+
+function setStageTab(tab) {
+  const normalized =
+    tab === "business"
+      ? "business"
+      : tab === "cardnews"
+        ? "cardnews"
+        : tab === "single-image"
+          ? "single-image"
+          : "blog";
+  state.stageTab = normalized;
+  if (els.workspaceBody) {
+    els.workspaceBody.dataset.studioMode = normalized;
+  }
+
+  const isBlog = normalized === "blog";
+  const isBiz = normalized === "business";
+  const isCard = normalized === "cardnews";
+  const isSingleImage = normalized === "single-image";
+
+  els.workspaceMain?.classList.toggle("hidden", !isBlog);
+  els.businessView?.classList.toggle("hidden", !isBiz);
+  els.cardnewsView?.classList.toggle("hidden", !isCard);
+  els.singleImageView?.classList.toggle("hidden", !isSingleImage);
+  els.blogSidebarPane?.classList.toggle("hidden", isCard);
+  els.cardnewsSidebarPane?.classList.toggle("hidden", !isCard);
+
+  els.navStudioBlog?.classList.toggle("active", isBlog);
+  els.navStudioCardnews?.classList.toggle("active", isCard);
+  els.navStudioSingleImage?.classList.toggle("active", isSingleImage);
+  els.businessTabBtn?.classList.toggle("active", isBiz);
+
+  if (els.topbarSectionTitle) {
+    els.topbarSectionTitle.textContent = isBiz
+      ? "내 업체정보"
+      : isCard
+        ? "카드뉴스 스튜디오"
+        : isSingleImage
+          ? "단일 이미지 생성"
+          : "블로그 스튜디오";
+  }
+
+  if (isBiz) {
+    renderBusinessList();
+  }
+  if (isCard) {
+    window.CardNewsStudio?.onActivate();
+  }
+  if (isSingleImage) {
+    window.SingleImageStudio?.onActivate();
+  }
+}
+
+function getSelectedBusiness() {
+  if (!state.selectedBusinessId) return null;
+  return state.businesses.find((b) => b.id === state.selectedBusinessId) || null;
+}
+
+function syncBusinessImageRefUi() {
+  const biz = getSelectedBusiness();
+  const refCount = biz?.images?.length || 0;
+  const isWeb = state.imageProvider === "web";
+
+  if (els.businessRefEmptyHint && els.businessRefActiveBar) {
+    els.businessRefEmptyHint.classList.toggle("hidden", Boolean(biz));
+    els.businessRefActiveBar.classList.toggle("hidden", !biz);
+  }
+  if (els.imageRefModeSelect) {
+    els.imageRefModeSelect.value = state.imageRefMode;
+    els.imageRefModeSelect.disabled = isWeb || !biz || refCount === 0;
+  }
+  if (els.businessRefSummary) {
+    if (!biz) {
+      els.businessRefSummary.textContent = "";
+    } else if (refCount === 0) {
+      els.businessRefSummary.textContent = "텍스트 기초자료만 적용됨 (참고 사진 없음)";
+    } else if (isWeb) {
+      els.businessRefSummary.textContent = `참고 사진 ${refCount}장 (AI 이미지 플랫폼 선택 시 img2img 가능)`;
+    } else {
+      els.businessRefSummary.textContent = `참고 사진 ${refCount}장 (img2img 가능)`;
+    }
+  }
+  updateFunnelSummaries();
+}
+
+function syncBusinessSelectors() {
+  if (els.businessNavCount) {
+    els.businessNavCount.textContent = String(state.businesses.length);
+  }
+  if (
+    state.selectedBusinessId &&
+    !state.businesses.some((b) => b.id === state.selectedBusinessId)
+  ) {
+    state.selectedBusinessId = "";
+    localStorage.setItem(STORAGE_KEYS.selectedBusinessId, "");
+  }
+
+  const populate = (selectEl, emptyLabel) => {
+    if (!selectEl) return;
+    selectEl.innerHTML = "";
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = emptyLabel;
+    selectEl.appendChild(noneOpt);
+
+    for (const biz of state.businesses) {
+      const opt = document.createElement("option");
+      opt.value = biz.id;
+      const imgCnt = biz.images?.length || 0;
+      const parts = [biz.name];
+      if (biz.category) parts.push(biz.category);
+      if (imgCnt > 0) parts.push(`사진 ${imgCnt}장`);
+      opt.textContent = parts.join(" · ");
+      selectEl.appendChild(opt);
+    }
+    selectEl.value = state.selectedBusinessId || "";
+  };
+
+  populate(els.postBusinessSelect, "선택 안 함 (일반 주제로 작성)");
+  populate(els.optionsBusinessSelect, "업체 미선택");
+  syncBusinessImageRefUi();
+  window.CardNewsStudio?.onSharedStateChanged();
+}
+
+function setSelectedBusinessId(id) {
+  state.selectedBusinessId = id || "";
+  localStorage.setItem(STORAGE_KEYS.selectedBusinessId, state.selectedBusinessId);
+  if (els.postBusinessSelect) els.postBusinessSelect.value = state.selectedBusinessId;
+  if (els.optionsBusinessSelect) els.optionsBusinessSelect.value = state.selectedBusinessId;
+  syncBusinessImageRefUi();
+}
+
+function buildBusinessContextPayload() {
+  const biz = getSelectedBusiness();
+  if (!biz) return null;
+  return {
+    name: biz.name,
+    category: biz.category || "",
+    description: biz.description || "",
+    ref_images: (biz.images || []).map((img, index) => ({
+      index,
+      label: img.label || img.path.split(/[\\/]/).pop() || `업체 사진 ${index + 1}`,
+    })),
+    image_ref_mode: state.imageRefMode || "auto",
+  };
+}
+
+function renderBusinessList() {
+  if (!els.businessList) return;
+  els.businessList.innerHTML = "";
+  if (state.businesses.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "muted";
+    empty.textContent = "아직 등록된 업체가 없습니다. 오른쪽에서 첫 사업장을 등록해 보세요.";
+    els.businessList.appendChild(empty);
+    return;
+  }
+
+  for (const biz of state.businesses) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `business-card${biz.id === state.editingBusinessId ? " active" : ""}`;
+    const nameEl = document.createElement("span");
+    nameEl.className = "business-card-name";
+    nameEl.textContent = biz.name;
+    const metaEl = document.createElement("span");
+    metaEl.className = "business-card-meta";
+    const imgCnt = biz.images?.length || 0;
+    metaEl.textContent = [biz.category || "업종 미입력", `이미지 ${imgCnt}장`].join(" · ");
+    btn.append(nameEl, metaEl);
+    btn.onclick = () => selectBusinessForEdit(biz.id);
+    els.businessList.appendChild(btn);
+  }
+}
+
+function renderEditingBusinessImages() {
+  if (!els.bizImagesList) return;
+  els.bizImagesList.innerHTML = "";
+  if (state.editingBusinessImages.length === 0) {
+    const span = document.createElement("span");
+    span.className = "muted";
+    span.textContent =
+      "등록된 참고 이미지가 없습니다. 매장/제품 사진을 추가하고 설명을 적어두면 AI가 알맞은 자리에 img2img로 활용합니다.";
+    els.bizImagesList.appendChild(span);
+    return;
+  }
+
+  state.editingBusinessImages.forEach((img, idx) => {
+    const card = document.createElement("div");
+    card.className = "biz-img-item";
+
+    const thumb = document.createElement("img");
+    thumb.className = "biz-img-thumb";
+    thumb.src = img.thumb || state.imageMeta[img.path]?.thumb || "";
+    thumb.alt = img.label || `참고 이미지 ${idx + 1}`;
+    card.appendChild(thumb);
+
+    const foot = document.createElement("div");
+    foot.className = "biz-img-foot";
+
+    const labelInput = document.createElement("input");
+    labelInput.type = "text";
+    labelInput.className = "biz-img-label-input";
+    labelInput.placeholder = "사진 설명 (예: 시그니처 라떼)";
+    labelInput.value = img.label || "";
+    labelInput.addEventListener("input", () => {
+      state.editingBusinessImages[idx].label = labelInput.value;
+    });
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "btn btn-ghost btn-sm";
+    rmBtn.textContent = "삭제";
+    rmBtn.onclick = () => {
+      state.editingBusinessImages.splice(idx, 1);
+      renderEditingBusinessImages();
+    };
+
+    foot.append(labelInput, rmBtn);
+    card.appendChild(foot);
+    els.bizImagesList.appendChild(card);
+  });
+}
+
+function clearBizDeleteConfirm() {
+  if (state.confirmDeleteBizTimer) {
+    clearTimeout(state.confirmDeleteBizTimer);
+    state.confirmDeleteBizTimer = null;
+  }
+  state.confirmDeleteBizId = null;
+  if (els.bizDeleteBtn) els.bizDeleteBtn.textContent = "업체 삭제";
+}
+
+function resetBusinessForm() {
+  clearBizDeleteConfirm();
+  state.editingBusinessId = null;
+  state.editingBusinessDraftId = `biz_${Date.now()}`;
+  state.editingBusinessImages = [];
+  if (els.bizFormTitle) els.bizFormTitle.textContent = "새 업체 등록";
+  if (els.bizUseForPostBtn) els.bizUseForPostBtn.classList.add("hidden");
+  if (els.bizDeleteBtn) els.bizDeleteBtn.classList.add("hidden");
+  if (els.bizNameInput) els.bizNameInput.value = "";
+  if (els.bizCategoryInput) els.bizCategoryInput.value = "";
+  if (els.bizDescriptionInput) els.bizDescriptionInput.value = "";
+  renderBusinessList();
+  renderEditingBusinessImages();
+}
+
+function selectBusinessForEdit(id) {
+  const found = state.businesses.find((b) => b.id === id);
+  if (!found) return;
+  clearBizDeleteConfirm();
+  state.editingBusinessId = found.id;
+  state.editingBusinessDraftId = found.id;
+  state.editingBusinessImages = (found.images || []).map((img) => ({
+    id: img.id,
+    path: img.path,
+    label: img.label || "",
+    thumb: state.imageMeta[img.path]?.thumb || "",
+  }));
+  if (els.bizFormTitle) els.bizFormTitle.textContent = `업체 수정 · ${found.name}`;
+  if (els.bizUseForPostBtn) els.bizUseForPostBtn.classList.remove("hidden");
+  if (els.bizDeleteBtn) els.bizDeleteBtn.classList.remove("hidden");
+  if (els.bizNameInput) els.bizNameInput.value = found.name || "";
+  if (els.bizCategoryInput) els.bizCategoryInput.value = found.category || "";
+  if (els.bizDescriptionInput) els.bizDescriptionInput.value = found.description || "";
+  renderBusinessList();
+  renderEditingBusinessImages();
+
+  const paths = state.editingBusinessImages.map((i) => i.path);
+  void ensureImageThumbnails(paths).then(() => {
+    if (state.editingBusinessId === found.id) {
+      renderEditingBusinessImages();
+    }
+  });
+}
+
+async function loadBusinesses() {
+  try {
+    const list = await invoke("load_businesses");
+    state.businesses = Array.isArray(list) ? list : [];
+    syncBusinessSelectors();
+    renderBusinessList();
+    if (state.editingBusinessId && state.businesses.some((b) => b.id === state.editingBusinessId)) {
+      selectBusinessForEdit(state.editingBusinessId);
+    } else if (state.businesses.length > 0 && !state.editingBusinessId && !els.bizNameInput?.value.trim()) {
+      selectBusinessForEdit(state.businesses[0].id);
+    } else if (!state.editingBusinessDraftId) {
+      resetBusinessForm();
+    }
+  } catch (err) {
+    appendLog(`업체정보 불러오기 실패: ${err}`);
+  }
+}
+
+async function saveBusinessForm() {
+  const name = els.bizNameInput?.value.trim() || "";
+  if (!name) {
+    getMotion().springShake(els.bizNameInput);
+    els.bizNameInput?.focus();
+    showAlert({
+      level: "warn",
+      title: "업체명을 입력해 주세요",
+      message: "등록 또는 수정할 업체의 이름을 먼저 입력해 주세요.",
+    });
+    return;
+  }
+
+  const now = Date.now();
+  const id = state.editingBusinessId || state.editingBusinessDraftId || `biz_${now}`;
+  const existing = state.businesses.find((b) => b.id === id);
+  const profile = {
+    id,
+    name,
+    category: els.bizCategoryInput?.value.trim() || "",
+    description: els.bizDescriptionInput?.value.trim() || "",
+    images: state.editingBusinessImages.map((img) => ({
+      id: img.id,
+      path: img.path,
+      label: (img.label || "").trim(),
+    })),
+    created_at: existing?.created_at || now,
+    updated_at: now,
+  };
+
+  els.bizSaveBtn.disabled = true;
+  try {
+    const saved = await invoke("upsert_business", { profile });
+    const rest = state.businesses.filter((b) => b.id !== saved.id);
+    state.businesses = [saved, ...rest];
+    if (!state.selectedBusinessId) {
+      setSelectedBusinessId(saved.id);
+    } else {
+      syncBusinessSelectors();
+    }
+    selectBusinessForEdit(saved.id);
+    appendLog(`업체정보 저장 완료: "${saved.name}" (참고 이미지 ${saved.images.length}장)`);
+  } catch (err) {
+    presentParsedError(err, "업체정보 저장 실패");
+  } finally {
+    els.bizSaveBtn.disabled = false;
+  }
+}
+
+async function handleDeleteBusinessClick() {
+  const targetId = state.editingBusinessId;
+  if (!targetId) return;
+  if (state.confirmDeleteBizId !== targetId) {
+    state.confirmDeleteBizId = targetId;
+    els.bizDeleteBtn.textContent = "정말 삭제할까요?";
+    state.confirmDeleteBizTimer = setTimeout(clearBizDeleteConfirm, 3000);
+    return;
+  }
+
+  clearBizDeleteConfirm();
+  try {
+    const remaining = await invoke("delete_business", { id: targetId });
+    state.businesses = Array.isArray(remaining) ? remaining : [];
+    if (state.selectedBusinessId === targetId) {
+      setSelectedBusinessId("");
+    } else {
+      syncBusinessSelectors();
+    }
+    if (state.businesses.length > 0) {
+      selectBusinessForEdit(state.businesses[0].id);
+    } else {
+      resetBusinessForm();
+    }
+    appendLog("업체정보를 삭제했습니다.");
+  } catch (err) {
+    presentParsedError(err, "업체정보 삭제 실패");
+  }
+}
+
+async function pickAndImportBusinessImages() {
+  try {
+    const files = await invoke("pick_images");
+    if (!Array.isArray(files) || files.length === 0) return;
+    const bizId = state.editingBusinessId || state.editingBusinessDraftId || `biz_${Date.now()}`;
+    state.editingBusinessDraftId = bizId;
+    const imported = await invoke("import_business_images", {
+      businessId: bizId,
+      paths: files,
+    });
+    for (const item of imported || []) {
+      state.imageMeta[item.path] = {
+        ...(state.imageMeta[item.path] || {}),
+        thumb: item.thumb_data_url || "",
+        title: item.label || "",
+      };
+      state.editingBusinessImages.push({
+        id: item.id,
+        path: item.path,
+        label: item.label || "",
+        thumb: item.thumb_data_url || "",
+      });
+    }
+    renderEditingBusinessImages();
+  } catch (err) {
+    presentParsedError(err, "업체 참고 이미지 추가 실패");
+  }
+}
+
+async function persistImageSettingsPatch(patch = {}) {
+  const next = { ...state.imageSettings, ...patch };
+  try {
+    const saved = await invoke("save_image_settings", { settings: next });
+    state.imageSettings = saved;
+  } catch (err) {
+    appendLog(`이미지 설정 저장 실패: ${err}`);
+  }
+}
+
+async function loadImageSettings() {
+  try {
+    const loaded = await invoke("load_image_settings");
+    if (loaded) {
+      state.imageSettings = loaded;
+    }
+  } catch (err) {
+    appendLog(`이미지 설정 불러오기 실패: ${err}`);
+  }
+  const preferred = state.imageSettings.provider || (isProviderConfigured("deapi") ? "deapi" : "antigravity");
+  state.imageProvider = resolveEffectiveImageProvider(preferred);
+  syncImageProviderUi({ reloadModels: true });
+}
+
+function renderProviderBalanceUi(provider, bal) {
+  const isDeapi = provider === "deapi";
+  const textEl = isDeapi ? els.deapiBalanceText : els.kieBalanceText;
+  const hintEl = isDeapi ? els.deapiBalanceHint : els.kieBalanceHint;
+  const pillEl = isDeapi ? els.deapiStatusPill : els.kieStatusPill;
+  const inputEl = isDeapi ? els.deapiKeyInput : els.kieKeyInput;
+
+  const hasKey = Boolean(inputEl?.value.trim());
+  if (pillEl) {
+    if (!hasKey) {
+      setPillState(pillEl, "neutral", "미설정");
+    } else if (bal?.ok) {
+      setPillState(pillEl, "ok", "연결됨");
+    } else if (bal && bal.display.includes("인증 실패")) {
+      setPillState(pillEl, "err", "키 오류");
+    } else {
+      setPillState(pillEl, "ok", "키 입력됨");
+    }
+  }
+
+  if (textEl) {
+    textEl.textContent = bal?.display || (hasKey ? "조회 전" : "-");
+  }
+  if (hintEl) {
+    if (bal?.note) {
+      hintEl.textContent = bal.note;
+      hintEl.classList.remove("hidden");
+    } else {
+      hintEl.textContent = "";
+      hintEl.classList.add("hidden");
+    }
+  }
+}
+
+async function refreshProviderBalance(provider, { apiKeyOverride = null, silent = false } = {}) {
+  const isDeapi = provider === "deapi";
+  const textEl = isDeapi ? els.deapiBalanceText : els.kieBalanceText;
+  const btnEl = isDeapi ? els.deapiBalanceBtn : els.kieBalanceBtn;
+  if (!silent && textEl) textEl.textContent = "조회 중...";
+  if (btnEl) btnEl.disabled = true;
+
+  try {
+    const res = await invoke("check_image_provider_balance", {
+      provider,
+      apiKey: apiKeyOverride,
+    });
+    state.balances[provider] = res;
+    renderProviderBalanceUi(provider, res);
+    return res;
+  } catch (err) {
+    const parsed = parseAppError(err);
+    const fallback = {
+      provider,
+      ok: false,
+      display: "조회 실패",
+      note: parsed.friendly,
+    };
+    state.balances[provider] = fallback;
+    renderProviderBalanceUi(provider, fallback);
+    return fallback;
+  } finally {
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
+function closeSettingsModal() {
+  if (!els.settingsModal || els.settingsModal.classList.contains("hidden")) return;
+  const card = els.settingsModal.querySelector(".modal-card");
+  getMotion().animateExit(card, () => {
+    els.settingsModal.classList.add("hidden");
+  }, { offsetY: 10 });
+}
+
+function openSettingsModal() {
+  if (!els.settingsModal) return;
+  els.deapiKeyInput.value = state.imageSettings.deapi_api_key || "";
+  els.kieKeyInput.value = state.imageSettings.kie_api_key || "";
+  els.deapiKeyInput.type = "password";
+  els.kieKeyInput.type = "password";
+  els.deapiKeyToggle.textContent = "보기";
+  els.kieKeyToggle.textContent = "보기";
+
+  renderProviderBalanceUi("deapi", state.balances.deapi);
+  renderProviderBalanceUi("kie", state.balances.kie);
+
+  els.settingsModal.classList.remove("hidden");
+  const card = els.settingsModal.querySelector(".modal-card");
+  getMotion().springAnimate(card, {
+    fromTransform: "translate3d(0px, 16px, 0px) scale(0.95)",
+    toTransform: "translate3d(0px, 0px, 0px) scale(1)",
+    fromOpacity: 0,
+    toOpacity: 1,
+    preset: "pop",
+  });
+
+  if (els.deapiKeyInput.value.trim()) {
+    void refreshProviderBalance("deapi", { apiKeyOverride: els.deapiKeyInput.value.trim(), silent: true });
+  }
+  if (els.kieKeyInput.value.trim()) {
+    void refreshProviderBalance("kie", { apiKeyOverride: els.kieKeyInput.value.trim(), silent: true });
+  }
+}
+
+async function saveSettingsFromModal() {
+  if (state.busySettingsSave) return;
+  state.busySettingsSave = true;
+  els.settingsSaveBtn.disabled = true;
+
+  const prevHadDeapi = Boolean(state.imageSettings.deapi_api_key?.trim());
+  const prevHadKie = Boolean(state.imageSettings.kie_api_key?.trim());
+  const nextDeapi = els.deapiKeyInput.value.trim();
+  const nextKie = els.kieKeyInput.value.trim();
+
+  let nextProvider = state.imageProvider;
+  if (!prevHadDeapi && nextDeapi) {
+    nextProvider = "deapi";
+  } else if (!prevHadKie && nextKie && !nextDeapi && nextProvider === "antigravity") {
+    nextProvider = "kie";
+  } else if ((nextProvider === "deapi" && !nextDeapi) || (nextProvider === "kie" && !nextKie)) {
+    nextProvider = nextDeapi ? "deapi" : nextKie ? "kie" : "antigravity";
+  }
+
+  const nextSettings = {
+    ...state.imageSettings,
+    deapi_api_key: nextDeapi,
+    kie_api_key: nextKie,
+    provider: nextProvider,
+  };
+
+  try {
+    const saved = await invoke("save_image_settings", { settings: nextSettings });
+    state.imageSettings = saved;
+    state.imageProvider = resolveEffectiveImageProvider(saved.provider || nextProvider);
+    state.imageModelsByProvider.deapi = [];
+    for (const k of Object.keys(state.imagePriceCache)) {
+      if (k.startsWith("deapi:")) delete state.imagePriceCache[k];
+    }
+    if (!nextDeapi) state.balances.deapi = null;
+    if (!nextKie) state.balances.kie = null;
+
+    syncImageProviderUi({ reloadModels: true });
+    closeSettingsModal();
+    setInlineStatus(els.publishStatus, "이미지 API 설정을 저장했습니다.");
+    appendLog(`이미지 API 설정 저장 완료 (활성 플랫폼: ${state.imageProvider})`);
+  } catch (err) {
+    presentParsedError(err, "이미지 API 설정 저장 실패");
+  } finally {
+    state.busySettingsSave = false;
+    els.settingsSaveBtn.disabled = false;
+  }
+}
+
+function buildFallbackImagePrompts(draft, topic, count) {
+  const doc = new DOMParser().parseFromString(draft?.html || "", "text/html");
+  const headings = Array.from(doc.querySelectorAll("h2, h3"))
+    .map((el) => (el.textContent || "").trim())
+    .filter(Boolean);
+  const subject = (draft?.title || topic || "Korean lifestyle blog post").trim();
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const section = headings[i] || (i === 0 ? "overview" : `detail ${i + 1}`);
+    out.push({
+      index: i,
+      prompt: `Editorial lifestyle blog photograph illustrating "${subject}" (${section}), natural daylight, clean composition, high quality, no text or watermark`,
+      caption: headings[i] || `${subject} 이미지 ${i + 1}`,
+    });
+  }
+  return out;
+}
+
+function normalizeGeneratedImagePrompts(rawPrompts, draft, topic, count, biz = null) {
+  const fallback = buildFallbackImagePrompts(draft, topic, count);
+  const byIdx = new Map();
+  for (const item of rawPrompts || []) {
+    if (item && typeof item.prompt === "string" && item.prompt.trim()) {
+      const idx = Number.isFinite(item.index) ? item.index : byIdx.size;
+      if (!byIdx.has(idx)) {
+        byIdx.set(idx, {
+          index: idx,
+          prompt: item.prompt.trim(),
+          caption: (item.caption || "").trim(),
+          mode: item.mode || null,
+          ref_image_index: Number.isInteger(item.ref_image_index) ? item.ref_image_index : null,
+        });
+      }
+    }
+  }
+
+  const refImgs = biz?.images || [];
+  const canUseRef = refImgs.length > 0 && state.imageRefMode !== "txt2img_only";
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const base = byIdx.get(i) || { ...fallback[i], mode: null, ref_image_index: null };
+    let refImagePath = null;
+    if (canUseRef) {
+      if (state.imageRefMode === "always_img2img") {
+        const refIdx =
+          base.ref_image_index !== null && base.ref_image_index >= 0 && base.ref_image_index < refImgs.length
+            ? base.ref_image_index
+            : i % refImgs.length;
+        refImagePath = refImgs[refIdx]?.path || null;
+      } else {
+        const wantsImg2Img =
+          base.mode === "img2img" ||
+          (base.ref_image_index !== null && base.ref_image_index >= 0 && base.ref_image_index < refImgs.length);
+        if (wantsImg2Img) {
+          const refIdx =
+            base.ref_image_index !== null && base.ref_image_index >= 0 && base.ref_image_index < refImgs.length
+              ? base.ref_image_index
+              : i % refImgs.length;
+          refImagePath = refImgs[refIdx]?.path || null;
+        }
+      }
+    }
+    out.push({
+      index: base.index,
+      prompt: base.prompt,
+      caption: base.caption,
+      ref_image_path: refImagePath,
+    });
+  }
+  return out;
+}
+
+function ensureImagePlaceholdersInHtml(html, count) {
+  if (!count || count <= 0) return html;
+  const doc = new DOMParser().parseFromString(`<div>${html || ""}</div>`, "text/html");
+  const root = doc.body.firstElementChild;
+  if (!root) return html;
+
+  const existing = new Set();
+  const text = root.textContent || "";
+  for (let i = 0; i < count; i++) {
+    if (new RegExp(`\\[\\[IMG:?\\s*${i}\\]\\]`, "i").test(text)) {
+      existing.add(i);
+    }
+  }
+  const missing = [];
+  for (let i = 0; i < count; i++) {
+    if (!existing.has(i)) missing.push(i);
+  }
+  if (missing.length === 0) return html;
+
+  const blocks = Array.from(root.children);
+  missing.forEach((imgIdx, k) => {
+    const p = doc.createElement("p");
+    p.textContent = `[[IMG:${imgIdx}]]`;
+    const ratio = (k + 1) / (missing.length + 1);
+    const insertAt = Math.min(blocks.length, Math.max(1, Math.round(blocks.length * ratio)));
+    if (blocks[insertAt]) {
+      root.insertBefore(p, blocks[insertAt]);
+    } else {
+      root.appendChild(p);
+    }
+  });
+  return root.innerHTML;
+}
+
+function saveGeneratedImageMeta(items) {
+  const paths = [];
+  for (const item of items || []) {
+    if (!item?.path) continue;
+    paths.push(item.path);
+    const modeTag = item.mode === "img2img" ? " [img2img]" : "";
+    state.imageMeta[item.path] = {
+      thumb: item.thumb_data_url || "",
+      title: `${item.title || ""}${modeTag}`.trim(),
+      sourceUrl: null,
+      auto: true,
+      provider: item.provider || "",
+      model: item.model || "",
+      mode: item.mode || "txt2img",
+    };
+  }
+  return paths;
+}
+
+async function generateAiImagesForPrompts(prompts) {
+  const provider = state.imageProvider;
+  const model = getSelectedImageModel(provider);
+  const items = await invoke("generate_ai_images", {
+    provider,
+    model,
+    prompts,
+  });
+  if (provider === "deapi" || provider === "kie") {
+    void refreshProviderBalance(provider, { silent: true });
+  }
+  return saveGeneratedImageMeta(items);
+}
+
 // ---------- AI Generation & One-Click Execution ----------
 
 function buildTargetInstructions(target, idx, total, prevTitles) {
@@ -2691,15 +3830,23 @@ function buildTargetInstructions(target, idx, total, prevTitles) {
 
 async function generateForTarget(target, topic, model, idx, total, prevTitles) {
   const instructions = buildTargetInstructions(target, idx, total, prevTitles);
-  const targetImages = target ? getImagesForTarget(target.key) : state.images;
+  const existingImages = target ? getImagesForTarget(target.key) : state.images;
+  const shouldAutoAiImages =
+    state.autoImageEnabled && existingImages.length === 0 && isAiImageProvider(state.imageProvider);
+  const selectedBiz = getSelectedBusiness();
+  const businessContext = buildBusinessContextPayload();
+
   const res = await invoke("generate_post", {
     req: {
       topic,
       instructions,
-      image_paths: targetImages,
+      image_paths: existingImages,
       model: model || null,
+      auto_image_count: shouldAutoAiImages ? state.autoImageCount : 0,
+      business_context: businessContext,
     },
   });
+
   const draft = {
     title: res.title,
     html: res.html,
@@ -2707,33 +3854,71 @@ async function generateForTarget(target, topic, model, idx, total, prevTitles) {
     topic: topic.trim(),
   };
 
-  if (target) {
-    const prevDraft = state.draftsByTarget[target.key];
-    const isSameTopic = prevDraft && (prevDraft.topic || "").trim() === topic.trim();
-    state.draftsByTarget[target.key] = draft;
-    const saved = await persistDraftAsPost({
-      id: isSameTopic ? state.postIdsByTarget[target.key] || null : null,
-      topic,
-      draft,
-      images: targetImages,
-    });
-    state.postIdsByTarget[target.key] = saved.id;
-    if (target.key === state.activeDraftKey) {
+  let targetImages = [...existingImages];
+  let persistedId = null;
+
+  const persistCurrentDraft = async (imagesToSave) => {
+    if (target) {
+      const prevDraft = state.draftsByTarget[target.key];
+      const isSameTopic = prevDraft && (prevDraft.topic || "").trim() === topic.trim();
+      state.draftsByTarget[target.key] = draft;
+      const saved = await persistDraftAsPost({
+        id: persistedId || (isSameTopic ? state.postIdsByTarget[target.key] || null : null),
+        topic,
+        draft,
+        images: imagesToSave,
+      });
+      persistedId = saved.id;
+      state.postIdsByTarget[target.key] = saved.id;
+      if (target.key === state.activeDraftKey) {
+        loadDraftIntoEditor(draft);
+        renderImages();
+      }
+      renderDraftTabs();
+    } else {
+      state.sharedDraft = draft;
+      const saved = await persistDraftAsPost({
+        id: persistedId,
+        topic,
+        draft,
+        images: imagesToSave,
+      });
+      persistedId = saved.id;
+      state.activePostId = saved.id;
+      state.editorDirty = false;
       loadDraftIntoEditor(draft);
+    }
+  };
+
+  // Persist text draft immediately so text is preserved even if image generation fails.
+  await persistCurrentDraft(targetImages);
+
+  if (shouldAutoAiImages) {
+    const prompts = normalizeGeneratedImagePrompts(
+      res.image_prompts,
+      draft,
+      topic,
+      state.autoImageCount,
+      selectedBiz
+    );
+    draft.html = ensureImagePlaceholdersInHtml(draft.html, prompts.length);
+    const provLabel = { deapi: "deAPI", kie: "Kie.ai", antigravity: "Antigravity CLI" }[state.imageProvider] || state.imageProvider;
+    const selectedModel = getSelectedImageModel(state.imageProvider);
+    appendLog(`[${provLabel} · ${selectedModel}] 본문 문맥 맞춤 이미지 ${prompts.length}장 생성 시작`);
+    els.progressStage.textContent = `${provLabel}로 문맥 맞춤 이미지 ${prompts.length}장 생성 중...`;
+
+    const genPaths = await generateAiImagesForPrompts(prompts);
+    if (target) {
+      state.imagesByTarget[target.key] = genPaths;
+    } else {
+      state.images = genPaths;
+    }
+    targetImages = genPaths;
+    await persistCurrentDraft(targetImages);
+    if (!target || target.key === state.activeDraftKey) {
       renderImages();
     }
-    renderDraftTabs();
-  } else {
-    state.sharedDraft = draft;
-    const saved = await persistDraftAsPost({
-      id: null, // Generating a brand new single post creates a new archive entry
-      topic,
-      draft,
-      images: targetImages,
-    });
-    state.activePostId = saved.id;
-    state.editorDirty = false;
-    loadDraftIntoEditor(draft);
+    appendLog(`[${provLabel}] AI 이미지 ${genPaths.length}장 생성 및 본문 삽입 완료`);
   }
 
   return draft;
@@ -2824,7 +4009,7 @@ async function runGenerateOnly() {
   try {
     setExecutionBusy(true);
     clearAutoFetchedImages("*");
-    if (state.autoImageEnabled) {
+    if (state.autoImageEnabled && !isAiImageProvider(state.imageProvider)) {
       if (state.perBlogGenerate) {
         stageLabel = "관련 외부 이미지 풀 검색 중";
         setProgress(6, `${stageLabel}...`, "running");
@@ -2859,7 +4044,8 @@ async function runGenerateOnly() {
         return;
       }
       setProgress(100, `글 생성 및 저장 완료: "${draft.title}"`, "done");
-      setInlineStatus(els.publishStatus, "글 생성 완료! '더보기'로 확인하거나 '시작하기'로 포스팅하세요.");
+      setInlineStatus(els.publishStatus, "글 생성 완료! 아래에서 본문·이미지를 확인한 뒤 '시작하기'로 포스팅하세요.");
+      setEditorExpanded(true, { animate: true });
       appendLog(`글 생성 완료: "${draft.title}"`);
     } else {
       const prevTitles = [];
@@ -2884,7 +4070,8 @@ async function runGenerateOnly() {
       renderImages();
       renderDraftTabs();
       setProgress(100, `총 ${checked.length}개 블로그별 새 글 생성 및 저장 완료`, "done");
-      setInlineStatus(els.publishStatus, `총 ${checked.length}개 글 생성 완료! '시작하기'를 눌러 포스팅하세요.`);
+      setInlineStatus(els.publishStatus, `총 ${checked.length}개 글 생성 완료! 아래에서 확인 후 '시작하기'를 눌러 포스팅하세요.`);
+      setEditorExpanded(true, { animate: true });
     }
   } catch (err) {
     const parsed = parseAppError(err);
@@ -3176,7 +4363,7 @@ async function runStartPipeline() {
     if ((singleNeedsGen || missingTargets.length > 0) && (forceNew || topicChangedForRun)) {
       clearAutoFetchedImages("*");
     }
-    if ((singleNeedsGen || missingTargets.length > 0) && state.autoImageEnabled && topic) {
+    if ((singleNeedsGen || missingTargets.length > 0) && state.autoImageEnabled && topic && !isAiImageProvider(state.imageProvider)) {
       if (state.perBlogGenerate && missingTargets.some((t) => getImagesForTarget(t.key).length === 0)) {
         setProgress(6, "관련 외부 이미지 풀 검색 및 다운로드 중...", "running");
         setInlineStatus(els.publishStatus, "관련 이미지 풀 찾는 중...");
@@ -3814,18 +5001,89 @@ els.autoImageCount.addEventListener("change", () => {
   const n = Math.min(5, Math.max(1, parseInt(els.autoImageCount.value, 10) || 2));
   state.autoImageCount = n;
   localStorage.setItem(STORAGE_KEYS.autoImageCount, String(n));
+  updateImagePriceDisplay();
   updateFunnelSummaries();
+});
+
+els.imageProviderSelect?.addEventListener("change", () => {
+  const chosen = els.imageProviderSelect.value;
+  if (!isProviderConfigured(chosen)) {
+    openSettingsModal();
+    syncImageProviderUi({ reloadModels: false });
+    return;
+  }
+  state.imageProvider = chosen;
+  state.activeImagePrice = null;
+  syncImageProviderUi({ reloadModels: true });
+  void persistImageSettingsPatch({ provider: chosen });
+});
+
+els.imageModelSelect?.addEventListener("change", () => {
+  const chosen = els.imageModelSelect.value;
+  if (state.imageProvider === "deapi") {
+    state.imageSettings.deapi_model = chosen;
+    void persistImageSettingsPatch({ deapi_model: chosen });
+  } else if (state.imageProvider === "kie") {
+    state.imageSettings.kie_model = chosen;
+    void persistImageSettingsPatch({ kie_model: chosen });
+  }
+  syncImageProviderUi({ reloadModels: false });
+  void loadPriceForSelection();
+});
+
+els.refreshModelsBtn?.addEventListener("click", () => {
+  if (state.imageProvider === "web") return;
+  void loadModelsForProvider(state.imageProvider, { force: true });
+});
+
+els.openImageSettingsBtn?.addEventListener("click", openSettingsModal);
+els.settingsBtn?.addEventListener("click", openSettingsModal);
+els.settingsCloseBtn?.addEventListener("click", closeSettingsModal);
+els.settingsCancelBtn?.addEventListener("click", closeSettingsModal);
+els.settingsSaveBtn?.addEventListener("click", saveSettingsFromModal);
+els.settingsModal?.addEventListener("click", (e) => {
+  if (e.target === els.settingsModal) closeSettingsModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && els.settingsModal && !els.settingsModal.classList.contains("hidden")) {
+    closeSettingsModal();
+  }
+});
+
+els.deapiDocsBtn?.addEventListener("click", () => openExternalSafe("https://docs.deapi.ai/models"));
+els.kieDocsBtn?.addEventListener("click", () => openExternalSafe("https://docs.kie.ai"));
+
+els.deapiKeyToggle?.addEventListener("click", () => {
+  const hidden = els.deapiKeyInput.type === "password";
+  els.deapiKeyInput.type = hidden ? "text" : "password";
+  els.deapiKeyToggle.textContent = hidden ? "숨기기" : "보기";
+});
+
+els.kieKeyToggle?.addEventListener("click", () => {
+  const hidden = els.kieKeyInput.type === "password";
+  els.kieKeyInput.type = hidden ? "text" : "password";
+  els.kieKeyToggle.textContent = hidden ? "숨기기" : "보기";
+});
+
+els.deapiKeyInput?.addEventListener("input", () => renderProviderBalanceUi("deapi", null));
+els.kieKeyInput?.addEventListener("input", () => renderProviderBalanceUi("kie", null));
+
+els.deapiBalanceBtn?.addEventListener("click", () => {
+  void refreshProviderBalance("deapi", { apiKeyOverride: els.deapiKeyInput.value.trim() });
+});
+els.kieBalanceBtn?.addEventListener("click", () => {
+  void refreshProviderBalance("kie", { apiKeyOverride: els.kieKeyInput.value.trim() });
 });
 
 els.autoFetchImagesBtn.addEventListener("click", async () => {
   if (state.busyImageFetch || state.busyExecution) return;
   const query = els.topicInput.value.trim() || els.postTitle.value.trim();
   if (!query) {
-    setInlineStatus(els.publishStatus, "이미지를 찾으려면 먼저 글 주제나 제목을 입력해 주세요.", true);
+    setInlineStatus(els.publishStatus, "이미지를 생성하거나 찾으려면 먼저 글 주제나 제목을 입력해 주세요.", true);
     showAlert({
       level: "warn",
-      title: "검색할 주제가 필요합니다",
-      message: "글 주제 또는 제목을 입력한 뒤 '이미지 자동 찾기'를 눌러주세요.",
+      title: "주제 또는 제목이 필요합니다",
+      message: "글 주제 또는 제목을 입력한 뒤 다시 시도해 주세요.",
     });
     els.topicInput.focus();
     return;
@@ -3835,21 +5093,72 @@ els.autoFetchImagesBtn.addEventListener("click", async () => {
   state.busyImageFetch = true;
   const prevLabel = els.autoFetchImagesBtn.textContent;
   els.autoFetchImagesBtn.disabled = true;
-  els.autoFetchImagesBtn.textContent = "찾는 중...";
-  setInlineStatus(els.publishStatus, `'${query}' 관련 외부 이미지를 찾는 중...`);
-  appendLog(`이미지 자동 찾기: "${query}" (${state.autoImageCount}장)`);
+
+  if (!isAiImageProvider(state.imageProvider)) {
+    els.autoFetchImagesBtn.textContent = "찾는 중...";
+    setInlineStatus(els.publishStatus, `'${query}' 관련 외부 이미지를 찾는 중...`);
+    appendLog(`이미지 자동 찾기: "${query}" (${state.autoImageCount}장)`);
+
+    try {
+      const added = await fetchRelevantImagesForTopic(query, state.autoImageCount, { silentOnEmpty: false });
+      if (added > 0) {
+        setInlineStatus(els.publishStatus, `관련 이미지 ${added}장을 첨부했습니다.`);
+        appendLog(`관련 이미지 ${added}장 첨부 완료`);
+        scheduleAutoSave();
+      }
+    } finally {
+      state.busyImageFetch = false;
+      els.autoFetchImagesBtn.disabled = state.busyExecution;
+      els.autoFetchImagesBtn.textContent = prevLabel;
+    }
+    return;
+  }
+
+  els.autoFetchImagesBtn.textContent = "생성 중...";
+  const draft = getActiveDraft();
+  const biz = getSelectedBusiness();
+  const prompts = buildFallbackImagePrompts(draft, query, state.autoImageCount).map((p, i) => {
+    const refImgs = biz?.images || [];
+    const useRef =
+      refImgs.length > 0 &&
+      state.imageRefMode !== "txt2img_only" &&
+      (state.imageRefMode === "always_img2img" || i === 0 || i % 2 === 0);
+    return {
+      ...p,
+      ref_image_path: useRef ? refImgs[i % refImgs.length]?.path || null : null,
+    };
+  });
+  setInlineStatus(els.publishStatus, `${state.imageProvider}로 이미지 ${prompts.length}장 생성 중...`);
+  appendLog(`AI 이미지 수동 생성 시작 [${state.imageProvider}]: "${query}" (${prompts.length}장)`);
 
   try {
-    const added = await fetchRelevantImagesForTopic(query, state.autoImageCount, { silentOnEmpty: false });
+    const newPaths = await generateAiImagesForPrompts(prompts);
+    const next = [...getActiveImages()];
+    let added = 0;
+    for (const p of newPaths) {
+      if (!next.includes(p)) {
+        next.push(p);
+        added += 1;
+      }
+    }
+    setActiveImages(next);
+    renderImages();
     if (added > 0) {
-      setInlineStatus(els.publishStatus, `관련 이미지 ${added}장을 첨부했습니다.`);
-      appendLog(`관련 이미지 ${added}장 첨부 완료`);
+      setInlineStatus(els.publishStatus, `AI 이미지 ${added}장을 생성해 첨부했습니다.`);
+      appendLog(`AI 이미지 ${added}장 생성 완료`);
       scheduleAutoSave();
+    }
+  } catch (err) {
+    const parsed = parseAppError(err);
+    if (parsed.code !== "CANCELLED") {
+      presentParsedError(err, "AI 이미지 생성 실패");
+      setInlineStatus(els.publishStatus, parsed.friendly, true);
+      appendLog(`AI 이미지 생성 실패: ${parsed.friendly}`);
     }
   } finally {
     state.busyImageFetch = false;
     els.autoFetchImagesBtn.disabled = state.busyExecution;
-    els.autoFetchImagesBtn.textContent = prevLabel;
+    syncImageProviderUi({ reloadModels: false });
   }
 });
 
@@ -3933,6 +5242,9 @@ els.regenActiveDraftBtn.addEventListener("click", async () => {
 
   try {
     setExecutionBusy(true);
+    if (state.autoImageEnabled && isAiImageProvider(state.imageProvider)) {
+      clearAutoFetchedImages(activeTarget.key);
+    }
     appendLog(`[${activeTarget.platformLabel} · ${activeTarget.name}] 개별 글 재생성 시작`);
     const draft = await generateForTarget(
       activeTarget,
@@ -4082,6 +5394,50 @@ els.deletePresetBtn.addEventListener("click", async () => {
   }
 });
 
+els.navStudioBlog?.addEventListener("click", () => setStageTab("blog"));
+els.navStudioCardnews?.addEventListener("click", () => setStageTab("cardnews"));
+els.navStudioSingleImage?.addEventListener("click", () => setStageTab("single-image"));
+els.businessTabBtn?.addEventListener("click", () => setStageTab("business"));
+els.manageBusinessShortcutBtn?.addEventListener("click", () => setStageTab("business"));
+els.businessRefGoBtn?.addEventListener("click", () => setStageTab("business"));
+
+els.topbarModelPill?.addEventListener("click", () => {
+  setStageTab("blog");
+  if (state.maxUnlockedStep >= 2) {
+    openFunnelStep(2);
+    els.modelInput?.focus();
+  } else {
+    els.topicInput?.focus();
+  }
+});
+els.topbarImagePill?.addEventListener("click", openSettingsModal);
+
+els.bizUseForPostBtn?.addEventListener("click", () => {
+  if (state.editingBusinessId) {
+    setSelectedBusinessId(state.editingBusinessId);
+  }
+  resetForNewPost();
+  setStageTab("blog");
+  els.topicInput?.focus();
+});
+
+els.postBusinessSelect?.addEventListener("change", () => {
+  setSelectedBusinessId(els.postBusinessSelect.value);
+});
+els.optionsBusinessSelect?.addEventListener("change", () => {
+  setSelectedBusinessId(els.optionsBusinessSelect.value);
+});
+els.imageRefModeSelect?.addEventListener("change", () => {
+  state.imageRefMode = els.imageRefModeSelect.value || "auto";
+  localStorage.setItem(STORAGE_KEYS.imageRefMode, state.imageRefMode);
+  syncBusinessImageRefUi();
+});
+
+els.newBusinessBtn?.addEventListener("click", resetBusinessForm);
+els.bizSaveBtn?.addEventListener("click", saveBusinessForm);
+els.bizDeleteBtn?.addEventListener("click", handleDeleteBusinessClick);
+els.bizPickImagesBtn?.addEventListener("click", pickAndImportBusinessImages);
+
 listen("post-progress", (event) => {
   const msg = String(event.payload || "");
   appendLog(`${state.activePublishPrefix}${msg}`);
@@ -4090,6 +5446,16 @@ listen("post-progress", (event) => {
     const cap = state.progressRange.base + state.progressRange.span * 0.9;
     const next = Math.min(cap, Math.max(current + state.progressRange.span * 0.14, state.progressRange.base));
     setProgress(next, `${state.activePublishPrefix}${msg}`, "running");
+  }
+});
+
+listen("image-progress", (event) => {
+  const msg = String(event.payload || "");
+  if (!msg) return;
+  appendLog(msg);
+  if (state.busyExecution || state.busyImageFetch) {
+    els.progressStage.textContent = msg;
+    setInlineStatus(els.publishStatus, msg);
   }
 });
 
@@ -4108,14 +5474,33 @@ window.addEventListener("unhandledrejection", (e) => {
   appendLog(`비동기 오류: ${parsed.friendly}`);
 });
 
+window.BlogPosterBridge = {
+  invoke,
+  listen,
+  state,
+  isProviderConfigured,
+  getSelectedImageModel,
+  resolveEffectiveImageProvider,
+  openSettingsModal,
+  setStageTab,
+  presentParsedError,
+  appendLog,
+  getMotion,
+  loadModelsForProvider,
+  syncImageProviderUi,
+};
+
 // ---------- Initial Boot ----------
 
 applyTheme(state.theme);
 applySidebarState();
+setStageTab("blog");
 setEditorExpanded(false, { animate: false });
 renderPlatformList();
 syncSelectionUi();
 renderFunnel({ animate: false, focus: false });
 loadInstructionPresets();
 loadSavedPosts();
+loadImageSettings();
+loadBusinesses();
 runEnvironmentCheck({ autoEnter: true });

@@ -6,12 +6,48 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BusinessContextImage {
+    pub index: usize,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BusinessContext {
+    pub name: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub ref_images: Vec<BusinessContextImage>,
+    #[serde(default)]
+    pub image_ref_mode: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GenerateRequest {
     pub topic: String,
     pub instructions: Option<String>,
     pub image_paths: Vec<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub auto_image_count: usize,
+    #[serde(default)]
+    pub business_context: Option<BusinessContext>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImagePromptSpec {
+    pub index: usize,
+    pub prompt: String,
+    #[serde(default)]
+    pub caption: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub ref_image_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,6 +55,8 @@ pub struct GeneratedPost {
     pub title: String,
     pub html: String,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub image_prompts: Vec<ImagePromptSpec>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,6 +79,37 @@ pub fn build_prompt(req: &GenerateRequest) -> String {
         }
     }
 
+    if let Some(biz) = req.business_context.as_ref() {
+        let name = biz.name.trim();
+        if !name.is_empty() {
+            prompt.push_str("\n[업체 기초자료]\n");
+            prompt.push_str(&format!("- 업체명: {}\n", name));
+            if !biz.category.trim().is_empty() {
+                prompt.push_str(&format!("- 업종/소개: {}\n", biz.category.trim()));
+            }
+            if !biz.description.trim().is_empty() {
+                prompt.push_str(&format!("- 상세 정보:\n{}\n", biz.description.trim()));
+            }
+            prompt.push_str(
+                "위 업체 기초자료의 사실을 바탕으로 글을 자연스럽게 작성하되, 자료에 없는 가격·영업시간·주소 등은 지어내지 마세요.\n",
+            );
+        }
+    }
+
+    let want_auto_images = req.image_paths.is_empty() && req.auto_image_count > 0;
+    let biz_ref_images: &[BusinessContextImage] = req
+        .business_context
+        .as_ref()
+        .map(|b| b.ref_images.as_slice())
+        .unwrap_or(&[]);
+    let image_ref_mode = req
+        .business_context
+        .as_ref()
+        .map(|b| b.image_ref_mode.trim())
+        .unwrap_or("auto");
+    let use_biz_ref_images =
+        want_auto_images && !biz_ref_images.is_empty() && image_ref_mode != "txt2img_only";
+
     if !req.image_paths.is_empty() {
         prompt.push_str("\n첨부 이미지 목록 (본문 흐름에 맞는 위치에 배치):\n");
         for (idx, p) in req.image_paths.iter().enumerate() {
@@ -53,10 +122,65 @@ pub fn build_prompt(req: &GenerateRequest) -> String {
         prompt.push_str(
             "위 이미지 플레이스홀더(<p>[[IMG:번호]]</p>)를 각각 독립된 문단으로 1회씩 본문 HTML에 포함하세요.\n",
         );
+    } else if want_auto_images {
+        let count = req.auto_image_count.min(5);
+        prompt.push_str(&format!(
+            "\n본문 이미지 자동 생성 설정 ({}장):\n\
+             - 글 내용과 맥락이 자연스럽게 어울리는 위치(도입부 직후, 주요 <h2> 소제목 섹션 사이 등)에 <p>[[IMG:0]]</p> 부터 <p>[[IMG:{}]]</p> 까지 총 {}개의 이미지 플레이스홀더를 각각 독립된 문단으로 1회씩 배치하세요.\n\
+             - 각 [[IMG:번호]] 위치의 앞뒤 문맥에 딱 맞는 고품질 영어 이미지 생성 프롬프트(image_prompts)를 정확히 {}개 작성하세요.\n",
+            count,
+            count - 1,
+            count,
+            count
+        ));
+        if use_biz_ref_images {
+            prompt.push_str("\n업체 참고 이미지 목록 (img2img 편집/변환 활용 가능):\n");
+            for img in biz_ref_images {
+                let lbl = if img.label.trim().is_empty() {
+                    "업체 참고 사진"
+                } else {
+                    img.label.trim()
+                };
+                prompt.push_str(&format!("- 참고 이미지 {}: {}\n", img.index, lbl));
+            }
+            if image_ref_mode == "always_img2img" {
+                prompt.push_str(
+                    "- 이미지 참조 규칙: 모든 image_prompts 항목의 mode를 \"img2img\"로 설정하고, 각 장면에 가장 어울리는 ref_image_index(0 이상 정수)를 반드시 지정하세요. prompt에는 해당 참고 이미지의 실제 피사체/외형을 유지하면서 장면을 자연스럽게 연출하는 영문 지시를 작성하세요.\n",
+                );
+            } else {
+                prompt.push_str(
+                    "- 이미지 참조 규칙(자동 판단): 실제 매장/제품/메뉴를 보여줘야 자연스러운 자리에는 mode=\"img2img\"와 가장 어울리는 ref_image_index(정수)를 지정하고, 분위기·배경·정보성 삽화 자리에는 mode=\"txt2img\"와 ref_image_index=null을 지정하세요.\n",
+                );
+            }
+        }
     }
 
-    prompt.push_str(
-        r#"
+    if want_auto_images {
+        let count = req.auto_image_count.min(5);
+        let schema_example = if use_biz_ref_images {
+            r#"{"title": "블로그 제목", "html": "<h2>...</h2><p>...</p><p>[[IMG:0]]</p><p>...</p>", "tags": ["태그1", "태그2"], "image_prompts": [{"index": 0, "mode": "img2img", "ref_image_index": 0, "prompt": "Detailed English visual prompt keeping the subject from the reference photo in natural lighting, no text overlay", "caption": "짧은 한국어 이미지 설명"}]}"#
+        } else {
+            r#"{"title": "블로그 제목", "html": "<h2>...</h2><p>...</p><p>[[IMG:0]]</p><p>...</p>", "tags": ["태그1", "태그2"], "image_prompts": [{"index": 0, "prompt": "Detailed English visual prompt suitable for editorial blog photography/illustration, natural lighting, no text overlay", "caption": "짧은 한국어 이미지 설명"}]}"#
+        };
+        prompt.push_str(&format!(
+            r#"
+중요: 외부 도구(웹 검색, 파일 읽기, 터미널 등)를 절대 호출하지 말고 보유한 지식으로 즉시 블로그 글 JSON만 작성하세요.
+
+출력 형식 규칙 (매우 중요):
+1. 반드시 아래 JSON 스키마에 맞는 단일 JSON 객체만 출력하세요. 앞뒤 인사말이나 설명 문장을 절대 붙이지 마세요.
+   {}
+2. html 필드에는 <html>, <head>, <body>, <h1> 태그를 넣지 마세요.
+3. html 본문은 <h2>, <h3>, <p>, <ul>, <li>, <blockquote>, <strong>, <hr> 태그만 사용하고, 가독성을 위해 2~3문장마다 <p>...</p> 문단을 나누세요.
+4. tags는 본문과 어울리는 한국어 키워드 5~10개 배열로 작성하세요 (# 기호 제외).
+5. image_prompts 배열에는 index 0부터 {}까지 총 {}개의 항목을 포함하고, prompt는 텍스트/워터마크가 없는 자연스러운 블로그 삽화·사진 묘사 영문으로 작성하세요.
+"#,
+            schema_example,
+            count - 1,
+            count
+        ));
+    } else {
+        prompt.push_str(
+            r#"
 중요: 외부 도구(웹 검색, 파일 읽기, 터미널 등)를 절대 호출하지 말고 보유한 지식으로 즉시 블로그 글 JSON만 작성하세요.
 
 출력 형식 규칙 (매우 중요):
@@ -66,9 +190,27 @@ pub fn build_prompt(req: &GenerateRequest) -> String {
 3. html 본문은 <h2>, <h3>, <p>, <ul>, <li>, <blockquote>, <strong>, <hr> 태그만 사용하고, 가독성을 위해 2~3문장마다 <p>...</p> 문단을 나누세요.
 4. tags는 본문과 어울리는 한국어 키워드 5~10개 배열로 작성하세요 (# 기호 제외).
 "#,
-    );
+        );
+    }
 
     prompt
+}
+
+pub(crate) fn build_cli_args(prompt: &str, model: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_string(),
+        prompt.to_string(),
+        "--output-format".to_string(),
+        "json".to_string(),
+        "--disable-slash-commands".to_string(),
+        "--print-timeout".to_string(),
+        "90s".to_string(),
+    ];
+    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        args.push("--model".to_string());
+        args.push(m.to_string());
+    }
+    args
 }
 
 pub async fn generate_with_cli(
@@ -80,28 +222,15 @@ pub async fn generate_with_cli(
     }
 
     let prompt = build_prompt(req);
+    let args = build_cli_args(&prompt, req.model.as_deref());
     let mut cmd = build_agy_tokio_command(agy_path);
-    cmd.args([
-        "-p",
-        &prompt,
-        "--effort",
-        "low",
-        "--output-format",
-        "json",
-        "--disable-slash-commands",
-        "--print-timeout",
-        "90s",
-    ])
-    .current_dir(std::env::temp_dir())
-    .env("CI", "true")
-    .env("NO_BROWSER", "true")
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-
-    if let Some(model) = req.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-        cmd.args(["--model", model]);
-    }
+    cmd.args(&args)
+        .current_dir(std::env::temp_dir())
+        .env("CI", "true")
+        .env("NO_BROWSER", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let child = cmd
         .spawn()
@@ -110,7 +239,7 @@ pub async fn generate_with_cli(
     let output = tokio::time::timeout(Duration::from_secs(100), child.wait_with_output())
         .await
         .map_err(|_| {
-            "TIMEOUT|글 생성 응답 시간이 초과되었습니다 (100초). 모델명을 `gemini-3.8-flash-low`로 선택하거나 잠시 후 다시 시도해 주세요."
+            "TIMEOUT|글 생성 응답 시간이 초과되었습니다 (100초). 모델명을 `gemini-4-hydrogen-low`로 선택하거나 잠시 후 다시 시도해 주세요."
                 .to_string()
         })?
         .map_err(|e| format!("AI_ERROR|Antigravity CLI 실행 중 오류가 발생했습니다.|{}", e))?;
@@ -148,6 +277,15 @@ pub fn classify_cli_failure(code: Option<i32>, stdout: &str, stderr: &str) -> St
     {
         return format!(
             "AI_AUTH_REQUIRED|Antigravity CLI 로그인이 필요하거나 세션이 만료되었습니다. 'Antigravity CLI 로그인' 버튼을 눌러 Google 로그인을 완료한 뒤 다시 시도해 주세요.|{}",
+            detail
+        );
+    }
+
+    if lower.contains("invalid model selection")
+        || lower.contains("not recognized as a known model")
+    {
+        return format!(
+            "INVALID_INPUT|선택한 AI 모델명을 Antigravity CLI에서 인식하지 못했습니다. 모델명을 비우거나 gemini-4-hydrogen-low로 선택해 주세요.|{}",
             detail
         );
     }
@@ -240,6 +378,17 @@ fn parse_inner_post_json(text: &str) -> Result<GeneratedPost, String> {
     }
 
     post.tags = normalize_tags(post.tags);
+    post.image_prompts.iter_mut().for_each(|spec| {
+        spec.prompt = spec.prompt.trim().to_string();
+        spec.caption = spec.caption.trim().to_string();
+        spec.mode = spec
+            .mode
+            .as_deref()
+            .map(|m| m.trim().to_ascii_lowercase())
+            .filter(|m| matches!(m.as_str(), "img2img" | "txt2img"));
+    });
+    post.image_prompts.retain(|spec| !spec.prompt.is_empty());
+    post.image_prompts.sort_by_key(|spec| spec.index);
     Ok(post)
 }
 
@@ -257,7 +406,7 @@ fn strip_code_fences(s: &str) -> &str {
     trimmed
 }
 
-fn extract_json_object(s: &str) -> Option<&str> {
+pub(crate) fn extract_json_object(s: &str) -> Option<&str> {
     let start = s.find('{')?;
     let end = s.rfind('}')?;
     if end < start {
@@ -318,11 +467,106 @@ mod tests {
             instructions: Some("친근한 말투".to_string()),
             image_paths: vec!["/tmp/a.png".to_string(), "/tmp/b.jpg".to_string()],
             model: None,
+            auto_image_count: 0,
+            business_context: None,
         };
         let prompt = build_prompt(&req);
         assert!(prompt.contains("[[IMG:0]]"));
         assert!(prompt.contains("[[IMG:1]]"));
         assert!(prompt.contains("친근한 말투"));
+    }
+
+    #[test]
+    fn build_prompt_with_auto_image_count_requests_image_prompts() {
+        let req = GenerateRequest {
+            topic: "가을 교토 카페 투어".to_string(),
+            instructions: None,
+            image_paths: vec![],
+            model: None,
+            auto_image_count: 3,
+            business_context: None,
+        };
+        let prompt = build_prompt(&req);
+        assert!(prompt.contains("[[IMG:0]]"));
+        assert!(prompt.contains("[[IMG:2]]"));
+        assert!(prompt.contains("image_prompts"));
+    }
+
+    #[test]
+    fn build_prompt_includes_business_context_and_img2img_rules() {
+        let req = GenerateRequest {
+            topic: "주말 브런치 추천".to_string(),
+            instructions: None,
+            image_paths: vec![],
+            model: None,
+            auto_image_count: 2,
+            business_context: Some(BusinessContext {
+                name: "연남동 브런치 하우스".to_string(),
+                category: "수제 브런치 카페".to_string(),
+                description: "리코타 팬케이크와 핸드드립 커피가 시그니처입니다.".to_string(),
+                ref_images: vec![
+                    BusinessContextImage {
+                        index: 0,
+                        label: "리코타 팬케이크".to_string(),
+                    },
+                    BusinessContextImage {
+                        index: 1,
+                        label: "햇살 창가 좌석".to_string(),
+                    },
+                ],
+                image_ref_mode: "auto".to_string(),
+            }),
+        };
+        let prompt = build_prompt(&req);
+        assert!(prompt.contains("[업체 기초자료]"));
+        assert!(prompt.contains("연남동 브런치 하우스"));
+        assert!(prompt.contains("참고 이미지 0: 리코타 팬케이크"));
+        assert!(prompt.contains("ref_image_index"));
+    }
+
+    #[test]
+    fn parse_gemini_output_extracts_img2img_mode_and_ref_index() {
+        let raw = r#"{
+            "title": "브런치 후기",
+            "html": "<p>소개</p><p>[[IMG:0]]</p><p>[[IMG:1]]</p>",
+            "tags": ["브런치"],
+            "image_prompts": [
+                {"index": 0, "mode": "IMG2IMG", "ref_image_index": 1, "prompt": "Sunlight brunch table", "caption": "창가"},
+                {"index": 1, "mode": "txt2img", "ref_image_index": null, "prompt": "Coffee beans illustration", "caption": "원두"}
+            ]
+        }"#;
+        let parsed = parse_gemini_output(raw).expect("should parse img2img fields");
+        assert_eq!(parsed.image_prompts[0].mode.as_deref(), Some("img2img"));
+        assert_eq!(parsed.image_prompts[0].ref_image_index, Some(1));
+        assert_eq!(parsed.image_prompts[1].mode.as_deref(), Some("txt2img"));
+        assert_eq!(parsed.image_prompts[1].ref_image_index, None);
+    }
+
+    #[test]
+    fn parse_gemini_output_extracts_image_prompts_and_defaults_empty() {
+        let with_prompts = r#"{
+            "title": "교토 카페 투어",
+            "html": "<p>도입</p><p>[[IMG:0]]</p><p>[[IMG:1]]</p>",
+            "tags": ["교토", "카페"],
+            "image_prompts": [
+                {"index": 1, "prompt": "  Warm matcha latte on wooden table  ", "caption": " 말차 라떼 "},
+                {"index": 0, "prompt": "Kyoto machiya coffee shop exterior in autumn morning", "caption": "카페 외관"},
+                {"index": 2, "prompt": "   ", "caption": "빈 항목 제거"}
+            ]
+        }"#;
+        let parsed = parse_gemini_output(with_prompts).expect("should parse image_prompts");
+        assert_eq!(parsed.image_prompts.len(), 2);
+        assert_eq!(parsed.image_prompts[0].index, 0);
+        assert_eq!(parsed.image_prompts[1].index, 1);
+        assert_eq!(
+            parsed.image_prompts[1].prompt,
+            "Warm matcha latte on wooden table"
+        );
+        assert_eq!(parsed.image_prompts[1].caption, "말차 라떼");
+
+        let without_prompts = r#"{"title":"단독 글","html":"<p>내용</p>","tags":["테스트"]}"#;
+        let parsed_empty = parse_gemini_output(without_prompts).expect("should default empty");
+        assert!(parsed_empty.image_prompts.is_empty());
     }
 
     #[test]
@@ -332,6 +576,23 @@ mod tests {
 
         let quota = classify_cli_failure(Some(1), "", "Error 429 RESOURCE_EXHAUSTED");
         assert!(quota.starts_with("QUOTA_EXCEEDED|"));
+
+        let bad_model = classify_cli_failure(
+            Some(1),
+            "",
+            "error: invalid model selection (--model \"gemini-3.8-flash-low\"): not recognized as a known model",
+        );
+        assert!(bad_model.starts_with("INVALID_INPUT|"));
+    }
+
+    #[test]
+    fn build_cli_args_passes_model_without_effort() {
+        let args = build_cli_args("hello", Some(" gemini-4-hydrogen-low "));
+        assert!(!args.iter().any(|a| a == "--effort"));
+        assert!(args.windows(2).any(|w| w == ["--model", "gemini-4-hydrogen-low"]));
+
+        let args_no_model = build_cli_args("hello", Some("   "));
+        assert!(!args_no_model.iter().any(|a| a == "--model"));
     }
 
     #[tokio::test]
@@ -343,7 +604,9 @@ mod tests {
             topic: "증강칼바람 베인 개사기증강 추천".to_string(),
             instructions: Some("10대가 인터넷용어 많이 사용한 포스팅 ㄱ".to_string()),
             image_paths: vec![],
-            model: Some("gemini-3.8-flash-low".to_string()),
+            model: Some("gemini-4-hydrogen-low".to_string()),
+            auto_image_count: 0,
+            business_context: None,
         };
         let t0 = std::time::Instant::now();
         let post = generate_with_cli(&agy_path, &req)

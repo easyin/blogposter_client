@@ -78,11 +78,15 @@
 
   function cancelElementAnimation(el) {
     const prev = activeAnimations.get(el);
-    if (prev && typeof prev.cancel === "function") {
-      try {
-        prev.cancel();
-      } catch (_) {
-        // Ignore already-finished animation cancellation errors.
+    if (prev) {
+      prev.onfinish = null;
+      prev.oncancel = null;
+      if (typeof prev.cancel === "function") {
+        try {
+          prev.cancel();
+        } catch (_) {
+          // Ignore already-finished animation cancellation errors.
+        }
       }
     }
     activeAnimations.delete(el);
@@ -243,15 +247,6 @@
 
     cancelElementAnimation(el);
     let finished = false;
-    const done = () => {
-      if (finished) return;
-      finished = true;
-      if (activeAnimations.get(el) === anim) {
-        activeAnimations.delete(el);
-      }
-      if (typeof onDone === "function") onDone();
-    };
-
     const anim = el.animate(
       [
         { opacity: 1, transform: "translate3d(0px, 0px, 0px) scale(1)" },
@@ -259,6 +254,24 @@
       ],
       { duration: 170, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "forwards" }
     );
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      if (activeAnimations.get(el) === anim) {
+        activeAnimations.delete(el);
+      }
+      if (typeof onDone === "function") onDone();
+      anim.onfinish = null;
+      anim.oncancel = null;
+      if (typeof anim.cancel === "function") {
+        try {
+          anim.cancel();
+        } catch (_) {
+          // Ignore already-cancelled animation errors.
+        }
+      }
+    };
+
     activeAnimations.set(el, anim);
     anim.onfinish = done;
     anim.oncancel = done;
@@ -339,6 +352,7 @@
     springAnimate,
     flipGroup,
     animateExit,
+    cancelAnimation: cancelElementAnimation,
     springShake,
     springScaleX,
     scrollAndFocus,

@@ -6,7 +6,6 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::net::IpAddr;
-use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
@@ -425,7 +424,10 @@ async fn download_valid_image(
     Some((decoded, w, h))
 }
 
-fn save_fetched_image(img: DynamicImage, dest: &PathBuf) -> Result<(u32, u32, String), String> {
+pub fn save_normalized_image(
+    img: DynamicImage,
+    dest: &std::path::Path,
+) -> Result<(u32, u32, String), String> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("이미지 저장 폴더 생성 실패: {}", e))?;
@@ -563,7 +565,7 @@ pub async fn fetch_web_images(query: &str, count: usize) -> Result<Vec<FetchedIm
         };
 
         let dest = save_dir.join(format!("img_{}_{}.jpg", stamp, results.len()));
-        if let Ok((width, height, thumb_data_url)) = save_fetched_image(img, &dest) {
+        if let Ok((width, height, thumb_data_url)) = save_normalized_image(img, &dest) {
             results.push(FetchedImage {
                 path: dest.to_string_lossy().to_string(),
                 title: cand.title,
