@@ -8,20 +8,38 @@
     return Math.min(8, parsed);
   }
 
+  const ASPECT_PRESETS = {
+    auto: { aspect_ratio: null, width: null, height: null },
+    "1:1": { aspect_ratio: "1:1", width: 1024, height: 1024 },
+    "4:5": { aspect_ratio: "4:5", width: 1024, height: 1280 },
+    "16:9": { aspect_ratio: "16:9", width: 1280, height: 720 },
+    "9:16": { aspect_ratio: "9:16", width: 720, height: 1280 },
+  };
+
+  /** Resolves an aspect ratio preset key into aspect_ratio, width, and height. */
+  function resolveAspectPreset(raw) {
+    const key = String(raw || "auto").trim();
+    return ASPECT_PRESETS[key] || ASPECT_PRESETS.auto;
+  }
+
   /** Builds `ImagePromptInput` payloads for a single prompt repeated `count` times. */
-  function buildSingleImagePrompts(promptText, count) {
+  function buildSingleImagePrompts(promptText, count, opts = {}) {
     const trimmed = String(promptText || "").trim();
     if (!trimmed) return [];
     const total = clampImageCount(count);
+    const preset = resolveAspectPreset(opts?.aspectRatio);
+    const refPath = typeof opts?.refImagePath === "string" && opts.refImagePath.trim()
+      ? opts.refImagePath.trim()
+      : null;
     return Array.from({ length: total }, (_, index) => ({
       index,
       prompt: trimmed,
       caption: `생성 이미지 ${index + 1}`,
-      ref_image_path: null,
+      ref_image_path: refPath,
       extra_ref_paths: [],
-      aspect_ratio: null,
-      width: null,
-      height: null,
+      aspect_ratio: preset.aspect_ratio,
+      width: preset.width,
+      height: preset.height,
     }));
   }
 
@@ -97,6 +115,8 @@
   }
 
   const pureExports = {
+    ASPECT_PRESETS,
+    resolveAspectPreset,
     clampImageCount,
     buildSingleImagePrompts,
     parseImageProgressPct,
@@ -120,27 +140,34 @@
     isProviderConfigured,
     getSelectedImageModel,
     resolveEffectiveImageProvider,
-    openSettingsModal,
     presentParsedError,
+    showAlert: bridgeShowAlert,
+    clearAlert: bridgeClearAlert,
+    showToast,
+    attachImageToBlog,
+    attachImageToCardNews,
+    syncTopbarForActiveTab,
     appendLog,
     getMotion,
     loadModelsForProvider,
   } = window.BlogPosterBridge;
 
   const MAX_RESULTS = 40;
+  const HISTORY_KEY = "blogposter.singleImageHistory";
   let itemSeq = 1;
 
   const els = {
-    alertBanner: document.getElementById("si-alert-banner"),
-    alertTitle: document.getElementById("si-alert-title"),
-    alertBody: document.getElementById("si-alert-body"),
-    alertCloseBtn: document.getElementById("si-alert-close-btn"),
-    openSettingsBtn: document.getElementById("si-open-settings-btn"),
     providerSelect: document.getElementById("si-provider-select"),
     modelSelect: document.getElementById("si-model-select"),
     refreshModelsBtn: document.getElementById("si-refresh-models-btn"),
     priceBadge: document.getElementById("si-price-badge"),
+    aspectSelect: document.getElementById("si-aspect-select"),
     countSelect: document.getElementById("si-count-select"),
+    pickRefBtn: document.getElementById("si-pick-ref-btn"),
+    refPreview: document.getElementById("si-ref-preview"),
+    refThumb: document.getElementById("si-ref-thumb"),
+    refName: document.getElementById("si-ref-name"),
+    clearRefBtn: document.getElementById("si-clear-ref-btn"),
     promptInput: document.getElementById("si-prompt-input"),
     generateBtn: document.getElementById("si-generate-btn"),
     cancelBtn: document.getElementById("si-cancel-btn"),
@@ -155,6 +182,8 @@
     resultsGrid: document.getElementById("si-results-grid"),
     lightboxModal: document.getElementById("si-lightbox-modal"),
     lightboxTitle: document.getElementById("si-lightbox-title"),
+    lightboxToBlogBtn: document.getElementById("si-lightbox-to-blog-btn"),
+    lightboxToCnBtn: document.getElementById("si-lightbox-to-cn-btn"),
     lightboxSaveBtn: document.getElementById("si-lightbox-save-btn"),
     lightboxCloseBtn: document.getElementById("si-lightbox-close-btn"),
     lightboxImg: document.getElementById("si-lightbox-img"),
@@ -163,26 +192,122 @@
 
   const siState = {
     initialized: false,
+    historyLoaded: false,
     busy: false,
     cancelRequested: false,
     provider: "antigravity",
     model: "",
+    aspectRatio: "auto",
     count: 1,
+    refImagePath: null,
+    refThumbUrl: "",
     progressPct: 0,
     items: [], // { uid, path, prompt, provider, model, width, height, thumb_data_url, fullDataUrl }
     priceCache: new Map(), // "provider:model" -> ModelPriceResult
     lightboxUid: null,
+    confirmClear: false,
+    confirmClearTimer: null,
   };
 
   function showAlert(title, message) {
-    if (!els.alertBanner) return;
-    els.alertTitle.textContent = title;
-    els.alertBody.textContent = message;
-    els.alertBanner.classList.remove("hidden");
+    if (typeof bridgeShowAlert === "function") {
+      bridgeShowAlert({ level: "err", title, message });
+    }
   }
 
   function clearAlert() {
-    els.alertBanner?.classList.add("hidden");
+    if (typeof bridgeClearAlert === "function") {
+      bridgeClearAlert();
+    }
+  }
+
+  function saveHistory() {
+    try {
+      const compact = siState.items.slice(0, MAX_RESULTS).map((it) => ({
+        uid: it.uid,
+        path: it.path,
+        prompt: it.prompt,
+        provider: it.provider,
+        model: it.model,
+        width: it.width,
+        height: it.height,
+      }));
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(compact));
+    } catch (_) {}
+  }
+
+  async function loadHistoryIfNeeded() {
+    if (siState.historyLoaded) return;
+    siState.historyLoaded = true;
+    let saved = [];
+    try {
+      const raw = localStorage.getItem(HISTORY_KEY);
+      saved = raw ? JSON.parse(raw) : [];
+    } catch (_) {
+      saved = [];
+    }
+    if (!Array.isArray(saved) || saved.length === 0) return;
+
+    siState.items = saved
+      .filter((it) => it && typeof it.path === "string" && it.path.trim())
+      .slice(0, MAX_RESULTS)
+      .map((it) => ({
+        uid: it.uid || `si_${Date.now()}_${itemSeq++}`,
+        path: it.path,
+        prompt: it.prompt || "",
+        provider: it.provider || "",
+        model: it.model || "",
+        width: it.width || 0,
+        height: it.height || 0,
+        thumb_data_url: "",
+        fullDataUrl: null,
+      }));
+    renderResults();
+
+    let pruned = false;
+    await Promise.allSettled(
+      siState.items.map(async (item) => {
+        try {
+          const thumb = await invoke("read_image_thumbnail", { path: item.path });
+          if (thumb) {
+            item.thumb_data_url = thumb;
+            const imgEl = els.resultsGrid?.querySelector(`img[data-uid="${item.uid}"]`);
+            if (imgEl && !item.fullDataUrl) imgEl.src = thumb;
+          }
+        } catch (_) {
+          item._missing = true;
+          pruned = true;
+        }
+      })
+    );
+    if (pruned) {
+      siState.items = siState.items.filter((it) => !it._missing);
+      saveHistory();
+      renderResults();
+    }
+  }
+
+  function renderRefImageUi() {
+    if (!els.refPreview) return;
+    if (!siState.refImagePath) {
+      els.refPreview.classList.add("hidden");
+      return;
+    }
+    els.refPreview.classList.remove("hidden");
+    if (els.refThumb) els.refThumb.src = siState.refThumbUrl || "";
+    if (els.refName) {
+      els.refName.textContent = siState.refImagePath.split(/[\\/]/).pop() || siState.refImagePath;
+      els.refName.title = siState.refImagePath;
+    }
+  }
+
+  function getTopbarImageLabel() {
+    const provTitleMap = { deapi: "deAPI", kie: "Kie.ai", antigravity: "Antigravity CLI" };
+    const provLabel = provTitleMap[siState.provider] || siState.provider;
+    if (siState.provider !== "antigravity" && siState.model) {
+      return `${provLabel} · ${siState.model}`;
+    }
+    return provLabel;
   }
 
   function setStatus(text, isError = false) {
@@ -214,7 +339,10 @@
       els.modelSelect.disabled = disable || siState.provider === "antigravity";
     }
     if (els.refreshModelsBtn) els.refreshModelsBtn.disabled = disable;
+    if (els.aspectSelect) els.aspectSelect.disabled = disable;
     if (els.countSelect) els.countSelect.disabled = disable;
+    if (els.pickRefBtn) els.pickRefBtn.disabled = disable;
+    if (els.clearRefBtn) els.clearRefBtn.disabled = disable;
     if (els.promptInput) els.promptInput.disabled = disable;
     if (els.generateBtn) els.generateBtn.disabled = disable;
     if (els.exportAllBtn) els.exportAllBtn.disabled = disable;
@@ -236,7 +364,10 @@
     const model = siState.model;
     const count = clampImageCount(els.countSelect?.value || siState.count);
     const modelMeta = getSelectedModelMeta();
-    const cacheKey = `${provider}:${model}`;
+    const preset = resolveAspectPreset(els.aspectSelect?.value || siState.aspectRatio);
+    const width = preset.width || modelMeta?.default_width || 1024;
+    const height = preset.height || modelMeta?.default_height || 768;
+    const cacheKey = `${provider}:${model}:${width}x${height}`;
     const cachedPrice = !force ? siState.priceCache.get(cacheKey) || null : null;
 
     els.priceBadge.textContent = formatSingleImagePrice({
@@ -254,8 +385,8 @@
       const priceRes = await invoke("get_image_model_price", {
         provider,
         model,
-        width: modelMeta?.default_width || 1024,
-        height: modelMeta?.default_height || 768,
+        width,
+        height,
         steps: modelMeta?.default_steps || 4,
         guidance: modelMeta?.default_guidance ?? null,
       });
@@ -336,6 +467,7 @@
     }
 
     void refreshPriceBadge({ force: forceModels });
+    syncTopbarForActiveTab?.();
   }
 
   async function hydrateFullPreview(item) {
@@ -399,6 +531,7 @@
         captionText: null,
       });
       setStatus(`저장 완료 (${res.file_count}개 파일)`);
+      showToast?.(`이미지 ${res.file_count}개 파일을 저장했습니다.`);
       appendLog(`단일 이미지 저장 완료: ${res.export_dir} (${res.file_count}개)`);
       await invoke("open_folder_path", { path: res.export_dir });
     } catch (err) {
@@ -461,13 +594,25 @@
       saveBtn.textContent = "저장";
       saveBtn.addEventListener("click", () => void exportItems([item]));
 
+      const toBlogBtn = document.createElement("button");
+      toBlogBtn.type = "button";
+      toBlogBtn.className = "btn btn-secondary btn-sm";
+      toBlogBtn.textContent = "블로그 첨부";
+      toBlogBtn.addEventListener("click", () => {
+        attachImageToBlog?.(item.path, {
+          thumb: item.thumb_data_url || item.fullDataUrl || "",
+          title: item.prompt ? item.prompt.slice(0, 32) : "단일 생성 이미지",
+        });
+      });
+
       const folderBtn = document.createElement("button");
       folderBtn.type = "button";
-      folderBtn.className = "btn btn-secondary btn-sm";
-      folderBtn.textContent = "폴더 열기";
+      folderBtn.className = "btn btn-ghost btn-sm";
+      folderBtn.textContent = "폴더";
+      folderBtn.title = "생성된 폴더 열기";
       folderBtn.addEventListener("click", () => void openItemFolder(item));
 
-      actions.append(saveBtn, folderBtn);
+      actions.append(saveBtn, toBlogBtn, folderBtn);
       card.append(thumbBtn, meta, promptP, actions);
       els.resultsGrid.appendChild(card);
     }
@@ -487,7 +632,12 @@
 
     const count = clampImageCount(els.countSelect?.value || siState.count);
     siState.count = count;
-    const prompts = buildSingleImagePrompts(promptText, count);
+    const aspectRatio = els.aspectSelect?.value || siState.aspectRatio || "auto";
+    siState.aspectRatio = aspectRatio;
+    const prompts = buildSingleImagePrompts(promptText, count, {
+      aspectRatio,
+      refImagePath: siState.refImagePath,
+    });
     const provider = siState.provider === "web" ? "antigravity" : siState.provider;
     const model = provider === "antigravity" ? null : siState.model || null;
 
@@ -515,6 +665,7 @@
       }));
 
       siState.items = [...newItems, ...siState.items].slice(0, MAX_RESULTS);
+      saveHistory();
       renderResults();
       setProgress(100, `완료 (${newItems.length}장 생성됨)`, true);
       setStatus(`${newItems.length}장 생성 완료`);
@@ -551,12 +702,15 @@
     }
   }
 
-  function bindEvents() {
-    els.alertCloseBtn?.addEventListener("click", clearAlert);
-    els.openSettingsBtn?.addEventListener("click", () => {
-      if (typeof openSettingsModal === "function") openSettingsModal();
-    });
+  function resetClearConfirm() {
+    clearTimeout(siState.confirmClearTimer);
+    siState.confirmClear = false;
+    if (els.clearResultsBtn) {
+      els.clearResultsBtn.textContent = "비우기";
+    }
+  }
 
+  function bindEvents() {
     els.providerSelect?.addEventListener("change", () => {
       siState.provider = els.providerSelect.value || "antigravity";
       siState.model = "";
@@ -566,15 +720,50 @@
     els.modelSelect?.addEventListener("change", () => {
       siState.model = els.modelSelect.value || "";
       void refreshPriceBadge();
+      syncTopbarForActiveTab?.();
     });
 
     els.refreshModelsBtn?.addEventListener("click", () => {
       void syncProviderAndModels({ forceModels: true });
     });
 
+    els.aspectSelect?.addEventListener("change", () => {
+      siState.aspectRatio = els.aspectSelect.value || "auto";
+      void refreshPriceBadge();
+    });
+
     els.countSelect?.addEventListener("change", () => {
       siState.count = clampImageCount(els.countSelect.value);
       void refreshPriceBadge();
+    });
+
+    els.pickRefBtn?.addEventListener("click", async () => {
+      if (siState.busy) return;
+      try {
+        const files = await invoke("pick_images");
+        if (!Array.isArray(files) || files.length === 0) return;
+        const chosen = files[0];
+        siState.refImagePath = chosen;
+        siState.refThumbUrl = "";
+        renderRefImageUi();
+        try {
+          const thumb = await invoke("read_image_thumbnail", { path: chosen });
+          if (thumb && siState.refImagePath === chosen) {
+            siState.refThumbUrl = thumb;
+            renderRefImageUi();
+          }
+        } catch (_) {}
+      } catch (err) {
+        const parsed = presentParsedError(err, "참고 이미지 선택 실패");
+        showAlert("참고 이미지 선택 실패", parsed?.friendly || String(err));
+      }
+    });
+
+    els.clearRefBtn?.addEventListener("click", () => {
+      if (siState.busy) return;
+      siState.refImagePath = null;
+      siState.refThumbUrl = "";
+      renderRefImageUi();
     });
 
     els.promptInput?.addEventListener("keydown", (e) => {
@@ -591,15 +780,43 @@
     els.exportAllBtn?.addEventListener("click", () => void exportItems(siState.items));
     els.clearResultsBtn?.addEventListener("click", () => {
       if (siState.busy) return;
+      if (!siState.confirmClear) {
+        siState.confirmClear = true;
+        if (els.clearResultsBtn) els.clearResultsBtn.textContent = "정말 비울까요?";
+        clearTimeout(siState.confirmClearTimer);
+        siState.confirmClearTimer = setTimeout(resetClearConfirm, 3000);
+        return;
+      }
+      resetClearConfirm();
       siState.items = [];
+      saveHistory();
       closeLightbox();
       renderResults();
       setStatus("");
+      showToast?.("생성된 이미지 목록을 비웠습니다.");
     });
 
     els.lightboxCloseBtn?.addEventListener("click", closeLightbox);
     els.lightboxModal?.addEventListener("click", (e) => {
       if (e.target === els.lightboxModal) closeLightbox();
+    });
+    els.lightboxToBlogBtn?.addEventListener("click", () => {
+      const item = siState.items.find((it) => it.uid === siState.lightboxUid);
+      if (item) {
+        attachImageToBlog?.(item.path, {
+          thumb: item.thumb_data_url || item.fullDataUrl || "",
+          title: item.prompt ? item.prompt.slice(0, 32) : "단일 생성 이미지",
+        });
+      }
+    });
+    els.lightboxToCnBtn?.addEventListener("click", () => {
+      const item = siState.items.find((it) => it.uid === siState.lightboxUid);
+      if (item) {
+        void attachImageToCardNews?.(
+          item.path,
+          item.prompt ? item.prompt.slice(0, 20) : "단일 생성 이미지"
+        );
+      }
     });
     els.lightboxSaveBtn?.addEventListener("click", () => {
       const item = siState.items.find((it) => it.uid === siState.lightboxUid);
@@ -627,12 +844,15 @@
         siState.initialized = true;
         bindEvents();
       }
+      await loadHistoryIfNeeded();
       await syncProviderAndModels();
+      syncTopbarForActiveTab?.();
       els.promptInput?.focus();
     },
     onSharedStateChanged() {
       if (!siState.initialized) return;
       void syncProviderAndModels();
     },
+    getTopbarImageLabel,
   };
 })(typeof window !== "undefined" ? window : globalThis);

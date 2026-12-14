@@ -392,7 +392,7 @@ fn parse_inner_post_json(text: &str) -> Result<GeneratedPost, String> {
     Ok(post)
 }
 
-fn strip_code_fences(s: &str) -> &str {
+pub(crate) fn strip_code_fences(s: &str) -> &str {
     let trimmed = s.trim();
     if let Some(after_open) = trimmed.strip_prefix("```") {
         let body = match after_open.find('\n') {

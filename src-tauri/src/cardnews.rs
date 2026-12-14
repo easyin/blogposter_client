@@ -1,6 +1,7 @@
 use crate::env_check::{build_agy_tokio_command, strip_ansi};
 use crate::gemini::{
-    classify_cli_failure, extract_json_object, BusinessContext, BusinessContextImage,
+    classify_cli_failure, extract_json_object, strip_code_fences, BusinessContext,
+    BusinessContextImage,
 };
 use crate::image_fetch::encode_base64;
 use crate::image_gen::{
@@ -30,6 +31,8 @@ pub struct CardNewsMode {
     pub description: String,
     #[serde(default)]
     pub builtin: bool,
+    #[serde(default)]
+    pub style_prompt: String,
     #[serde(default)]
     pub system_rules: String,
     #[serde(default = "default_ref_strategy")]
@@ -546,6 +549,12 @@ pub struct GenerateCardSlidesRequest {
     #[serde(default)]
     pub model: Option<String>,
     pub spec: CardNewsSpec,
+    #[serde(default)]
+    pub mode_id: String,
+    #[serde(default)]
+    pub mode_style_prompt: String,
+    #[serde(default = "default_overlay_theme")]
+    pub overlay_theme: String,
     #[serde(default = "default_text_mode")]
     pub text_mode: String,
     #[serde(default = "default_ref_strategy")]
@@ -604,6 +613,8 @@ pub struct CardNewsModeDraft {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub style_prompt: String,
+    #[serde(default)]
     pub system_rules: String,
     #[serde(default = "default_ref_strategy")]
     pub ref_strategy: String,
@@ -638,7 +649,7 @@ fn default_ref_strategy() -> String {
 }
 
 fn default_text_mode() -> String {
-    "overlay".to_string()
+    "ai_render".to_string()
 }
 
 fn default_slide_count() -> usize {
@@ -653,16 +664,55 @@ fn default_overlay_theme() -> String {
     "editorial".to_string()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeFormat {
+    Comic,
+    EditorialInfo,
+    MagazinePhoto,
+    ChecklistTips,
+}
+
+pub fn classify_mode_format(
+    mode_id: &str,
+    ref_strategy: &str,
+    overlay_theme: &str,
+    layout_mode: &str,
+) -> ModeFormat {
+    if normalize_layout_mode(layout_mode) == "webtoon_2cut" {
+        return ModeFormat::Comic;
+    }
+    match mode_id.trim() {
+        "swipe_comic" => ModeFormat::Comic,
+        "info_card" => ModeFormat::EditorialInfo,
+        "magazine_photo" => ModeFormat::MagazinePhoto,
+        "checklist_tips" => ModeFormat::ChecklistTips,
+        _ => {
+            if ref_strategy.trim() == "hybrid_chain" || overlay_theme.trim() == "comic_strip" {
+                ModeFormat::Comic
+            } else if ref_strategy.trim() == "business_anchor"
+                || overlay_theme.trim() == "magazine"
+            {
+                ModeFormat::MagazinePhoto
+            } else if overlay_theme.trim() == "bold_card" {
+                ModeFormat::ChecklistTips
+            } else {
+                ModeFormat::EditorialInfo
+            }
+        }
+    }
+}
+
 pub fn builtin_modes() -> Vec<CardNewsMode> {
     vec![
         CardNewsMode {
             id: "info_card".to_string(),
             name: "정보형 카드뉴스".to_string(),
-            description: "표지 후킹 → 문제 제기 → 핵심 인사이트 → 요약/CTA 구조".to_string(),
+            description: "에디토리얼 그래픽·인포그래픽 메타포 · 핵심 인사이트 요약".to_string(),
             builtin: true,
-            system_rules: "정보형 카드뉴스 구성: 1장은 시선을 끄는 표지, 2장은 공감/문제 제기, 3~(N-1)장은 각 장마다 하나의 구체적 인사이트·비교·실전 장면, 마지막 장은 핵심 정리와 행동 유도(CTA). 각 장의 시각 장면은 표지와 겹치지 않도록 구체적인 소품·공간·인물 동작·시점(오버헤드/클로즈업/사이드뷰 등)으로 전환하세요.".to_string(),
+            style_prompt: "modern Korean editorial graphic design, refined minimalist 3D/studio object visual metaphors, clean negative space, soft diffused studio lighting, cohesive brand palette".to_string(),
+            system_rules: "정보형 에디토리얼 카드뉴스 구성 (만화/웹툰/인스타툰/캐릭터 상황극 절대 금지): 모던 에디토리얼 그래픽 디자인, 미니멀 3D/아이소메트릭 오브제 또는 감각적 스튜디오 소품 연출을 사용하세요. 1장은 시선을 끄는 핵심 키워드 표지, 2장은 문제 제기/맥락, 3~(N-1)장은 장마다 하나의 구체적 데이터·인사이트·원리를 상징하는 정제된 사물·도형·그래픽 메타포, 마지막 장은 핵심 요약과 저장 유도(CTA)로 구성하세요. 말풍선이나 만화 캐릭터 대사극 대신 간결한 정보 헤드라인과 정돈된 본문 카피로 작성하세요.".to_string(),
             ref_strategy: "anchor_lock".to_string(),
-            default_text_mode: "overlay".to_string(),
+            default_text_mode: "ai_render".to_string(),
             default_slides: 6,
             default_spec_id: "ig_4_5".to_string(),
             overlay_theme: "editorial".to_string(),
@@ -672,6 +722,7 @@ pub fn builtin_modes() -> Vec<CardNewsMode> {
             name: "넘겨보는 만화 · 인스타툰".to_string(),
             description: "고정 캐릭터 시트 + 기승전결 연속 컷 + 말풍선/상황극".to_string(),
             builtin: true,
+            style_prompt: "warm expressive Korean Instagram webtoon illustration, clean ink outlines, soft cel shading, expressive character acting, cozy pastel color palette".to_string(),
             system_rules: "넘겨보는 1컷-1장 인스타툰 구성: 모든 컷에 동일한 주인공(character_sheet에 머리·표정·복장·소품을 구체적으로 고정)이 등장하되, 매 컷마다 사건이 시간순으로 전개되어야 합니다(기: 일상/상황 도입 → 승: 갈등/발견 → 전: 반전/행동/해결 시도 → 결: 여운/공감 마무리). 절대 1컷(표지)과 같은 정면 포즈를 반복하지 말고 매 컷 카메라 앵글과 행동, 배경 디테일을 명확히 바꾸세요.".to_string(),
             ref_strategy: "hybrid_chain".to_string(),
             default_text_mode: "ai_render".to_string(),
@@ -682,11 +733,12 @@ pub fn builtin_modes() -> Vec<CardNewsMode> {
         CardNewsMode {
             id: "magazine_photo".to_string(),
             name: "감성 매거진 · 업체 홍보".to_string(),
-            description: "업체 사진 img2img + 에디토리얼 톤 통일(공간·메뉴·무드)".to_string(),
+            description: "35mm 실사 에디토리얼 포토 · 공간/메뉴/브랜드 무드".to_string(),
             builtin: true,
-            system_rules: "감성 매거진·로컬 브랜드 홍보 구성: 업체의 실제 사진과 기초자료를 바탕으로 공간 외관/시그니처 첫인상(표지) → 시그니처 디테일 클로즈업 → 즐기는 순간/사용 장면 → 공간 무드 와이드 컷 → 방문/이용 팁(마무리) 순으로 시선 흐름을 설계하세요. 톤과 조명은 통일하되 매 장 피사체 거리와 앵글이 달라야 합니다.".to_string(),
+            style_prompt: "authentic 35mm editorial lifestyle photography, Kinfolk and Magazine B aesthetic, natural window daylight, shallow depth of field, rich tactile textures".to_string(),
+            system_rules: "감성 매거진·로컬 브랜드 홍보 구성 (일러스트/만화/캐릭터/말풍선 절대 금지): Kinfolk·Magazine B 감성의 실제 35mm 필름·DSLR 에디토리얼 사진 화풍과 자연광, 촉각적 질감으로 구성하세요. 업체의 실제 사진과 기초자료를 바탕으로 공간 외관/시그니처 첫인상(표지) → 시그니처 디테일 매크로 클로즈업 → 즐기는 순간/라이프스타일 컷 → 공간 무드 와이드 컷 → 방문/이용 팁(마무리) 순으로 시선 흐름을 설계하세요. 톤과 색감은 통일하되 매 장 피사체 거리와 앵글이 달라야 합니다.".to_string(),
             ref_strategy: "business_anchor".to_string(),
-            default_text_mode: "overlay".to_string(),
+            default_text_mode: "ai_render".to_string(),
             default_slides: 5,
             default_spec_id: "ig_4_5".to_string(),
             overlay_theme: "magazine".to_string(),
@@ -694,11 +746,12 @@ pub fn builtin_modes() -> Vec<CardNewsMode> {
         CardNewsMode {
             id: "checklist_tips".to_string(),
             name: "체크리스트 · 비교/꿀팁".to_string(),
-            description: "O/X · Before-After · 단계별 실천 가이드".to_string(),
+            description: "O/X · Before-After · 고대비 실전 체크 가이드".to_string(),
             builtin: true,
-            system_rules: "체크리스트·비교/꿀팁 카드뉴스: 1장은 체크포인트 선언 표지, 중간 장들은 각각 1개의 명확한 비교(Before/After, O/X) 또는 실천 단계별 시각 메타포(책상 정리, 손동작, 도표형 사물 배치 등), 마지막 장은 저장·공유 유도 CTA로 구성하세요. 매 장 다른 소품과 구도를 사용하세요.".to_string(),
+            style_prompt: "crisp high-contrast overhead flat-lay and clean studio object comparison photography, tidy geometric staging, bright clean lighting, clear visual contrast".to_string(),
+            system_rules: "체크리스트·비교/꿀팁 실전 가이드 카드뉴스 (만화 캐릭터/웹툰 컷/말풍선 절대 금지): 깔끔한 하이콘트라스트 스튜디오 플랫레이(overhead flat-lay), 정돈된 실물 오브제 비교(Before/After, O/X), 직관적인 단계별 사물 배치를 사용하세요. 1장은 체크포인트 선언 표지, 중간 장들은 각각 1개의 명확한 비교(O vs X, Before vs After) 또는 실천 체크리스트, 마지막 장은 최종 점검 요약·저장 CTA로 구성하세요. 매 장 다른 소품 배치와 탑뷰/매크로 구도를 사용하세요.".to_string(),
             ref_strategy: "anchor_lock".to_string(),
-            default_text_mode: "overlay".to_string(),
+            default_text_mode: "ai_render".to_string(),
             default_slides: 6,
             default_spec_id: "ig_4_5".to_string(),
             overlay_theme: "bold_card".to_string(),
@@ -817,6 +870,7 @@ pub fn build_config_response(cfg: &CardNewsConfig) -> CardNewsConfigResponse {
             has_builtin_overrides = true;
             b.name = ov.name.clone();
             b.description = ov.description.clone();
+            b.style_prompt = ov.style_prompt.clone();
             b.system_rules = ov.system_rules.clone();
             b.ref_strategy = ov.ref_strategy.clone();
             b.default_text_mode = ov.default_text_mode.clone();
@@ -885,6 +939,7 @@ pub fn save_cardnews_config_to(
         m.id = sanitize_id(&m.id);
         m.name = m.name.trim().to_string();
         m.description = m.description.trim().to_string();
+        m.style_prompt = m.style_prompt.trim().to_string();
         m.system_rules = m.system_rules.trim().to_string();
         m.builtin = builtin_map.contains_key(&m.id);
         m.default_slides = m.default_slides.clamp(3, 10);
@@ -1000,14 +1055,63 @@ pub fn normalize_layout_mode(raw: &str) -> &'static str {
     }
 }
 
+fn append_plan_context_blocks(p: &mut String, req: &PlanCardNewsRequest, is_comic: bool) {
+    if let Some(extra) = req.extra_instructions.as_deref().map(str::trim) {
+        if !extra.is_empty() {
+            p.push_str(&format!("사용자 추가 요청사항: {}\n", extra));
+        }
+    }
+
+    if let Some(biz) = req.business_context.as_ref() {
+        if !biz.name.trim().is_empty() {
+            p.push_str("\n[연동 업체 기초자료]\n");
+            p.push_str(&format!("- 업체명: {}\n", biz.name.trim()));
+            if !biz.category.trim().is_empty() {
+                p.push_str(&format!("- 업종: {}\n", biz.category.trim()));
+            }
+            if !biz.description.trim().is_empty() {
+                p.push_str(&format!("- 상세 정보:\n{}\n", biz.description.trim()));
+            }
+            if !biz.ref_images.is_empty() {
+                p.push_str("- 보유 업체 참고 사진 목록 (필요한 장의 biz_ref_index에 정수 지정 가능):\n");
+                for img in &biz.ref_images {
+                    let lbl = non_empty_or(img.label.trim(), "업체 참고 사진");
+                    p.push_str(&format!("  * [{}] {}\n", img.index, lbl));
+                }
+            }
+        }
+    }
+
+    if !req.deck_ref_images.is_empty() {
+        p.push_str(if is_comic {
+            "\n[이번 생성 첨부 참고 이미지 묶음 — 필요한 장의 deck_ref_index에 정수 지정]\n"
+        } else {
+            "\n[첨부 참고 이미지 묶음 — 필요한 장의 deck_ref_index에 정수 지정]\n"
+        });
+        for img in &req.deck_ref_images {
+            let lbl = non_empty_or(img.label.trim(), "첨부 참고 이미지");
+            p.push_str(&format!("- [{}] {}\n", img.index, lbl));
+        }
+        p.push_str(if is_comic {
+            "위 참고/앵커 이미지 묶음의 화풍·캐릭터·제품·공간 특징을 적극 반영하세요.\n\
+             - 각 슬라이드에 등장하는 인물이나 핵심 장소가 위 앵커/참고 이미지 중 하나([0], [1], ...)에 해당하면 그 슬라이드의 `deck_ref_index`에 해당 정수를 지정해 이미지 생성 시 외형·화풍 일관성을 유지하세요 (예: 3화에서 새로 등장한 조연 앵커가 [2]라면 그 인물이 나오는 4화 슬라이드에 `deck_ref_index: 2` 지정; 불필요하면 null).\n"
+        } else {
+            "참고 이미지의 색감·제품·공간·디자인 톤을 반영하고 필요한 슬라이드에 `deck_ref_index`를 지정하세요 (불필요하면 null).\n"
+        });
+    }
+}
+
 pub fn build_cardnews_plan_prompt(
     req: &PlanCardNewsRequest,
     mode: &CardNewsMode,
     spec: &CardNewsSpec,
-    text_mode: &str,
 ) -> String {
-    let count = req.slide_count.clamp(3, 10);
     let layout_mode = normalize_layout_mode(&req.layout_mode);
+    let format = classify_mode_format(&mode.id, &mode.ref_strategy, &mode.overlay_theme, layout_mode);
+    if format != ModeFormat::Comic {
+        return build_non_comic_plan_prompt(req, mode, spec, format);
+    }
+    let count = req.slide_count.clamp(3, 10);
     let max_cuts = if layout_mode == "webtoon_2cut" {
         count * 2
     } else {
@@ -1019,6 +1123,12 @@ pub fn build_cardnews_plan_prompt(
     );
     p.push_str(&format!("주제/스토리: {}\n", req.topic.trim()));
     p.push_str(&format!("콘텐츠 모드: {} — {}\n", mode.name, mode.description));
+    if !mode.style_prompt.trim().is_empty() {
+        p.push_str(&format!(
+            "지정 화풍 프롬프트 (최우선 고정 — style_bible.art_style과 각 장 visual_prompt에 반드시 충실히 반영): {}\n",
+            mode.style_prompt.trim()
+        ));
+    }
     p.push_str(&format!("모드 연출 규칙: {}\n", mode.system_rules));
     p.push_str(&format!(
         "목표 규격: {} (비율 {}, {}x{}px), 총 {}장 (컷 배치 모드: {})\n",
@@ -1119,51 +1229,7 @@ pub fn build_cardnews_plan_prompt(
         }
     }
 
-    if let Some(extra) = req.extra_instructions.as_deref().map(str::trim) {
-        if !extra.is_empty() {
-            p.push_str(&format!("사용자 추가 요청사항: {}\n", extra));
-        }
-    }
-
-    if let Some(biz) = req.business_context.as_ref() {
-        if !biz.name.trim().is_empty() {
-            p.push_str("\n[연동 업체 기초자료]\n");
-            p.push_str(&format!("- 업체명: {}\n", biz.name.trim()));
-            if !biz.category.trim().is_empty() {
-                p.push_str(&format!("- 업종: {}\n", biz.category.trim()));
-            }
-            if !biz.description.trim().is_empty() {
-                p.push_str(&format!("- 상세 정보:\n{}\n", biz.description.trim()));
-            }
-            if !biz.ref_images.is_empty() {
-                p.push_str("- 보유 업체 참고 사진 목록 (필요한 장의 biz_ref_index에 정수 지정 가능):\n");
-                for img in &biz.ref_images {
-                    let lbl = if img.label.trim().is_empty() {
-                        "업체 참고 사진"
-                    } else {
-                        img.label.trim()
-                    };
-                    p.push_str(&format!("  * [{}] {}\n", img.index, lbl));
-                }
-            }
-        }
-    }
-
-    if !req.deck_ref_images.is_empty() {
-        p.push_str("\n[이번 생성 첨부 참고 이미지 묶음 — 필요한 장의 deck_ref_index에 정수 지정]\n");
-        for img in &req.deck_ref_images {
-            let lbl = if img.label.trim().is_empty() {
-                "첨부 참고 이미지"
-            } else {
-                img.label.trim()
-            };
-            p.push_str(&format!("- [{}] {}\n", img.index, lbl));
-        }
-        p.push_str(
-            "위 참고/앵커 이미지 묶음의 화풍·캐릭터·제품·공간 특징을 적극 반영하세요.\n\
-             - 각 슬라이드에 등장하는 인물이나 핵심 장소가 위 앵커/참고 이미지 중 하나([0], [1], ...)에 해당하면 그 슬라이드의 `deck_ref_index`에 해당 정수를 지정해 이미지 생성 시 외형·화풍 일관성을 유지하세요 (예: 3화에서 새로 등장한 조연 앵커가 [2]라면 그 인물이 나오는 4화 슬라이드에 `deck_ref_index: 2` 지정; 불필요하면 null).\n",
-        );
-    }
+    append_plan_context_blocks(&mut p, req, true);
 
     p.push_str(
         "\n[신규 인물/장소 앵커 자동 갱신 태깅 — anchor_label]\n\
@@ -1203,24 +1269,16 @@ pub fn build_cardnews_plan_prompt(
         );
     }
 
-    if text_mode == "ai_render" {
-        p.push_str(
-            "\n[텍스트 표현 방식: AI 이미지 내 직접 렌더링(풍부한 나레이션·다중 말풍선·속마음·효과음)]\n\
-             - 매 컷을 '나레이션 1 + 말풍선 1'로 단조롭게 제한하지 마세요! 전후 사정과 인물 감정이 자연스럽게 전달되도록 `speech_bubbles` 배열에 나레이션·대사·속마음·효과음을 **적극적으로 여러 개** 배치하세요 (1컷 슬라이드: 보통 2~5개, 최대 6개 / 2컷 분할 슬라이드: 각 컷당 2~4개).\n\
-             - `kind`를 적재적소에 섞어 쓰세요: `narration`(상황/시간/배경 설명 자막 박스 — 처음 보는 독자도 이해하도록 적극 활용), `speech`(일반 말풍선), `thought`(구름 속마음), `sfx`(만화 효과음 예: '헉!', '부르릉', '철퍼덕').\n\
-             - 읽는 순서(좌상단 -> 우하단, `position`: top-left / top-right / mid-left / mid-right / bottom-left / bottom-right)대로 배치하고, 각 `text`는 15~28자 내외의 자연스러운 한국어 구어체/문장으로 작성하세요 (긴 설명은 나레이션 박스 2개나 연속 말풍선으로 나누세요).\n\
-             - **구도 다양성 유지 + 공간 앵커 동기화 (2인 이상 대화 컷 주의)**:\n\
-               * 2인 이상이 등장하는 장면을 단조로운 좌/우 나란히 2샷이나 강제 1인 1컷으로 획일화하지 마세요! 오버더숄더(over-the-shoulder), 전경/원경 깊이 배치(foreground/background depth), 문틈 훔쳐보기, 하이/로우 앵글, 클로즈업, 대각선 구도 등 다양한 카메라 연출을 유지하세요.\n\
-               * 대신 선택된 그 구도 안에서 2명 이상이 화면에 함께 보일 때는 `visual_prompt`(영어)에 각 인물의 실제 화면 위치(예: `foreground-left`, `background-right doorway`, `lower-center`, `upper-right over-the-shoulder`)를 반드시 명시하고, 각 말풍선의 `position`을 **해당 화자와 가장 가까운 화면 영역**에 맞추어 말풍선 꼬리가 다른 인물을 가로질러 엉뚱하게 붙지 않도록 설계하세요.\n\
-             - `visual_prompt`(영어)에도 말풍선/자막들이 인물 얼굴을 가리지 않고 읽기 순서대로 자연스럽게 배치되도록 묘사하세요.\n",
-        );
-    } else {
-        p.push_str(
-            "\n[텍스트 표현 방식: 앱 고해상도 한글 오버레이 합성]\n\
-             - 이미지 생성 모델이 한글을 망가뜨리지 않도록, 모든 `visual_prompt`(영어)에는 **텍스트·글자·숫자·로고·말풍선·워터마크를 절대 그리지 말 것(NO text, NO letters, NO numbers, NO speech bubbles)**과 상단/하단에 타이틀이 들어갈 깔끔한 여백(clean negative space) 확보를 명시하세요.\n\
-             - 대신 `headline`(10~18자 임팩트 있는 제목)과 `body_text`(25~55자 핵심 설명/대사)를 맛깔나는 한국어로 작성하세요 (`speech_bubbles`는 빈 배열 []로 두세요).\n",
-        );
-    }
+    p.push_str(
+        "\n[텍스트 표현 방식: AI 이미지 내 직접 렌더링(풍부한 나레이션·다중 말풍선·속마음·효과음)]\n\
+         - 매 컷을 '나레이션 1 + 말풍선 1'로 단조롭게 제한하지 마세요! 전후 사정과 인물 감정이 자연스럽게 전달되도록 `speech_bubbles` 배열에 나레이션·대사·속마음·효과음을 **적극적으로 여러 개** 배치하세요 (1컷 슬라이드: 보통 2~5개, 최대 6개 / 2컷 분할 슬라이드: 각 컷당 2~4개).\n\
+         - `kind`를 적재적소에 섞어 쓰세요: `narration`(상황/시간/배경 설명 자막 박스 — 처음 보는 독자도 이해하도록 적극 활용), `speech`(일반 말풍선), `thought`(구름 속마음), `sfx`(만화 효과음 예: '헉!', '부르릉', '철퍼덕').\n\
+         - 읽는 순서(좌상단 -> 우하단, `position`: top-left / top-right / mid-left / mid-right / bottom-left / bottom-right)대로 배치하고, 각 `text`는 15~28자 내외의 자연스러운 한국어 구어체/문장으로 작성하세요 (긴 설명은 나레이션 박스 2개나 연속 말풍선으로 나누세요).\n\
+         - **구도 다양성 유지 + 공간 앵커 동기화 (2인 이상 대화 컷 주의)**:\n\
+           * 2인 이상이 등장하는 장면을 단조로운 좌/우 나란히 2샷이나 강제 1인 1컷으로 획일화하지 마세요! 오버더숄더(over-the-shoulder), 전경/원경 깊이 배치(foreground/background depth), 문틈 훔쳐보기, 하이/로우 앵글, 클로즈업, 대각선 구도 등 다양한 카메라 연출을 유지하세요.\n\
+           * 대신 선택된 그 구도 안에서 2명 이상이 화면에 함께 보일 때는 `visual_prompt`(영어)에 각 인물의 실제 화면 위치(예: `foreground-left`, `background-right doorway`, `lower-center`, `upper-right over-the-shoulder`)를 반드시 명시하고, 각 말풍선의 `position`을 **해당 화자와 가장 가까운 화면 영역**에 맞추어 말풍선 꼬리가 다른 인물을 가로질러 엉뚱하게 붙지 않도록 설계하세요.\n\
+         - `visual_prompt`(영어)에도 말풍선/자막들이 인물 얼굴을 가리지 않고 읽기 순서대로 자연스럽게 배치되도록 묘사하세요.\n",
+    );
 
     if layout_mode == "webtoon_2cut" {
         p.push_str(&format!(
@@ -1234,7 +1292,7 @@ pub fn build_cardnews_plan_prompt(
                * `slanted vertical`: 기울어진 좌우 분할 (대립·통화·시선 교차)\n\
                * `dramatic jagged split`: 공포·놀람 순간의 거친 파열 경계선\n\
                * `clean horizontal`: 차분한 시간 흐름을 보여줄 때만 사용\n\
-             - `ai_render`에서는 **말풍선·나레이션·효과음이 컷 경계선을 자연스럽게 넘나들며 겹쳐도 무방**하므로(border-crossing bubbles), 각 컷당 2~4개의 대사/나레이션을 생동감 있게 배치하세요 (`overlay`에서는 각 패널의 `headline` 8~14자, `body_text` 15~35자 입력).\n\
+             - **말풍선·나레이션·효과음이 컷 경계선을 자연스럽게 넘나들며 겹쳐도 무방**하므로(border-crossing bubbles), 각 컷당 2~4개의 대사/나레이션을 생동감 있게 배치하세요.\n\
              - 1번 컷 → 2번 컷 → 다음 장의 1번 컷으로 인과·시간·시선이 끊김 없이 이어지도록 세밀하게 쪼개고, `split_2v` 장에서도 슬라이드 최상위 `camera_shot`, `scene_action`, `visual_prompt`, `headline`에는 1번 컷 요약을 함께 채워 두세요.\n",
             max_cuts, count
         ));
@@ -1327,25 +1385,181 @@ pub fn build_cardnews_plan_prompt(
     p
 }
 
+fn build_non_comic_plan_prompt(
+    req: &PlanCardNewsRequest,
+    mode: &CardNewsMode,
+    spec: &CardNewsSpec,
+    format: ModeFormat,
+) -> String {
+    let count = req.slide_count.clamp(3, 10);
+    let (persona, format_rules, enrich_on_guide, enrich_off_guide, art_style_hint, motif_hint, copy_hint) =
+        match format {
+            ModeFormat::MagazinePhoto => (
+                "당신은 Kinfolk·Magazine B 스타일의 인스타그램 감성 매거진 에디터 겸 포토 아트 디렉터입니다.",
+                "- **매체·화풍 절대 고정 (만화/일러스트 금지)**: 실제 35mm 필름·DSLR 에디토리얼 라이프스타일 사진(authentic editorial photography, natural daylight, shallow depth of field, tactile textures)으로만 구성하세요.\n\
+                 - **절대 금지**: 만화·웹툰·인스타툰 선화, 애니메이션/카툰 캐릭터, 과장된 표정, 말풍선, 2컷 만화 분할, 가상 캐릭터 대화극을 절대 넣지 마세요.\n\
+                 - **업체/참고 사진 우선 반영**: 업체 기초자료나 첨부 사진이 있으면 실제 공간·제품·메뉴의 질감과 분위기를 살려 `biz_ref_index` / `deck_ref_index`를 적극 연결하세요.\n\
+                 - **비주얼 변주**: 1장(시그니처 첫인상 표지) → 2장(디테일 매크로/클로즈업) → 3~(N-1)장(경험 순간/공간 무드 와이드/시선 흐름) → N장(방문·이용 팁 마무리). 매 장 피사체 거리와 앵글이 확연히 달라야 합니다.",
+                "- 주제에 담긴 공간·브랜드·경험의 감각적 디테일(빛, 소재, 향, 분위기)과 실용적인 포인트를 풍성하게 살려 에디토리얼 매거진 카피를 다듬으세요. 단, 허구의 만화 캐릭터나 상황극 대사는 절대 만들지 마세요.",
+                "- 사용자가 입력한 정보와 실제 특징을 과장 없이 절제되고 감각적인 매거진 문체로 정리하세요.",
+                "authentic 35mm editorial lifestyle photography, natural window light, Kinfolk/Magazine B mood",
+                "consistent brand aesthetic, natural warm materials, curated interior & product mood (NO cartoon characters)",
+                "절제되고 감각적인 매거진 헤드라인(8~16자)과 여운 있는 짧은 에디토리얼 캡션(20~48자)",
+            ),
+            ModeFormat::ChecklistTips => (
+                "당신은 인스타그램에서 저장·공유를 부르는 실용 체크리스트·꿀팁 카드뉴스 콘텐츠 디렉터입니다.",
+                "- **매체·화풍 절대 고정 (만화/웹툰 금지)**: 깔끔한 하이콘트라스트 스튜디오 플랫레이(overhead flat-lay), 정돈된 실물 오브제 비교(Before/After, O/X), 직관적 단계별 사물·도표 메타포로 구성하세요.\n\
+                 - **절대 금지**: 만화·웹툰·인스타툰 선화, 카툰/애니 캐릭터, 말풍선, 2컷 만화 분할, 캐릭터 상황극을 절대 넣지 마세요.\n\
+                 - **실천 중심 구조**: 1장(체크포인트 선언 표지) → 2~(N-1)장(장마다 딱 1개의 비교/O·X/실천 팁 + 전용 오브제 메타포) → N장(핵심 체크리스트 최종 요약 & 저장 유도 CTA). 매 장 다른 소품 조합과 구도를 쓰세요.",
+                "- 핵심 주제에서 독자가 자주 놓치는 실수(X)와 바로 적용 가능한 실천 팁(O), 구체적 기준·수치를 보강해 실용도를 높이세요. 단, 만화 캐릭터나 대화극은 절대 넣지 마세요.",
+                "- 사용자가 입력한 체크포인트·비교 기준을 빠짐없이 깔끔한 항목형(O/X, ✓ 체크)으로 구조화하세요.",
+                "crisp high-contrast studio flat-lay photography and clean minimal graphic object staging",
+                "consistent studio lighting, tidy geometric object arrangement, high-contrast color accents (NO cartoon characters)",
+                "직관적인 액션 헤드라인(8~16자)과 줄바꿈으로 정리한 체크/비교 본문(예: `X 흔한 실수\\n✓ 권장 기준`, 2~3줄)",
+            ),
+            _ => (
+                "당신은 인스타그램에서 저장·공유가 잘 일어나는 한국어 정보형 카드뉴스 에디토리얼 디렉터입니다.",
+                "- **매체·화풍 절대 고정 (만화/인스타툰 금지)**: 모던 에디토리얼 그래픽 디자인, 정제된 미니멀 3D/아이소메트릭 오브제, 또는 감각적인 스튜디오 컨셉 포토그래피로 구성하세요.\n\
+                 - **절대 금지**: 만화·웹툰·인스타툰 선화, 카툰/애니 캐릭터, 고정 주인공 서사극, 말풍선, 효과음, 2컷 만화 분할, 가상 대화극을 절대 넣지 마세요.\n\
+                 - **정보 계층 구조**: 1장(후킹 핵심 키워드 표지) → 2장(공감/문제 제기 또는 배경) → 3~(N-1)장(장마다 1개의 핵심 인사이트·비교·원리를 상징하는 독자적 시각 메타포) → N장(핵심 요약 및 저장/공유 CTA).\n\
+                 - **표지 복제 금지**: 2~N장의 구도·피사체·시점(오버헤드/매크로/아이소메트릭/사이드뷰 등)을 1장과 완전히 다르게 설계하세요.",
+                "- 주제의 핵심 개념을 독자가 바로 이해할 수 있도록 구체적 근거·비유·실전 사례를 보강해 각 장의 인사이트 밀도를 높이세요. 단, 허구의 만화 캐릭터나 대화 상황극은 절대 만들지 마세요.",
+                "- 사용자가 입력한 핵심 정보와 논점을 누락 없이 깔끔하고 논리적인 정보 카드로 구조화하세요.",
+                "modern Korean editorial card-news design, refined minimalist 3D/studio object visual metaphor",
+                "consistent editorial design system, sleek geometric & studio props, cohesive brand palette (NO cartoon characters)",
+                "핵심 인사이트를 찌르는 임팩트 있는 헤드라인(10~18자)과 1~2문장 요약 카피(24~55자)",
+            ),
+        };
+
+    let mut p = String::new();
+    p.push_str(persona);
+    p.push('\n');
+    p.push_str(&format!("주제/브리프: {}\n", req.topic.trim()));
+    p.push_str(&format!("콘텐츠 모드: {} — {}\n", mode.name, mode.description));
+    if !mode.style_prompt.trim().is_empty() {
+        p.push_str(&format!(
+            "지정 화풍 프롬프트 (최우선 고정 — style_bible.art_style과 각 장 visual_prompt에 반드시 충실히 반영): {}\n",
+            mode.style_prompt.trim()
+        ));
+    }
+    p.push_str(&format!("모드 연출 규칙: {}\n", mode.system_rules));
+    p.push_str(&format!(
+        "목표 규격: {} (비율 {}, {}x{}px), 총 {}장 (단일 카드 레이아웃: single)\n",
+        spec.name, spec.aspect_ratio, spec.width, spec.height, count
+    ));
+
+    if let Some(pc) = req.part_context.as_ref() {
+        let ep_num = pc.part_number.max(1);
+        p.push_str(&format!(
+            "\n[연재 시리즈 {}편 / 총 {}편]\n- 소제목: {}\n- 이번 편 범위: {}\n",
+            ep_num,
+            pc.total_parts.max(ep_num),
+            non_empty_or(&pc.part_title, &format!("{}편", ep_num)),
+            non_empty_or(&pc.part_summary, req.topic.trim())
+        ));
+        if !pc.prev_story_recap.trim().is_empty() {
+            p.push_str(&format!("- 직전 편 요약(중복 방지): {}\n", pc.prev_story_recap.trim()));
+        }
+        if let Some(sb) = pc.shared_style_bible.as_ref() {
+            p.push_str(&format!(
+                "- 고정 디자인 시스템: art_style={}, color_palette={}, lighting_mood={}\n",
+                sb.art_style, sb.color_palette, sb.lighting_mood
+            ));
+        }
+    }
+
+    append_plan_context_blocks(&mut p, req, false);
+
+    p.push_str(&format!("\n[비만화 모드 화풍·구성 절대 규칙]\n{}\n", format_rules));
+    p.push_str(
+        "- 모든 슬라이드는 `\"layout\": \"single\"`, `\"panel_style\": \"\"`, `\"panels\": []`, `\"speech_bubbles\": []`, `\"speech_bubble\": \"\"`, `\"anchor_label\": \"\"`, `\"scene_continuity\": \"new_scene\"`로 고정하세요.\n\
+         - `style_bible.character_sheet`에는 만화 인물 대신 이 카드뉴스 시리즈가 공유할 비주얼 모티프·오브제·질감 규칙(영문)을 적으세요.\n\
+         - `style_bible.negative_rules`에는 반드시 `comic panels, webtoon, instatoon, cartoon characters, anime style, speech bubbles, dialogue boxes`를 포함하세요.\n",
+    );
+
+    if req.enrich_story {
+        p.push_str(&format!("\n[내용 보강: ON]\n{}\n", enrich_on_guide));
+    } else {
+        p.push_str(&format!("\n[내용 보강: OFF — 원문 충실]\n{}\n", enrich_off_guide));
+    }
+
+    let typo_guide = match format {
+        ModeFormat::MagazinePhoto => {
+            "- Kinfolk·Magazine B 감성의 에디토리얼 매거진 타이포그래피: 사진의 자연스러운 여백(상단·측면·중앙 포스터 등 매 장 다르게 배치)에 정제된 명조/세리프 또는 미니멀 산세리프 한글 타이포그래피가 자연스럽게 녹아들도록 `visual_prompt`(영어)에 타이포 배치 구도를 묘사하세요.\n\
+             - **절대 금지**: 하단을 어둡게 덮는 단조로운 그라데이션 디밍 바(boring dark bottom dimming gradient bar), 만화 말풍선(comic speech bubbles), thought clouds, comic SFX."
+        }
+        ModeFormat::ChecklistTips => {
+            "- 하이콘트라스트 실용 가이드 타이포그래피: 상단 배지·넘버링·O/X·Before/After 비교 구획·✓ 체크 카드 등이 플랫레이/스튜디오 구도 안에 디자이너가 만든 것처럼 선명하게 통합되도록 `visual_prompt`(영어)에 레이아웃과 타이포 배치를 묘사하세요.\n\
+             - **절대 금지**: 하단을 어둡게 덮는 뻔한 그라데이션 디밍 박스(boring dark bottom overlay box), 만화 말풍선, 카툰 프레임."
+        }
+        _ => {
+            "- 모던 에디토리얼 인포그래픽/포스터 타이포그래피: 볼드한 산세리프 한글 헤드라인, 넘버링 인덱스(`01`, `02`), 깔끔한 그리드·콜아웃·좌우 분할 등 매 장 다른 디자이너형 카드뉴스 레이아웃이 이미지 자체에 완성도 있게 렌더링되도록 `visual_prompt`(영어)에 타이포 구도를 묘사하세요.\n\
+             - **절대 금지**: 모든 장 하단에 똑같은 어두운 디밍 그라데이션을 깔아 글씨를 얹는 단조로운 구도(boring repetitive bottom dimming bar), 만화 말풍선, 카툰 프레임."
+        }
+    };
+    p.push_str(&format!(
+        "\n[텍스트 표현 방식: AI 이미지 내 디자인 타이포그래피 직접 렌더링 (오버레이/말풍선 금지)]\n\
+         {}\n\
+         - `speech_bubbles`는 반드시 빈 배열 `[]`로 두고, {}를 작성하세요.\n",
+        typo_guide, copy_hint
+    ));
+
+    p.push_str(&format!(
+        "\n반드시 아래 JSON 형식만 단독으로 출력하세요 (마크다운 설명문 금지, slides 길이는 정확히 {}개):\n\
+         {{\n\
+           \"title\": \"카드뉴스 대표 제목\",\n\
+           \"story_fit\": {{\n\
+             \"status\": \"ok\",\n\
+             \"estimated_cuts\": {},\n\
+             \"planned_cuts\": {},\n\
+             \"recommended_parts\": 1,\n\
+             \"warning\": \"\",\n\
+             \"reason\": \"\"\n\
+           }},\n\
+           \"style_bible\": {{\n\
+             \"art_style\": \"영문 비주얼 스타일 정의 (예: {})\",\n\
+             \"color_palette\": \"영문 3~4색 팔레트 (주조색/보조색/포인트색)\",\n\
+             \"lighting_mood\": \"영문 조명 및 분위기\",\n\
+             \"character_sheet\": \"영문 시각 모티프·오브제·소재 통일 규칙 (예: {})\",\n\
+             \"composition_rule\": \"여백·그리드·프레이밍 통일 원칙 (영문)\",\n\
+             \"negative_rules\": \"comic panels, webtoon, instatoon, cartoon characters, anime style, speech bubbles, garbled text\"\n\
+           }},\n\
+           \"slides\": [\n\
+             {{\n\
+               \"index\": 0,\n\
+               \"role\": \"cover|setup|body|climax|cta\",\n\
+               \"layout\": \"single\",\n\
+               \"panel_style\": \"\",\n\
+               \"panels\": [],\n\
+               \"headline\": \"한국어 카드 헤드라인\",\n\
+               \"body_text\": \"한국어 카드 본문 카피\",\n\
+               \"speech_bubbles\": [],\n\
+               \"speech_bubble\": \"\",\n\
+               \"camera_shot\": \"영문 카메라 샷/구도 (매 장 다르게: overhead flat-lay / macro detail / wide architectural / diagonal studio shot 등)\",\n\
+               \"scene_action\": \"영문 핵심 시각 컨셉 및 피사체 배치\",\n\
+               \"delta_from_prev\": \"영문: 직전 장 및 1장 표지와 확연히 달라진 시각 메타포·구도 변화\",\n\
+               \"visual_prompt\": \"영문 비주얼 장면 묘사 (이 장만의 고유한 피사체·소품·질감·시점·여백)\",\n\
+               \"continuity_note\": \"시리즈 공통 색감·조명·브랜드 톤 연결 메모 (영문)\",\n\
+               \"biz_ref_index\": null,\n\
+               \"deck_ref_index\": null,\n\
+               \"anchor_label\": \"\",\n\
+               \"scene_continuity\": \"new_scene\"\n\
+             }}\n\
+           ],\n\
+           \"caption\": \"인스타그램 본문 캡션 (줄바꿈 포함, 저장/공유 유도 포함)\",\n\
+           \"hashtags\": [\"태그1\", \"태그2\", \"태그3\"]\n\
+         }}\n",
+        count, count, count, art_style_hint, motif_hint
+    ));
+
+    p
+}
+
 #[derive(Debug, Deserialize)]
 struct CliJsonEnvelope {
     response: Option<String>,
     status: Option<String>,
     error: Option<Value>,
-}
-
-fn strip_code_fences(s: &str) -> &str {
-    let trimmed = s.trim();
-    if let Some(after_open) = trimmed.strip_prefix("```") {
-        let body = match after_open.find('\n') {
-            Some(idx) => &after_open[idx + 1..],
-            None => after_open,
-        };
-        if let Some(before_close) = body.trim_end().strip_suffix("```") {
-            return before_close.trim();
-        }
-    }
-    trimmed
 }
 
 fn parse_cli_json_value<T: for<'de> Deserialize<'de>>(raw: &str, label: &str) -> Result<T, String> {
@@ -1397,6 +1611,15 @@ fn parse_cli_json_value<T: for<'de> Deserialize<'de>>(raw: &str, label: &str) ->
     })
 }
 
+const DEFAULT_CARDNEWS_MODEL: &str = "gemini-4-hydrogen-low";
+
+fn resolve_cardnews_model(model: Option<&str>) -> &str {
+    model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(DEFAULT_CARDNEWS_MODEL)
+}
+
 fn build_cardnews_cli_args(prompt: &str, model: Option<&str>, timeout_secs: u64) -> Vec<String> {
     let mut args = vec![
         "-p".to_string(),
@@ -1414,36 +1637,16 @@ fn build_cardnews_cli_args(prompt: &str, model: Option<&str>, timeout_secs: u64)
     args
 }
 
-pub async fn plan_cardnews_deck(
+async fn run_agy_cli_stdout(
     agy_path: &str,
-    req: &PlanCardNewsRequest,
-    config: &CardNewsConfigResponse,
-) -> Result<PlanCardNewsResponse, String> {
-    if req.topic.trim().is_empty() {
-        return Err("INVALID_INPUT|카드뉴스 주제 또는 스토리를 입력해 주세요.".to_string());
-    }
-
-    let mode = find_mode(&config.modes, &req.mode_id);
-    let spec = find_spec(&config.specs, &req.spec_id);
-    let text_mode = req
-        .text_mode
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| matches!(*s, "overlay" | "ai_render"))
-        .unwrap_or(mode.default_text_mode.as_str());
-
-    let prompt = build_cardnews_plan_prompt(req, &mode, &spec, text_mode);
-    let model = req
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .unwrap_or("gemini-4-hydrogen-low");
-    let args = build_cardnews_cli_args(&prompt, Some(model), 140);
-
+    args: &[String],
+    work_dir: &Path,
+    timeout_secs: u64,
+    label: &str,
+) -> Result<String, String> {
     let mut cmd = build_agy_tokio_command(agy_path);
-    cmd.args(&args)
-        .current_dir(std::env::temp_dir())
+    cmd.args(args)
+        .current_dir(work_dir)
         .env("CI", "true")
         .env("NO_BROWSER", "true")
         .stdin(Stdio::null())
@@ -1454,11 +1657,10 @@ pub async fn plan_cardnews_deck(
     let child = cmd
         .spawn()
         .map_err(|e| format!("AI_ERROR|Antigravity CLI 실행 실패.|{}", e))?;
-
-    let output = tokio::time::timeout(Duration::from_secs(150), child.wait_with_output())
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
         .await
-        .map_err(|_| "TIMEOUT|카드뉴스 스토리보드 기획 시간이 초과되었습니다 (150초).".to_string())?
-        .map_err(|e| format!("AI_ERROR|카드뉴스 스토리보드 기획 오류.|{}", e))?;
+        .map_err(|_| format!("TIMEOUT|{} 시간이 초과되었습니다 ({}초).", label, timeout_secs))?
+        .map_err(|e| format!("AI_ERROR|{} 오류.|{}", label, e))?;
 
     let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
@@ -1470,6 +1672,53 @@ pub async fn plan_cardnews_deck(
             &stderr,
         ));
     }
+    Ok(stdout)
+}
+
+fn apply_shared_style_bible(target: &mut StyleBible, shared: &StyleBible) {
+    if !shared.art_style.trim().is_empty() {
+        target.art_style = shared.art_style.trim().to_string();
+    }
+    if !shared.color_palette.trim().is_empty() {
+        target.color_palette = shared.color_palette.trim().to_string();
+    }
+    if !shared.lighting_mood.trim().is_empty() {
+        target.lighting_mood = shared.lighting_mood.trim().to_string();
+    }
+    if !shared.character_sheet.trim().is_empty() {
+        target.character_sheet = merge_character_sheet(&shared.character_sheet, &target.character_sheet);
+    }
+    if !shared.composition_rule.trim().is_empty() {
+        target.composition_rule = shared.composition_rule.trim().to_string();
+    }
+    if !shared.negative_rules.trim().is_empty() {
+        target.negative_rules = shared.negative_rules.trim().to_string();
+    }
+}
+
+pub async fn plan_cardnews_deck(
+    agy_path: &str,
+    req: &PlanCardNewsRequest,
+    config: &CardNewsConfigResponse,
+) -> Result<PlanCardNewsResponse, String> {
+    if req.topic.trim().is_empty() {
+        return Err("INVALID_INPUT|카드뉴스 주제 또는 스토리를 입력해 주세요.".to_string());
+    }
+
+    let mode = find_mode(&config.modes, &req.mode_id);
+    let spec = find_spec(&config.specs, &req.spec_id);
+
+    let prompt = build_cardnews_plan_prompt(req, &mode, &spec);
+    let model = resolve_cardnews_model(req.model.as_deref());
+    let args = build_cardnews_cli_args(&prompt, Some(model), 140);
+    let stdout = run_agy_cli_stdout(
+        agy_path,
+        &args,
+        &std::env::temp_dir(),
+        150,
+        "카드뉴스 스토리보드 기획",
+    )
+    .await?;
 
     let count = req.slide_count.clamp(3, 10);
     let layout_mode = normalize_layout_mode(&req.layout_mode);
@@ -1482,32 +1731,20 @@ pub async fn plan_cardnews_deck(
     if plan.slides.is_empty() {
         return Err("PARSE_ERROR|기획된 슬라이드가 비어 있습니다.".to_string());
     }
+    if plan.style_bible.art_style.trim().is_empty() && !mode.style_prompt.trim().is_empty() {
+        plan.style_bible.art_style = mode.style_prompt.trim().to_string();
+    }
 
     if let Some(shared) = req
         .part_context
         .as_ref()
         .and_then(|pc| pc.shared_style_bible.as_ref())
     {
-        if !shared.art_style.trim().is_empty() {
-            plan.style_bible.art_style = shared.art_style.trim().to_string();
-        }
-        if !shared.color_palette.trim().is_empty() {
-            plan.style_bible.color_palette = shared.color_palette.trim().to_string();
-        }
-        if !shared.lighting_mood.trim().is_empty() {
-            plan.style_bible.lighting_mood = shared.lighting_mood.trim().to_string();
-        }
-        if !shared.character_sheet.trim().is_empty() {
-            plan.style_bible.character_sheet =
-                merge_character_sheet(&shared.character_sheet, &plan.style_bible.character_sheet);
-        }
-        if !shared.composition_rule.trim().is_empty() {
-            plan.style_bible.composition_rule = shared.composition_rule.trim().to_string();
-        }
-        if !shared.negative_rules.trim().is_empty() {
-            plan.style_bible.negative_rules = shared.negative_rules.trim().to_string();
-        }
+        apply_shared_style_bible(&mut plan.style_bible, shared);
     }
+
+    let format = classify_mode_format(&mode.id, &mode.ref_strategy, &mode.overlay_theme, layout_mode);
+    let is_comic_mode = format == ModeFormat::Comic;
 
     plan.slides.sort_by_key(|s| s.index);
     for (idx, s) in plan.slides.iter_mut().enumerate() {
@@ -1522,7 +1759,7 @@ pub async fn plan_cardnews_deck(
             };
         }
 
-        if s.layout.trim().eq_ignore_ascii_case("split_2v") && s.panels.len() >= 2 {
+        if is_comic_mode && s.layout.trim().eq_ignore_ascii_case("split_2v") && s.panels.len() >= 2 {
             s.layout = "split_2v".to_string();
             s.panel_style = s.panel_style.trim().to_string();
             s.panels.truncate(2);
@@ -1542,23 +1779,32 @@ pub async fn plan_cardnews_deck(
 
         s.headline = s.headline.trim().to_string();
         s.body_text = s.body_text.trim().to_string();
-        s.speech_bubble = s.speech_bubble.trim().to_string();
-        s.speech_bubbles = collect_slide_bubbles(s);
-        if s.speech_bubble.is_empty() && !s.speech_bubbles.is_empty() {
-            s.speech_bubble = s
-                .speech_bubbles
-                .iter()
-                .map(|b| b.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" / ");
+        if is_comic_mode {
+            s.speech_bubble = s.speech_bubble.trim().to_string();
+            s.speech_bubbles = collect_slide_bubbles(s);
+            if s.speech_bubble.is_empty() && !s.speech_bubbles.is_empty() {
+                s.speech_bubble = s
+                    .speech_bubbles
+                    .iter()
+                    .map(|b| b.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+            }
+        } else {
+            s.speech_bubble.clear();
+            s.speech_bubbles.clear();
         }
         s.camera_shot = s.camera_shot.trim().to_string();
         s.scene_action = s.scene_action.trim().to_string();
         s.delta_from_prev = s.delta_from_prev.trim().to_string();
         s.visual_prompt = s.visual_prompt.trim().to_string();
         s.continuity_note = s.continuity_note.trim().to_string();
-        s.anchor_label = s.anchor_label.trim().to_string();
-        s.scene_continuity = if idx == 0 {
+        s.anchor_label = if is_comic_mode || req.part_context.is_some() {
+            s.anchor_label.trim().to_string()
+        } else {
+            String::new()
+        };
+        s.scene_continuity = if !is_comic_mode || idx == 0 {
             "new_scene".to_string()
         } else if s.scene_continuity.trim().eq_ignore_ascii_case("same_scene") {
             "same_scene".to_string()
@@ -1588,28 +1834,39 @@ pub async fn plan_cardnews_deck(
         .map(|h| h.trim().trim_start_matches('#').to_string())
         .filter(|h| !h.is_empty())
         .collect();
-    let is_pre_split_bounded_part = req
-        .part_context
-        .as_ref()
-        .map(|pc| !pc.is_sequel || pc.part_number < pc.total_parts)
-        .unwrap_or(false);
-    let mut raw_fit = plan.story_fit.take();
-    if !is_pre_split_bounded_part {
-        let floor_cuts = estimate_floor_cuts_from_story(&req.topic, req.enrich_story);
-        if floor_cuts > 0 {
-            let mut fit = raw_fit.unwrap_or_default();
-            if fit.estimated_cuts < floor_cuts {
-                fit.estimated_cuts = floor_cuts;
+    if !is_comic_mode && req.part_context.is_none() {
+        plan.story_fit = Some(StoryFitDiagnosis {
+            status: "ok".to_string(),
+            estimated_cuts: count,
+            planned_cuts: count,
+            recommended_parts: 1,
+            warning: String::new(),
+            reason: String::new(),
+        });
+    } else {
+        let is_pre_split_bounded_part = req
+            .part_context
+            .as_ref()
+            .map(|pc| !pc.is_sequel || pc.part_number < pc.total_parts)
+            .unwrap_or(false);
+        let mut raw_fit = plan.story_fit.take();
+        if !is_pre_split_bounded_part {
+            let floor_cuts = estimate_floor_cuts_from_story(&req.topic, req.enrich_story);
+            if floor_cuts > 0 {
+                let mut fit = raw_fit.unwrap_or_default();
+                if fit.estimated_cuts < floor_cuts {
+                    fit.estimated_cuts = floor_cuts;
+                }
+                raw_fit = Some(fit);
             }
-            raw_fit = Some(fit);
         }
+        plan.story_fit = Some(normalize_story_fit(
+            raw_fit,
+            &plan.slides,
+            count,
+            layout_mode,
+        ));
     }
-    plan.story_fit = Some(normalize_story_fit(
-        raw_fit,
-        &plan.slides,
-        count,
-        layout_mode,
-    ));
 
     Ok(plan)
 }
@@ -1767,32 +2024,266 @@ pub fn normalize_story_fit(
     }
 }
 
+fn non_comic_prompt_profile(
+    mode_format: ModeFormat,
+) -> (&'static str, &'static str, &'static str, &'static str) {
+    match mode_format {
+        ModeFormat::MagazinePhoto => (
+            "authentic 35mm editorial lifestyle photography, natural daylight, Kinfolk and Magazine B mood",
+            "consistent brand space, tactile natural materials, curated product and lifestyle lighting",
+            "[FORMAT & ART DIRECTION LOCK — AUTHENTIC EDITORIAL PHOTOGRAPHY ONLY]\n\
+             - Render ONLY as authentic 35mm / DSLR editorial lifestyle photography with natural lighting, realistic textures, and shallow depth of field.\n\
+             - STRICTLY FORBIDDEN: comic panels, webtoon/instatoon line art, 2D cartoon characters, anime faces, cel shading, speech bubbles, thought clouds, comic SFX.",
+            "comic panels, webtoon, instatoon, cartoon characters, anime style, cel shading, speech bubbles",
+        ),
+        ModeFormat::ChecklistTips => (
+            "crisp high-contrast studio flat-lay photography and clean minimal graphic object staging",
+            "consistent studio lighting, tidy geometric object arrangement, crisp visual comparison props",
+            "[FORMAT & ART DIRECTION LOCK — HIGH-CONTRAST PRACTICAL GUIDE / FLAT-LAY ONLY]\n\
+             - Render as crisp high-contrast studio flat-lay photography, tidy object comparisons, or clean minimalist graphic metaphors.\n\
+             - STRICTLY FORBIDDEN: comic panels, webtoon/instatoon line art, cartoon characters, anime faces, dialogue strips, speech bubbles, comic SFX.",
+            "comic panels, webtoon, instatoon, cartoon characters, anime style, speech bubbles, dialogue boxes",
+        ),
+        _ => (
+            "modern Korean editorial card-news graphic design, refined minimalist 3D/studio object visual metaphor",
+            "consistent editorial design system, cohesive brand palette, sleek studio props",
+            "[FORMAT & ART DIRECTION LOCK — MODERN EDITORIAL CARD NEWS DESIGN ONLY]\n\
+             - Render as modern editorial card-news visual design, refined minimalist 3D/isometric objects, or sleek studio conceptual photography.\n\
+             - STRICTLY FORBIDDEN: comic panels, webtoon/instatoon line art, cartoon characters, anime faces, character dialogue skits, speech bubbles, comic SFX.",
+            "comic panels, webtoon, instatoon, cartoon characters, anime style, speech bubbles, dialogue boxes",
+        ),
+    }
+}
+
+fn non_comic_typography_block(
+    mode_format: ModeFormat,
+    headline: &str,
+    body: &str,
+    is_edit: bool,
+) -> String {
+    let (header, layout_rule) = match mode_format {
+        ModeFormat::MagazinePhoto => (
+            if is_edit {
+                "[MAGAZINE EDITORIAL TYPOGRAPHY — PRESERVE UNLESS EDITED]"
+            } else {
+                "[MAGAZINE EDITORIAL TYPOGRAPHY — NO COMIC BUBBLES, NO BOTTOM DIMMING BAR]"
+            },
+            "Integrate crisp, refined Korean serif/clean-sans magazine typography naturally into open breathing space of the photograph (e.g., upper corner masthead, centered editorial cover title, subtle side column, or clean split spread). Strictly AVOID generic dark bottom dimming gradient bars and NEVER use comic speech bubbles.",
+        ),
+        ModeFormat::ChecklistTips => (
+            if is_edit {
+                "[CHECKLIST GUIDE TYPOGRAPHY — PRESERVE UNLESS EDITED]"
+            } else {
+                "[CHECKLIST GUIDE TYPOGRAPHY — NO COMIC BUBBLES, NO BOTTOM DIMMING BAR]"
+            },
+            "Integrate crisp high-contrast Korean guide typography, step badges, O/X or Before/After labels, and clean structured callouts directly into the graphic/flat-lay design. Strictly AVOID repetitive dark bottom dimming boxes and NEVER use comic speech bubbles.",
+        ),
+        _ => (
+            if is_edit {
+                "[EDITORIAL CARD NEWS TYPOGRAPHY — PRESERVE UNLESS EDITED]"
+            } else {
+                "[EDITORIAL CARD NEWS TYPOGRAPHY — NO COMIC BUBBLES, NO BOTTOM DIMMING BAR]"
+            },
+            "Integrate bold, designer-grade Korean editorial typography (oversized geometric headline, clean index numbering, asymmetric grid or structured callout blocks tailored to this slide) directly into the visual composition. Strictly AVOID placing a generic dark dimming gradient bar at the bottom of every slide and NEVER use comic speech bubbles.",
+        ),
+    };
+    format!(
+        "{}\n{}\n- Headline: {}\n- Body Copy: {}",
+        header,
+        layout_rule,
+        non_empty_or(headline.trim(), "(headline)"),
+        non_empty_or(body.trim(), "")
+    )
+}
+
+fn build_mode_style_lock_block(mode_format: ModeFormat, custom_style: Option<&str>) -> Option<String> {
+    let is_comic = mode_format == ModeFormat::Comic;
+    if is_comic {
+        custom_style.map(|cs| {
+            format!(
+                "[MODE ART STYLE DIRECTIVE — MUST FOLLOW STRICTLY]\n\
+                 - Follow this exact visual art style across all slides: {}",
+                cs
+            )
+        })
+    } else if let Some(cs) = custom_style {
+        Some(format!(
+            "[FORMAT & ART DIRECTION LOCK — CUSTOM MODE ART STYLE]\n\
+             - PRIMARY ART STYLE (MUST FOLLOW STRICTLY): {}\n\
+             - STRICTLY FORBIDDEN: comic panels, comic gutters, speech bubbles, thought clouds, comic SFX, dialogue boxes.",
+            cs
+        ))
+    } else {
+        let (_, _, format_lock, _) = non_comic_prompt_profile(mode_format);
+        Some(format_lock.to_string())
+    }
+}
+
+fn build_style_bible_block(
+    style_bible: &StyleBible,
+    mode_format: ModeFormat,
+    custom_style: Option<&str>,
+    total_slides: usize,
+    for_edit: bool,
+) -> String {
+    let is_comic = mode_format == ModeFormat::Comic;
+    let (art_fallback, motif_fallback, neg_fallback) = if !is_comic {
+        let (default_art, motif, _, neg) = non_comic_prompt_profile(mode_format);
+        (custom_style.unwrap_or(default_art), motif, neg)
+    } else if for_edit {
+        (
+            custom_style.unwrap_or("consistent series illustration style"),
+            "preserve subject identity",
+            "character redesign, outfit drift, style shift",
+        )
+    } else {
+        (
+            custom_style.unwrap_or("clean modern Korean webtoon line art"),
+            "consistent props and visual motif",
+            "blurry anatomy, distorted hands, muddy colors",
+        )
+    };
+    let subject_label = if !is_comic {
+        "Visual Motif & Design System"
+    } else if for_edit {
+        "Character / Subject Identity"
+    } else {
+        "Character / Recurring Subject Identity"
+    };
+    let header = if for_edit {
+        "[SERIES VISUAL BIBLE TO MAINTAIN]".to_string()
+    } else {
+        format!(
+            "[SERIES VISUAL BIBLE — KEEP CONSISTENT ACROSS ALL {} SLIDES]",
+            total_slides.max(1)
+        )
+    };
+    let (palette_fb, lighting_fb, comp_label, comp_fb) = if for_edit {
+        (
+            "consistent series color palette",
+            "consistent series lighting",
+            "Composition Rule",
+            "preserve existing framing",
+        )
+    } else {
+        (
+            "warm cream, slate navy, soft coral accent",
+            "soft warm studio daylight",
+            "Composition & Framing",
+            "clear focal hierarchy with clean margin",
+        )
+    };
+    format!(
+        "{}\n\
+         - Art Style: {}\n\
+         - Color Palette: {}\n\
+         - Lighting & Mood: {}\n\
+         - {}: {}\n\
+         - {}: {}\n\
+         - Avoid: {}",
+        header,
+        non_empty_or(&style_bible.art_style, art_fallback),
+        non_empty_or(&style_bible.color_palette, palette_fb),
+        non_empty_or(&style_bible.lighting_mood, lighting_fb),
+        subject_label,
+        non_empty_or(&style_bible.character_sheet, motif_fallback),
+        comp_label,
+        non_empty_or(&style_bible.composition_rule, comp_fb),
+        non_empty_or(&style_bible.negative_rules, neg_fallback),
+    )
+}
+
+fn build_comic_bubbles_block(
+    slide: &CardSlide,
+    character_sheet: &str,
+    for_edit: bool,
+) -> Option<String> {
+    if slide.is_split_2cut() {
+        let b0 = collect_panel_bubbles(&slide.panels[0]);
+        let b1 = collect_panel_bubbles(&slide.panels[1]);
+        let mut sec = Vec::new();
+        let (c1_hdr, c2_hdr) = if for_edit {
+            ("CUT 1:", "CUT 2:")
+        } else {
+            (
+                "CUT 1 DIALOGUE (anchored to Cut 1):",
+                "CUT 2 DIALOGUE (anchored to Cut 2):",
+            )
+        };
+        if !b0.is_empty() {
+            sec.push(format!("{}\n{}", c1_hdr, format_bubbles_for_prompt(&b0, character_sheet)));
+        }
+        if !b1.is_empty() {
+            sec.push(format!("{}\n{}", c2_hdr, format_bubbles_for_prompt(&b1, character_sheet)));
+        }
+        if sec.is_empty() {
+            return None;
+        }
+        return Some(if for_edit {
+            format!(
+                "[COMIC DIALOGUE, BUBBLES & SFX — PRESERVE UNLESS EDITED]\n{}",
+                sec.join("\n\n")
+            )
+        } else {
+            format!(
+                "[COMIC DIALOGUE, BUBBLES & SFX — DYNAMIC WEBTOON FLOW]\n\
+                 Speech bubbles, thought bubbles, narration boxes, and SFX MAY freely overlap and cross panel borders/gutters like an authentic manga/webtoon page to guide the reader's eye smoothly from Cut 1 to Cut 2 (never cover character faces).\n\n{}",
+                sec.join("\n\n")
+            )
+        });
+    }
+
+    let mut bubbles = collect_slide_bubbles(slide);
+    if bubbles.is_empty() && !slide.headline.trim().is_empty() {
+        bubbles.push(SpeechBubble {
+            speaker: String::new(),
+            kind: "speech".to_string(),
+            text: slide.headline.trim().to_string(),
+            position: String::new(),
+        });
+    }
+    if bubbles.is_empty() {
+        return None;
+    }
+    let formatted = format_bubbles_for_prompt(&bubbles, character_sheet);
+    Some(if for_edit {
+        format!(
+            "[COMIC DIALOGUE, BUBBLES & SFX — PRESERVE UNLESS EDITED]\n\
+             Unless the edit instruction changes the dialogue or layout, keep these elements legible:\n{}",
+            formatted
+        )
+    } else {
+        format!(
+            "[COMIC DIALOGUE, BUBBLES & SFX — RENDER IN READING ORDER]\n{}",
+            formatted
+        )
+    })
+}
+
 pub fn build_consistent_slide_prompt(
     style_bible: &StyleBible,
     slide: &CardSlide,
     total_slides: usize,
     spec: &CardNewsSpec,
-    text_mode: &str,
     ref_roles: &[&str],
     extra_fix_hint: Option<&str>,
+    mode_format: ModeFormat,
+    mode_style_prompt: Option<&str>,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
+    let is_comic = mode_format == ModeFormat::Comic;
+    let custom_style = mode_style_prompt.map(str::trim).filter(|s| !s.is_empty());
 
-    parts.push(format!(
-        "[SERIES VISUAL BIBLE — KEEP CONSISTENT ACROSS ALL {} SLIDES]\n\
-         - Art Style: {}\n\
-         - Color Palette: {}\n\
-         - Lighting & Mood: {}\n\
-         - Character / Recurring Subject Identity: {}\n\
-         - Composition & Framing: {}\n\
-         - Avoid: {}",
-        total_slides.max(1),
-        non_empty_or(&style_bible.art_style, "clean modern Korean editorial illustration"),
-        non_empty_or(&style_bible.color_palette, "warm cream, slate navy, soft coral accent"),
-        non_empty_or(&style_bible.lighting_mood, "soft warm studio daylight"),
-        non_empty_or(&style_bible.character_sheet, "consistent props and visual motif"),
-        non_empty_or(&style_bible.composition_rule, "clear focal hierarchy with clean margin"),
-        non_empty_or(&style_bible.negative_rules, "blurry anatomy, distorted hands, muddy colors")
+    if let Some(lock_block) = build_mode_style_lock_block(mode_format, custom_style) {
+        parts.push(lock_block);
+    }
+
+    parts.push(build_style_bible_block(
+        style_bible,
+        mode_format,
+        custom_style,
+        total_slides,
+        false,
     ));
 
     if !ref_roles.is_empty() {
@@ -1802,7 +2293,16 @@ pub fn build_consistent_slide_prompt(
             .map(|(i, r)| format!("- Reference #{}: {}", i + 1, r))
             .collect::<Vec<_>>()
             .join("\n");
-        let anti_clone = if slide.index > 0 && slide.is_same_scene() {
+        let anti_clone = if !is_comic && slide.index > 0 {
+            format!(
+                "\nCRITICAL ANTI-CLONE RULE (THIS IS INTERIOR SLIDE {} OF {}, NOT THE COVER):\n\
+                 - Copy ONLY the design medium, color palette, lighting, and material aesthetic from the reference image(s).\n\
+                 - DO NOT copy the cover's layout or repeat the same hero object/framing.\n\
+                 - Every interior slide MUST depict a genuinely distinct visual metaphor, object staging, or camera angle matching this card's topic.",
+                slide.index + 1,
+                total_slides.max(slide.index + 1)
+            )
+        } else if slide.index > 0 && slide.is_same_scene() {
             format!(
                 "\nSAME-SCENE CONTINUITY LOCK (SLIDE {} OF {} — CONTINUATION OF THE EXACT SAME SCENE/MOMENT):\n\
                  - Reference #1 is the immediately preceding camera shot inside THIS EXACT SAME CONTINUOUS SCENE.\n\
@@ -1829,25 +2329,25 @@ pub fn build_consistent_slide_prompt(
             role_lines, anti_clone
         ));
     } else if slide.index == 0 {
-        parts.push(
+        let anchor_msg = if is_comic {
             "[ANCHOR FRAME INSTRUCTION]\n\
              This is Slide 1 (Series Visual Anchor). Establish a crisp, cohesive art style, palette, and recognizable character/visual identity that Slides 2..N will inherit."
-                .to_string(),
-        );
+        } else {
+            "[ANCHOR FRAME INSTRUCTION]\n\
+             This is Slide 1 (Series Visual Anchor). Establish a crisp, cohesive editorial design or photographic medium, palette, and lighting that Slides 2..N will inherit."
+        };
+        parts.push(anchor_msg.to_string());
     }
 
-    if slide.is_split_2cut() {
+    if is_comic && slide.is_split_2cut() {
         let p0 = &slide.panels[0];
         let p1 = &slide.panels[1];
         let panel_layout_desc = non_empty_or(
             &slide.panel_style,
             "dynamic manga/webtoon 2-panel split suited to the scene tension (e.g., diagonal slash divider, asymmetric 35/65 framing, slanted vertical split, or large background panel with an overlapping inset close-up frame — avoid repetitive plain 50/50 horizontal boxes)",
         );
-        let overlay_placement = if text_mode == "ai_render" {
-            "Arrange Cut 1 (first in reading order, top or top-left) and Cut 2 (second in reading order, bottom or bottom-right) with clean panel borders and white/dark comic gutters."
-        } else {
-            "Arrange Cut 1 primarily in the upper region and Cut 2 primarily in the lower region (you may use slanted, asymmetric, or inset comic panel borders) so external captions align cleanly."
-        };
+        let overlay_placement =
+            "Arrange Cut 1 (first in reading order, top or top-left) and Cut 2 (second in reading order, bottom or bottom-right) with clean panel borders and white/dark comic gutters.";
         let same_scene_lock_bullet = if slide.is_same_scene() {
             "- SAME-SCENE LOCK: Cut 1 continues directly from Reference #1's exact locked background, props, lighting, outfits, and baseline posture (changing only camera framing/expression), and Cut 2 keeps that same locked set and outfits.\n             "
         } else {
@@ -1888,36 +2388,62 @@ pub fn build_consistent_slide_prompt(
             non_empty_or(&p1.visual_prompt, &p1.headline)
         ));
 
-        if text_mode == "ai_render" {
-            let b0 = collect_panel_bubbles(p0);
-            let b1 = collect_panel_bubbles(p1);
-            let mut bubble_sections = Vec::new();
-            if !b0.is_empty() {
-                bubble_sections.push(format!(
-                    "CUT 1 DIALOGUE (anchored to Cut 1):\n{}",
-                    format_bubbles_for_prompt(&b0, &style_bible.character_sheet)
-                ));
-            }
-            if !b1.is_empty() {
-                bubble_sections.push(format!(
-                    "CUT 2 DIALOGUE (anchored to Cut 2):\n{}",
-                    format_bubbles_for_prompt(&b1, &style_bible.character_sheet)
-                ));
-            }
-            if !bubble_sections.is_empty() {
-                parts.push(format!(
-                    "[COMIC DIALOGUE, BUBBLES & SFX — DYNAMIC WEBTOON FLOW]\n\
-                     Speech bubbles, thought bubbles, narration boxes, and SFX MAY freely overlap and cross panel borders/gutters like an authentic manga/webtoon page to guide the reader's eye smoothly from Cut 1 to Cut 2 (never cover character faces).\n\n{}",
-                    bubble_sections.join("\n\n")
-                ));
-            }
-        } else {
-            parts.push(
-                "[STRICT ZERO-TEXT RULE — BOTH CUTS]\n\
-                 DO NOT render ANY text, letters, numbers, typography, Korean hangul, English words, logos, speech bubbles, or watermarks inside EITHER Cut 1 or Cut 2. Keep clean breathing space near the bottom ~20% of EACH cut for external Korean typography overlay."
-                    .to_string(),
-            );
+        if let Some(bubbles_block) =
+            build_comic_bubbles_block(slide, &style_bible.character_sheet, false)
+        {
+            parts.push(bubbles_block);
         }
+    } else if !is_comic {
+        let header = match mode_format {
+            ModeFormat::MagazinePhoto => "[THIS CARD'S EDITORIAL PHOTOGRAPHY SCENE]",
+            ModeFormat::ChecklistTips => "[THIS CARD'S CHECKLIST / COMPARISON VISUAL]",
+            _ => "[THIS CARD'S UNIQUE VISUAL CONCEPT]",
+        };
+        let concept_label = match mode_format {
+            ModeFormat::MagazinePhoto => "Photographic Subject & Moment",
+            ModeFormat::ChecklistTips => "Checklist Visual Metaphor / Comparison",
+            _ => "Visual Concept & Subject",
+        };
+        parts.push(format!(
+            "{}\n\
+             - Slide Position: {} of {} (Role: {})\n\
+             - Target Aspect Ratio: {} ({}x{})\n\
+             - Required Camera Shot: {}\n\
+             - {}: {}\n\
+             - What MUST Visually Change vs Cover/Previous Slide: {}\n\
+             - Visual Description: {}\n\
+             - Design Continuity Link: {}",
+            header,
+            slide.index + 1,
+            total_slides.max(slide.index + 1),
+            non_empty_or(&slide.role, if slide.index == 0 { "cover" } else { "body" }),
+            spec.aspect_ratio,
+            spec.width,
+            spec.height,
+            non_empty_or(
+                &slide.camera_shot,
+                if slide.index == 0 {
+                    "clean hero composition with clear focal anchor"
+                } else {
+                    "distinct overhead, macro, or angled perspective different from slide 1"
+                }
+            ),
+            concept_label,
+            non_empty_or(&slide.scene_action, &slide.visual_prompt),
+            non_empty_or(
+                &slide.delta_from_prev,
+                "Distinct subject staging, camera angle, and visual metaphor from cover and previous card"
+            ),
+            non_empty_or(&slide.visual_prompt, &slide.headline),
+            non_empty_or(&slide.continuity_note, "matches series color palette, lighting, and design system")
+        ));
+
+        parts.push(non_comic_typography_block(
+            mode_format,
+            &slide.headline,
+            &slide.body_text,
+            false,
+        ));
     } else {
         let (delta_label, delta_fallback) = if slide.is_same_scene() {
             (
@@ -1960,28 +2486,10 @@ pub fn build_consistent_slide_prompt(
             non_empty_or(&slide.continuity_note, "matches series palette and lighting")
         ));
 
-        if text_mode == "ai_render" {
-            let mut bubbles = collect_slide_bubbles(slide);
-            if bubbles.is_empty() && !slide.headline.trim().is_empty() {
-                bubbles.push(SpeechBubble {
-                    speaker: String::new(),
-                    kind: "speech".to_string(),
-                    text: slide.headline.trim().to_string(),
-                    position: String::new(),
-                });
-            }
-            if !bubbles.is_empty() {
-                parts.push(format!(
-                    "[COMIC DIALOGUE, BUBBLES & SFX — RENDER IN READING ORDER]\n{}",
-                    format_bubbles_for_prompt(&bubbles, &style_bible.character_sheet)
-                ));
-            }
-        } else {
-            parts.push(
-                "[STRICT ZERO-TEXT RULE]\n\
-                 DO NOT render ANY text, letters, numbers, typography, Korean hangul, English words, logos, signs with legible words, speech bubbles, or watermarks inside the image. Keep clean breathing space (negative space) around the top/bottom 22% of the frame for external typography overlay."
-                    .to_string(),
-            );
+        if let Some(bubbles_block) =
+            build_comic_bubbles_block(slide, &style_bible.character_sheet, false)
+        {
+            parts.push(bubbles_block);
         }
     }
 
@@ -2001,11 +2509,18 @@ pub fn build_targeted_edit_prompt(
     slide: &CardSlide,
     total_slides: usize,
     spec: &CardNewsSpec,
-    text_mode: &str,
     ref_roles: &[&str],
     edit_instruction: &str,
+    mode_format: ModeFormat,
+    mode_style_prompt: Option<&str>,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
+    let is_comic = mode_format == ModeFormat::Comic;
+    let custom_style = mode_style_prompt.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(lock_block) = build_mode_style_lock_block(mode_format, custom_style) {
+        parts.push(lock_block);
+    }
     let role_lines = ref_roles
         .iter()
         .enumerate()
@@ -2014,23 +2529,42 @@ pub fn build_targeted_edit_prompt(
         .join("\n");
 
     let secondary_ref_rule = if ref_roles.len() > 1 {
-        "\n- Reference #2+ are SECONDARY consistency guardrails ONLY (verify character face/hair/outfit identity and series art style — NEVER copy Reference #2+'s background, pose, or framing into Reference #1 unless the edit instruction explicitly asks to match them)."
+        if is_comic {
+            "\n- Reference #2+ are SECONDARY consistency guardrails ONLY (verify character face/hair/outfit identity and series art style — NEVER copy Reference #2+'s background, pose, or framing into Reference #1 unless the edit instruction explicitly asks to match them)."
+        } else {
+            "\n- Reference #2+ are SECONDARY design/tone guardrails ONLY (verify series palette, lighting, and visual medium — NEVER copy Reference #2+'s layout or subject into Reference #1 unless requested)."
+        }
     } else {
         ""
+    };
+
+    let preservation_body = if is_comic {
+        format!(
+            "STRICT IN-PLACE PRESERVATION RULE:\n\
+             - Reference #1 is the EXACT source canvas for Slide {} to edit in-place. Keep EVERY character's face, eyes, hair, age, body proportions, clothing/outfit, accessories, pose, background architecture, furniture/props, lighting, color palette, art medium, line weight, and camera framing pixel-consistently EXCEPT for the specific localized change requested below.\n\
+             - Do NOT redraw the scene from scratch, invent a new character design, swap outfits, or change the camera framing/background unless explicitly instructed.{}",
+            slide.index + 1,
+            secondary_ref_rule
+        )
+    } else {
+        format!(
+            "STRICT IN-PLACE PRESERVATION RULE:\n\
+             - Reference #1 is the EXACT source canvas for Slide {} to edit in-place. Keep the existing photographic/editorial medium, lighting, color palette, surface textures, props, and composition consistent EXCEPT for the specific localized change requested below.\n\
+             - Do NOT convert this into cartoon/comic art, add speech bubbles, or redesign the entire composition from scratch unless explicitly instructed.{}",
+            slide.index + 1,
+            secondary_ref_rule
+        )
     };
 
     parts.push(format!(
         "[TARGETED IMAGE EDIT ON SLIDE {} OF {}]\n\
          {}\n\n\
-         STRICT IN-PLACE PRESERVATION RULE:\n\
-         - Reference #1 is the EXACT source canvas for Slide {} to edit in-place. Keep EVERY character's face, eyes, hair, age, body proportions, clothing/outfit, accessories, pose, background architecture, furniture/props, lighting, color palette, art medium, line weight, and camera framing pixel-consistently EXCEPT for the specific localized change requested below.\n\
-         - Do NOT redraw the scene from scratch, invent a new character design, swap outfits, or change the camera framing/background unless explicitly instructed.{}\n\
+         {}\n\
          - Target Aspect Ratio: {} ({}x{})",
         slide.index + 1,
         total_slides.max(slide.index + 1),
         role_lines,
-        slide.index + 1,
-        secondary_ref_rule,
+        preservation_body,
         spec.aspect_ratio,
         spec.width,
         spec.height
@@ -2042,12 +2576,12 @@ pub fn build_targeted_edit_prompt(
         edit_instruction.trim()
     ));
 
-    let same_scene_note = if slide.is_same_scene() {
+    let same_scene_note = if is_comic && slide.is_same_scene() {
         "\n- Same-Scene Continuity: Keep the locked room/background, props, lighting, and character outfits consistent with the immediately preceding slide."
     } else {
         ""
     };
-    if slide.is_split_2cut() {
+    if is_comic && slide.is_split_2cut() {
         let p0 = &slide.panels[0];
         let p1 = &slide.panels[1];
         parts.push(format!(
@@ -2068,34 +2602,26 @@ pub fn build_targeted_edit_prompt(
         parts.push(format!(
             "[EXISTING SLIDE SCENE TO KEEP INTACT (UNLESS EXPLICITLY CHANGED ABOVE)]\n\
              - Camera Shot: {}\n\
-             - Scene Action: {}\n\
+             - Visual Concept / Action: {}\n\
              - Visual Description: {}\n\
              - Continuity Note: {}{}",
             non_empty_or(&slide.camera_shot, "keep Reference #1 framing"),
             non_empty_or(&slide.scene_action, &slide.visual_prompt),
             non_empty_or(&slide.visual_prompt, &slide.headline),
-            non_empty_or(&slide.continuity_note, "preserve exact scene continuity"),
+            non_empty_or(&slide.continuity_note, "preserve exact visual continuity"),
             same_scene_note
         ));
     }
 
-    parts.push(format!(
-        "[SERIES VISUAL BIBLE TO MAINTAIN]\n\
-         - Art Style: {}\n\
-         - Color Palette: {}\n\
-         - Lighting & Mood: {}\n\
-         - Character / Subject Identity: {}\n\
-         - Composition Rule: {}\n\
-         - Avoid: {}",
-        non_empty_or(&style_bible.art_style, "consistent series illustration style"),
-        non_empty_or(&style_bible.color_palette, "consistent series color palette"),
-        non_empty_or(&style_bible.lighting_mood, "consistent series lighting"),
-        non_empty_or(&style_bible.character_sheet, "preserve subject identity"),
-        non_empty_or(&style_bible.composition_rule, "preserve existing framing"),
-        non_empty_or(&style_bible.negative_rules, "character redesign, outfit drift, style shift")
+    parts.push(build_style_bible_block(
+        style_bible,
+        mode_format,
+        custom_style,
+        total_slides,
+        true,
     ));
 
-    if slide.is_split_2cut() {
+    if is_comic && slide.is_split_2cut() {
         parts.push(format!(
             "[2-PANEL COMIC LAYOUT PRESERVATION]\n\
              Preserve the dynamic 2-cut comic/webtoon layout ({}) and allow speech bubbles/narration boxes to cross panel borders naturally unless the edit instruction explicitly asks to change the layout.",
@@ -2103,53 +2629,17 @@ pub fn build_targeted_edit_prompt(
         ));
     }
 
-    if text_mode == "ai_render" {
-        if slide.is_split_2cut() {
-            let b0 = collect_panel_bubbles(&slide.panels[0]);
-            let b1 = collect_panel_bubbles(&slide.panels[1]);
-            let mut sec = Vec::new();
-            if !b0.is_empty() {
-                sec.push(format!(
-                    "CUT 1:\n{}",
-                    format_bubbles_for_prompt(&b0, &style_bible.character_sheet)
-                ));
-            }
-            if !b1.is_empty() {
-                sec.push(format!(
-                    "CUT 2:\n{}",
-                    format_bubbles_for_prompt(&b1, &style_bible.character_sheet)
-                ));
-            }
-            if !sec.is_empty() {
-                parts.push(format!(
-                    "[COMIC DIALOGUE, BUBBLES & SFX — PRESERVE UNLESS EDITED]\n{}",
-                    sec.join("\n\n")
-                ));
-            }
-        } else {
-            let mut bubbles = collect_slide_bubbles(slide);
-            if bubbles.is_empty() && !slide.headline.trim().is_empty() {
-                bubbles.push(SpeechBubble {
-                    speaker: String::new(),
-                    kind: "speech".to_string(),
-                    text: slide.headline.trim().to_string(),
-                    position: String::new(),
-                });
-            }
-            if !bubbles.is_empty() {
-                parts.push(format!(
-                    "[COMIC DIALOGUE, BUBBLES & SFX — PRESERVE UNLESS EDITED]\n\
-                     Unless the edit instruction changes the dialogue or layout, keep these elements legible:\n{}",
-                    format_bubbles_for_prompt(&bubbles, &style_bible.character_sheet)
-                ));
-            }
-        }
-    } else {
-        parts.push(
-            "[STRICT ZERO-TEXT RULE]\n\
-             Do NOT add or render any stray letters, numbers, words, speech bubbles, or watermarks inside the image."
-                .to_string(),
-        );
+    if !is_comic {
+        parts.push(non_comic_typography_block(
+            mode_format,
+            &slide.headline,
+            &slide.body_text,
+            true,
+        ));
+    } else if let Some(bubbles_block) =
+        build_comic_bubbles_block(slide, &style_bible.character_sheet, true)
+    {
+        parts.push(bubbles_block);
     }
 
     parts.join("\n\n")
@@ -2754,6 +3244,17 @@ fn build_slide_prompt_input(
     let current_slide_path = slide_paths.get(&slide_idx).cloned();
     let multi_ref_ok = !req.provider.trim().eq_ignore_ascii_case("deapi");
 
+    let mode_format = classify_mode_format(
+        &req.mode_id,
+        &req.ref_strategy,
+        &req.overlay_theme,
+        if slide.is_split_2cut() { "webtoon_2cut" } else { "single" },
+    );
+
+    let mode_style_prompt = Some(req.mode_style_prompt.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     let (ref_paths, prompt, gen_mode_label) =
         if req.edit_from_current && current_slide_path.is_some() && fix_hint.is_some() {
             let cur = current_slide_path.unwrap();
@@ -2804,9 +3305,10 @@ fn build_slide_prompt_input(
                 slide,
                 total_slides,
                 &req.spec,
-                &req.text_mode,
                 &edit_roles,
                 fix_hint.unwrap(),
+                mode_format,
+                mode_style_prompt,
             );
             (edit_refs, edit_prompt, "img2img_edit")
         } else {
@@ -2836,9 +3338,10 @@ fn build_slide_prompt_input(
                 slide,
                 total_slides,
                 &req.spec,
-                &req.text_mode,
                 &ref_roles,
                 fix_hint,
+                mode_format,
+                mode_style_prompt,
             );
             let mode_lbl = if ref_paths.is_empty() {
                 "txt2img"
@@ -3228,13 +3731,21 @@ pub fn build_consistency_qc_prompt(
     indexed_slides: &[(usize, PathBuf)],
     focus_indices: &[usize],
 ) -> String {
+    let format = classify_mode_format(
+        &deck.mode_id,
+        &deck.ref_strategy,
+        &deck.overlay_theme,
+        &deck.layout_mode,
+    );
+    let is_comic = format == ModeFormat::Comic;
+
     let mut sorted_slides = deck.slides.clone();
     sorted_slides.sort_by_key(|s| s.index);
 
     let slide_manifest: String = sorted_slides
         .iter()
         .map(|s| {
-            let bubbles_note = if deck.text_mode == "ai_render" {
+            let bubbles_note = if is_comic {
                 let items: Vec<SpeechBubble> = if s.is_split_2cut() {
                     let mut combined = collect_panel_bubbles(&s.panels[0]);
                     combined.extend(collect_panel_bubbles(&s.panels[1]));
@@ -3266,7 +3777,7 @@ pub fn build_consistency_qc_prompt(
             } else {
                 String::new()
             };
-            let layout_note = if s.is_split_2cut() {
+            let layout_note = if is_comic && s.is_split_2cut() {
                 format!(
                     " [2컷 분할 | 상단: {} / 하단: {}]",
                     non_empty_or(&s.panels[0].scene_action, &s.panels[0].headline),
@@ -3275,7 +3786,7 @@ pub fn build_consistency_qc_prompt(
             } else {
                 String::new()
             };
-            let same_scene_note = if s.is_same_scene() {
+            let same_scene_note = if is_comic && s.is_same_scene() {
                 " [같은 장면 연속 유지]"
             } else {
                 ""
@@ -3341,35 +3852,90 @@ pub fn build_consistency_qc_prompt(
             .collect();
 
         if !inspect_lines.is_empty() {
+            let check_desc = if is_comic {
+                "Check strictly: Do the edited/regenerated slide(s) match the other slides in (a) character face, hair, age, body proportions, and outfit, (b) background room/setting architecture, props, and lighting, and (c) exact art medium, line weight, and color grading? If ANY character detail, outfit, background detail, or art style drifted from the anchor/neighbors, you MUST flag that slide as \"fail\" or \"warn\" — NEVER pass it!"
+            } else {
+                "Check strictly: Do the edited/regenerated slide(s) match the non-comic design system / photographic medium, color palette, and lighting of the deck without drifting into cartoon/webtoon line art or adding speech bubbles? If style drifted or comic elements leaked in, flag that slide as \"fail\" or \"warn\"!"
+            };
             focus_section = format!(
                 "\n[PRIORITY AUDIT FOR JUST-EDITED / REGENERATED SLIDES]\n\
                  You MUST open and compare the full-resolution image files below side-by-side (do NOT rely only on the small contact sheet or storyboard text):\n{}\n\
-                 Check strictly: Do the edited/regenerated slide(s) match the other slides in (a) character face, hair, age, body proportions, and outfit, (b) background room/setting architecture, props, and lighting, and (c) exact art medium, line weight, and color grading? If ANY character detail, outfit, background detail, or art style drifted from the anchor/neighbors, you MUST flag that slide as \"fail\" or \"warn\" — NEVER pass it!\n",
-                inspect_lines.join("\n")
+                 {}\n",
+                inspect_lines.join("\n"),
+                check_desc
             );
         }
     }
 
     let last_slide_idx = indexed_slides.last().map(|(i, _)| *i).unwrap_or(0);
+    if !is_comic {
+        let format_label = match format {
+            ModeFormat::MagazinePhoto => "감성 매거진 포토 (35mm/DSLR 에디토리얼 사진)",
+            ModeFormat::ChecklistTips => "체크리스트·비교/꿀팁 (스튜디오 플랫레이/오브제 비교)",
+            _ => "정보형 카드뉴스 (에디토리얼 그래픽/스튜디오 컨셉)",
+        };
+        return format!(
+            "MANDATORY VISUAL INSPECTION FIRST:\n\
+             Before scoring, OPEN and visually inspect the contact sheet image at `{}` (tiles are ordered left-to-right, top-to-bottom) and any full-resolution slide files listed below using your file-reading tool. Never infer visual quality from storyboard text alone.\n\n\
+             Tile Order ({} slides):\n{}\n{}\n\
+             Intended Card News Info (NON-COMIC MODE — {}):\n\
+             - Topic: {}\n\
+             - Design System: style=\"{}\", palette=\"{}\", motif=\"{}\"\n\
+             - Storyboard:\n{}\n\n\
+             Critically judge 4 axes (0-100 each) for NON-COMIC editorial/magazine/checklist card news:\n\
+             1. style_score: Do all slides share the EXACT same photographic/editorial design medium, color palette, and lighting — AND stay 100% FREE of cartoon/webtoon/instatoon line art or speech bubbles?\n\
+             2. continuity_score: Do brand tone, space/material finishes, and design system feel cohesive across the deck? (IMPORTANT: Non-comic card news does NOT require a recurring character across slides — varied props, scenes, and metaphors are expected and good!)\n\
+             3. progression_score: Does each slide 1..{} depict a genuinely distinct visual subject, metaphor, or camera angle matching its headline rather than cloning Slide 0?\n\
+             4. readability_score: Verify crisp, legible Korean editorial typography integrated naturally into the card layout, ZERO garbled text, ZERO repetitive dark bottom dimming bars, and ZERO comic speech bubbles.\n\n\
+             HARD FAIL / WARN RULES (MANDATORY):\n\
+             - If ANY slide drifts into cartoon/webtoon/comic line art or renders comic speech bubbles -> mark that slide \"fail\" and set style_score <= 55 with fix_hint instructing to regenerate in pure editorial/photographic style without cartoon/speech bubbles.\n\
+             - If ANY slide has noticeably mismatched color grading, lighting, or medium -> mark it \"fail\" or \"warn\" and set style_score <= 60.\n\
+             - If 2+ interior slides repeat Slide 0's exact visual layout/subject -> mark those slides \"warn\" or \"fail\" and set progression_score <= 55.\n\
+             - NEVER output \"pass\" for a slide whose `issue` mentions any mismatch, drift, or visual defect.\n\n\
+             Reply ONLY with a single JSON object (Korean explanations for `summary`, `issue`, `fix_hint` — `fix_hint` must be specific enough to regenerate/fix that slide):\n\
+             {{\n\
+               \"overall_score\": <integer 0-100>,\n\
+               \"style_score\": <integer 0-100>,\n\
+               \"continuity_score\": <integer 0-100>,\n\
+               \"progression_score\": <integer 0-100>,\n\
+               \"readability_score\": <integer 0-100>,\n\
+               \"summary\": \"전체 카드뉴스의 디자인 통일성과 장별 시각 차별화 총평 (한국어 2문장)\",\n\
+               \"slide_reviews\": [\n\
+                 {{\"index\": 0, \"status\": \"pass|warn|fail\", \"issue\": \"문제 요약 또는 양호\", \"fix_hint\": \"재생성 시 반영할 구체적 수정 지시(영문/한국어)\"}}\n\
+               ]\n\
+             }}",
+            sheet_path.display(),
+            indexed_slides.len(),
+            tile_list,
+            focus_section,
+            format_label,
+            deck.topic,
+            deck.style_bible.art_style,
+            deck.style_bible.color_palette,
+            deck.style_bible.character_sheet,
+            slide_manifest,
+            last_slide_idx
+        );
+    }
+
     format!(
         "MANDATORY VISUAL INSPECTION FIRST:\n\
          Before scoring, OPEN and visually inspect the contact sheet image at `{}` (tiles are ordered left-to-right, top-to-bottom) and any full-resolution slide files listed below using your file-reading tool. Never infer visual quality from storyboard text alone.\n\n\
          Tile Order ({} slides):\n{}\n{}\n\
          Intended Series Info:\n\
          - Topic: {}\n\
-         - Text Mode: {}\n\
          - Style Bible: style=\"{}\", palette=\"{}\", character=\"{}\"\n\
          - Storyboard:\n{}\n\n\
          Critically judge 4 axes (0-100 each) with ZERO leniency for broken consistency:\n\
          1. style_score: Do all slides share the EXACT same art medium, line thickness, shading, color palette, and lighting?\n\
          2. continuity_score: Do recurring characters/subjects keep consistent face, hair, eyes, proportions, and clothing/outfit, AND do background room/set details and props stay coherent? For slides tagged `[같은 장면 연속 유지]`, verify they STRICTLY keep the previous slide's background room/set, furniture/props, outfit, and baseline posture.\n\
          3. progression_score: Do slides 1..{} show genuine story/scene progression and varied camera compositions rather than repetitive front-facing cover/thumbnail clones? (Note: for slides tagged `[같은 장면 연속 유지]`, keeping the same room/outfit/posture is intentional — only verify camera framing/angle or expression/gesture visibly shifts.) If 2+ non-locked interior slides repeat cover framing or static thumbnail poses, set progression_score <= 55 and mark those slides \"warn\" or \"fail\".\n\
-         4. readability_score: Is framing clean? (If text_mode is overlay, check for unwanted garbled text inside the image; if ai_render, check Korean text legibility AND verify every speech/thought bubble's pointer tail or thought-dots points directly to the intended speaker (`화자:...`) matching Style Bible's `character_sheet`, NOT to another character).\n\n\
+         4. readability_score: Is Korean text crisp and legible, and does every speech/thought bubble's pointer tail or thought-dots point directly to the intended speaker (`화자:...`) matching Style Bible's `character_sheet` (NOT to another character)?\n\n\
          HARD FAIL / WARN RULES (MANDATORY):\n\
          - If ANY slide has a noticeably different character face, hair, proportions, or clothing/outfit compared to Slide 0 / other slides -> mark that slide \"fail\" and set continuity_score <= 50.\n\
          - If ANY slide has a noticeably different art style, rendering medium, line weight, or color grading -> mark that slide \"fail\" or \"warn\" and set style_score <= 60.\n\
          - If ANY slide (especially an edited slide or `[같은 장면 연속 유지]` slide) has broken/mismatched background details, missing key props, or jarring environment mismatch -> mark it \"fail\" (clear mismatch) or \"warn\" (subtle drift) and set continuity_score <= 60.\n\
-         - If text_mode is ai_render and ANY speech/thought bubble's pointer tail or thought-dots clearly points to the WRONG character (not the listed `화자`) or floats ambiguously -> mark that slide \"fail\" (clear wrong speaker) or \"warn\" (ambiguous tail), set readability_score <= 55, and put a concrete `fix_hint` naming the true speaker's visual traits and where the tail must point.\n\
+         - If ANY speech/thought bubble's pointer tail or thought-dots clearly points to the WRONG character (not the listed `화자`) or floats ambiguously -> mark that slide \"fail\" (clear wrong speaker) or \"warn\" (ambiguous tail), set readability_score <= 55, and put a concrete `fix_hint` naming the true speaker's visual traits and where the tail must point.\n\
          - NEVER output \"pass\" for a slide whose `issue` mentions any mismatch, drift, or visual defect.\n\n\
          Reply ONLY with a single JSON object (Korean explanations for `summary`, `issue`, `fix_hint` — `fix_hint` must be specific enough to regenerate/fix that slide):\n\
          {{\n\
@@ -3388,7 +3954,6 @@ pub fn build_consistency_qc_prompt(
         tile_list,
         focus_section,
         deck.topic,
-        deck.text_mode,
         deck.style_bible.art_style,
         deck.style_bible.color_palette,
         deck.style_bible.character_sheet,
@@ -3592,13 +4157,8 @@ pub async fn review_cardnews_consistency(
 
     let qc_prompt = build_consistency_qc_prompt(deck, &sheet_path, &indexed_slides, focus_indices);
 
-    let chosen_model = model
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .unwrap_or("gemini-4-hydrogen-low");
-
-    let mut cmd = build_agy_tokio_command(agy_path);
-    cmd.args([
+    let chosen_model = resolve_cardnews_model(model);
+    let args: Vec<String> = [
         "-p",
         &qc_prompt,
         "--mode",
@@ -3611,33 +4171,11 @@ pub async fn review_cardnews_consistency(
         "--disable-slash-commands",
         "--print-timeout",
         "120s",
-    ])
-    .current_dir(&deck_dir)
-    .env("CI", "true")
-    .env("NO_BROWSER", "true")
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
-
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("AI_ERROR|일관성 검수 실행 실패.|{}", e))?;
-    let output = tokio::time::timeout(Duration::from_secs(130), child.wait_with_output())
-        .await
-        .map_err(|_| "TIMEOUT|일관성 검수 시간이 초과되었습니다 (130초).".to_string())?
-        .map_err(|e| format!("AI_ERROR|일관성 검수 오류.|{}", e))?;
-
-    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-
-    if !output.status.success() {
-        return Err(classify_cli_failure(
-            output.status.code(),
-            &stdout,
-            &stderr,
-        ));
-    }
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let stdout = run_agy_cli_stdout(agy_path, &args, &deck_dir, 130, "일관성 검수").await?;
 
     let mut report: ConsistencyReport = parse_cli_json_value(&stdout, "일관성 검수")?;
     let valid_indices: Vec<usize> = indexed_slides.iter().map(|(i, _)| *i).collect();
@@ -3660,17 +4198,16 @@ pub fn build_mode_draft_prompt(idea: &str, specs: &[CardNewsSpec]) -> String {
          선택 가능한 규격 목록:\n{}\n\n\
          허용된 필드 값:\n\
          - `ref_strategy`: `anchor_lock` (정보·브랜드 일관 화풍), `hybrid_chain` (만화 캐릭터+직전컷 연결), `prev_chain` (직전 장면 연쇄), `business_anchor` (업체 실제 사진+톤 결합) 중 택1\n\
-         - `default_text_mode`: `overlay` (깔끔한 앱 한글 오버레이, 글자 깨짐 0%) 또는 `ai_render` (만화 말풍선 등 AI 직접 렌더링) 중 택1\n\
-         - `overlay_theme`: `editorial` (깔끔 그라데이션), `bold_card` (상단/강조 배지), `magazine` (감성 중앙 프레이밍), `comic_strip` (만화 자막 박스) 중 택1\n\
          - `default_slides`: 3~10 사이 정수\n\
          - `default_spec_id`: 위 규격 목록의 id 중 가장 적합한 값\n\n\
          반드시 아래 JSON 형식만 단독으로 출력하세요:\n\
          {{\n\
            \"name\": \"짧고 직관적인 모드 이름 (한국어 2~14자)\",\n\
            \"description\": \"모드 설명 1줄 (한국어 10~35자)\",\n\
-           \"system_rules\": \"AI 스토리보드 기획 프롬프트에 주입할 구체적인 연출 규칙(화풍, 컷별 카메라 구도 전환, 표지 썸네일 반복 방지, 기승전결/전개 구조, 말투 등 한국어 2~4문장)\",\n\
+           \"style_prompt\": \"이미지 생성 모델에 직접 들어갈 구체적인 화풍 프롬프트(매체·질감·선화/렌즈·조명·색감 톤, 영문 권장 예: warm hand-painted watercolor illustration on cotton paper, delicate ink lines, soft pastel lighting)\",\n\
+           \"system_rules\": \"AI 스토리보드 기획 프롬프트에 주입할 구체적인 연출 규칙(구도 전환, 표지 썸네일 반복 방지, 전개 구조, 말투 등 한국어 2~4문장. 만화/웹툰 모드가 아니라면 실사 포토·에디토리얼 그래픽·플랫레이·일러스트 등 비만화 매체를 명시하고 만화·말풍선 금지를 포함)\",\n\
            \"ref_strategy\": \"anchor_lock\",\n\
-           \"default_text_mode\": \"overlay\",\n\
+           \"default_text_mode\": \"ai_render\",\n\
            \"default_slides\": 6,\n\
            \"default_spec_id\": \"ig_4_5\",\n\
            \"overlay_theme\": \"editorial\"\n\
@@ -3689,41 +4226,10 @@ pub async fn draft_cardnews_mode(
         return Err("INVALID_INPUT|어떤 모드를 추가할지 설명을 입력해 주세요.".to_string());
     }
     let prompt = build_mode_draft_prompt(&req.idea, &config.specs);
-    let model = req
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .unwrap_or("gemini-4-hydrogen-low");
+    let model = resolve_cardnews_model(req.model.as_deref());
     let args = build_cardnews_cli_args(&prompt, Some(model), 85);
-
-    let mut cmd = build_agy_tokio_command(agy_path);
-    cmd.args(&args)
-        .current_dir(std::env::temp_dir())
-        .env("CI", "true")
-        .env("NO_BROWSER", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("AI_ERROR|Antigravity CLI 실행 실패.|{}", e))?;
-    let output = tokio::time::timeout(Duration::from_secs(90), child.wait_with_output())
-        .await
-        .map_err(|_| "TIMEOUT|모드 분석 시간이 초과되었습니다 (90초).".to_string())?
-        .map_err(|e| format!("AI_ERROR|모드 분석 오류.|{}", e))?;
-
-    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    if !output.status.success() {
-        return Err(classify_cli_failure(
-            output.status.code(),
-            &stdout,
-            &stderr,
-        ));
-    }
+    let stdout =
+        run_agy_cli_stdout(agy_path, &args, &std::env::temp_dir(), 90, "모드 분석").await?;
 
     let mut draft: CardNewsModeDraft = parse_cli_json_value(&stdout, "모드 자동 설계")?;
     draft.name = draft.name.trim().to_string();
@@ -3731,6 +4237,7 @@ pub async fn draft_cardnews_mode(
         draft.name = req.idea.trim().chars().take(16).collect();
     }
     draft.description = draft.description.trim().to_string();
+    draft.style_prompt = draft.style_prompt.trim().to_string();
     draft.system_rules = draft.system_rules.trim().to_string();
     draft.default_slides = draft.default_slides.clamp(3, 10);
     if !matches!(
@@ -3739,9 +4246,7 @@ pub async fn draft_cardnews_mode(
     ) {
         draft.ref_strategy = "anchor_lock".to_string();
     }
-    if !matches!(draft.default_text_mode.trim(), "overlay" | "ai_render") {
-        draft.default_text_mode = "overlay".to_string();
-    }
+    draft.default_text_mode = "ai_render".to_string();
     if !matches!(
         draft.overlay_theme.trim(),
         "editorial" | "bold_card" | "magazine" | "comic_strip"
@@ -3816,6 +4321,12 @@ pub fn build_series_split_prompt(
         req.topic.trim()
     ));
     p.push_str(&format!("콘텐츠 모드: {} — {}\n", mode.name, mode.description));
+    if !mode.style_prompt.trim().is_empty() {
+        p.push_str(&format!(
+            "지정 화풍 프롬프트 (최우선 고정 — style_bible.art_style과 각 장 visual_prompt에 반드시 충실히 반영): {}\n",
+            mode.style_prompt.trim()
+        ));
+    }
     p.push_str(&format!(
         "목표 규격: {} ({}), {}당 정확히 {}장 (컷 배치: {})\n",
         spec.name, spec.aspect_ratio, unit, slides_per_part, layout_mode
@@ -3931,41 +4442,16 @@ pub async fn split_cardnews_series(
     });
 
     let prompt = build_series_split_prompt(req, &mode, &spec);
-    let model = req
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .unwrap_or("gemini-4-hydrogen-low");
+    let model = resolve_cardnews_model(req.model.as_deref());
     let args = build_cardnews_cli_args(&prompt, Some(model), 110);
-
-    let mut cmd = build_agy_tokio_command(agy_path);
-    cmd.args(&args)
-        .current_dir(std::env::temp_dir())
-        .env("CI", "true")
-        .env("NO_BROWSER", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("AI_ERROR|Antigravity CLI 실행 실패.|{}", e))?;
-    let output = tokio::time::timeout(Duration::from_secs(120), child.wait_with_output())
-        .await
-        .map_err(|_| "TIMEOUT|시리즈 분할 설계 시간이 초과되었습니다 (120초).".to_string())?
-        .map_err(|e| format!("AI_ERROR|시리즈 분할 설계 오류.|{}", e))?;
-
-    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    if !output.status.success() {
-        return Err(classify_cli_failure(
-            output.status.code(),
-            &stdout,
-            &stderr,
-        ));
-    }
+    let stdout = run_agy_cli_stdout(
+        agy_path,
+        &args,
+        &std::env::temp_dir(),
+        120,
+        "시리즈 분할 설계",
+    )
+    .await?;
 
     let mut blueprint: SeriesBlueprintResponse = parse_cli_json_value(&stdout, "시리즈 분할 설계")?;
     if let Some(existing_title) = req
@@ -3986,27 +4472,7 @@ pub async fn split_cardnews_series(
     }
 
     if let Some(shared) = req.shared_style_bible.as_ref() {
-        if !shared.art_style.trim().is_empty() {
-            blueprint.style_bible.art_style = shared.art_style.trim().to_string();
-        }
-        if !shared.color_palette.trim().is_empty() {
-            blueprint.style_bible.color_palette = shared.color_palette.trim().to_string();
-        }
-        if !shared.lighting_mood.trim().is_empty() {
-            blueprint.style_bible.lighting_mood = shared.lighting_mood.trim().to_string();
-        }
-        if !shared.character_sheet.trim().is_empty() {
-            blueprint.style_bible.character_sheet = merge_character_sheet(
-                &shared.character_sheet,
-                &blueprint.style_bible.character_sheet,
-            );
-        }
-        if !shared.composition_rule.trim().is_empty() {
-            blueprint.style_bible.composition_rule = shared.composition_rule.trim().to_string();
-        }
-        if !shared.negative_rules.trim().is_empty() {
-            blueprint.style_bible.negative_rules = shared.negative_rules.trim().to_string();
-        }
+        apply_shared_style_bible(&mut blueprint.style_bible, shared);
     }
 
     blueprint.parts.sort_by_key(|p| p.part_number);
@@ -4347,6 +4813,7 @@ mod tests {
                     name: "3컷 비포애프터".to_string(),
                     description: "제품 변화 중심".to_string(),
                     builtin: true, // coerced to false
+                    style_prompt: "clean studio product photography".to_string(),
                     system_rules: "비포->과정->애프터".to_string(),
                     ref_strategy: "business_anchor".to_string(),
                     default_text_mode: "overlay".to_string(),
@@ -4464,31 +4931,21 @@ mod tests {
             ..Default::default()
         };
 
-        let overlay_prompt = build_consistent_slide_prompt(
+        let prompt = build_consistent_slide_prompt(
             &bible,
             &slide2,
             4,
             &spec,
-            "overlay",
             &["Series Anchor", "Prev Slide"],
             Some("Change pose away from front cover"),
-        );
-        assert!(overlay_prompt.contains("CRITICAL ANTI-CLONE RULE"));
-        assert!(overlay_prompt.contains("STRICT ZERO-TEXT RULE"));
-        assert!(overlay_prompt.contains("over-the-shoulder"));
-        assert!(overlay_prompt.contains("Change pose away from front cover"));
-
-        let ai_prompt = build_consistent_slide_prompt(
-            &bible,
-            &slide2,
-            4,
-            &spec,
-            "ai_render",
-            &["Series Anchor"],
+            ModeFormat::Comic,
             None,
         );
-        assert!(ai_prompt.contains("오늘도 라떼 하나요!"));
-        assert!(!ai_prompt.contains("STRICT ZERO-TEXT RULE"));
+        assert!(prompt.contains("CRITICAL ANTI-CLONE RULE"));
+        assert!(!prompt.contains("STRICT ZERO-TEXT RULE"));
+        assert!(prompt.contains("오늘도 라떼 하나요!"));
+        assert!(prompt.contains("over-the-shoulder"));
+        assert!(prompt.contains("Change pose away from front cover"));
     }
 
     #[test]
@@ -4607,9 +5064,10 @@ mod tests {
             &slide,
             4,
             &spec,
-            "ai_render",
             &["Current slide base", "Series anchor"],
             "배경을 비 오는 창가로 바꾸고 캐릭터가 더 놀란 표정으로 수정해줘",
+            ModeFormat::Comic,
+            None,
         );
         assert!(prompt.contains("[TARGETED IMAGE EDIT ON SLIDE 2 OF 4]"));
         assert!(prompt.contains("배경을 비 오는 창가로 바꾸고"));
@@ -4693,8 +5151,9 @@ mod tests {
             &slide_multi,
             4,
             &spec,
-            "ai_render",
             &["Series anchor"],
+            None,
+            ModeFormat::Comic,
             None,
         );
         assert!(gen_prompt.contains("[COMIC DIALOGUE, BUBBLES & SFX — RENDER IN READING ORDER]"));
@@ -4717,9 +5176,10 @@ mod tests {
             &slide_multi,
             4,
             &spec,
-            "ai_render",
             &["Current slide"],
             "아이 표정을 더 단호하게 바꿔줘",
+            ModeFormat::Comic,
+            None,
         );
         assert!(edit_prompt.contains("#5 [white oval comic speech bubble with pointer tail]"));
         assert!(edit_prompt.contains("그럼 짐을 버려!"));
@@ -4805,7 +5265,7 @@ mod tests {
             extra_instructions: None,
             part_context: None,
         };
-        let prompt = build_cardnews_plan_prompt(&req, &mode, &spec, "ai_render");
+        let prompt = build_cardnews_plan_prompt(&req, &mode, &spec);
         assert!(prompt.contains("웹툰·만화 2컷 분할 레이아웃 규칙"));
         assert!(prompt.contains("panel_style"));
         assert!(prompt.contains("border-crossing bubbles"));
@@ -4816,7 +5276,7 @@ mod tests {
 
         let mut faithful_req = req.clone();
         faithful_req.enrich_story = false;
-        let faithful_prompt = build_cardnews_plan_prompt(&faithful_req, &mode, &spec, "ai_render");
+        let faithful_prompt = build_cardnews_plan_prompt(&faithful_req, &mode, &spec);
         assert!(faithful_prompt.contains("[이야기에 살 붙이기: OFF"));
 
         let single_slides: Vec<CardSlide> = (0..6)
@@ -4961,8 +5421,9 @@ mod tests {
             &split_slide,
             6,
             &spec,
-            "ai_render",
             &["Series Anchor"],
+            None,
+            ModeFormat::Comic,
             None,
         );
         assert!(ai_prompt.contains("[DYNAMIC 2-PANEL COMIC / WEBTOON PAGE LAYOUT — EXACTLY 2 CUTS]"));
@@ -4972,27 +5433,17 @@ mod tests {
         assert!(ai_prompt.contains("어떡하지?"));
         assert!(ai_prompt.contains("CUT 2 DIALOGUE"));
         assert!(ai_prompt.contains("후다닥!"));
-
-        let overlay_prompt = build_consistent_slide_prompt(
-            &bible,
-            &split_slide,
-            6,
-            &spec,
-            "overlay",
-            &["Series Anchor"],
-            None,
-        );
-        assert!(overlay_prompt.contains("[STRICT ZERO-TEXT RULE — BOTH CUTS]"));
-        assert!(!overlay_prompt.contains("어떡하지?"));
+        assert!(!ai_prompt.contains("STRICT ZERO-TEXT RULE"));
 
         let edit_prompt = build_targeted_edit_prompt(
             &bible,
             &split_slide,
             6,
             &spec,
-            "ai_render",
             &["Current slide"],
             "하단 컷 배경을 비 오는 거리로 바꿔줘",
+            ModeFormat::Comic,
+            None,
         );
         assert!(edit_prompt.contains("[2-PANEL COMIC LAYOUT PRESERVATION]"));
         assert!(edit_prompt.contains("후다닥!"));
@@ -5115,7 +5566,7 @@ mod tests {
             }),
         };
 
-        let prompt = build_cardnews_plan_prompt(&req, &mode, &spec, "ai_render");
+        let prompt = build_cardnews_plan_prompt(&req, &mode, &spec);
         assert!(prompt.contains("[후속작 이어쓰기 모드 — 4화"));
         assert!(prompt.contains("직전 화들 누적 줄거리 요약"));
         assert!(prompt.contains("[3화 신규] Shaman Kang"));
@@ -5229,8 +5680,9 @@ mod tests {
             &slides[2],
             6,
             &spec,
-            "ai_render",
             &[same_roles[0]],
+            None,
+            ModeFormat::Comic,
             None,
         );
         assert!(same_prompt.contains("SAME-SCENE CONTINUITY LOCK"));
@@ -5242,15 +5694,16 @@ mod tests {
             &slides[1],
             6,
             &spec,
-            "ai_render",
             &["Series Visual Anchor"],
+            None,
+            ModeFormat::Comic,
             None,
         );
         assert!(new_prompt.contains("CRITICAL ANTI-CLONE RULE"));
         assert!(!new_prompt.contains("SAME-SCENE CONTINUITY LOCK"));
 
         // Planner prompt advertises `scene_continuity`.
-        let mode = builtin_modes().into_iter().next().unwrap();
+        let mode = builtin_modes().into_iter().find(|m| m.id == "swipe_comic").unwrap();
         let req = PlanCardNewsRequest {
             topic: "카페 테이블 대화".to_string(),
             mode_id: mode.id.clone(),
@@ -5265,7 +5718,7 @@ mod tests {
             extra_instructions: None,
             part_context: None,
         };
-        let plan_prompt = build_cardnews_plan_prompt(&req, &mode, &spec, "ai_render");
+        let plan_prompt = build_cardnews_plan_prompt(&req, &mode, &spec);
         assert!(plan_prompt.contains("\"scene_continuity\""));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -5316,6 +5769,9 @@ mod tests {
             provider: "antigravity".to_string(),
             model: None,
             spec: spec.clone(),
+            mode_id: "swipe_comic".to_string(),
+            mode_style_prompt: String::new(),
+            overlay_theme: "comic_strip".to_string(),
             text_mode: "ai_render".to_string(),
             ref_strategy: "hybrid_chain".to_string(),
             style_bible: plan.style_bible.clone(),
@@ -5479,7 +5935,7 @@ mod tests {
                 shared_style_bible: None,
             }),
         };
-        let sequel_plan_prompt = build_cardnews_plan_prompt(&sequel_plan_req, &mode, &spec, "ai_render");
+        let sequel_plan_prompt = build_cardnews_plan_prompt(&sequel_plan_req, &mode, &spec);
         assert!(sequel_plan_prompt.contains("분량 초과 시 경고 필수"));
         assert!(sequel_plan_prompt.contains("4~5화"));
 
@@ -5558,6 +6014,9 @@ mod tests {
             provider: "kie".to_string(),
             model: Some("nano-banana-3".to_string()),
             spec: builtin_specs().into_iter().next().unwrap(),
+            mode_id: "swipe_comic".to_string(),
+            mode_style_prompt: String::new(),
+            overlay_theme: "comic_strip".to_string(),
             text_mode: "overlay".to_string(),
             ref_strategy: "hybrid_chain".to_string(),
             style_bible: StyleBible {
@@ -5808,7 +6267,7 @@ mod tests {
 
     #[test]
     fn planner_prompt_enforces_character_mapping_and_preserves_framing_diversity() {
-        let mode = builtin_modes().into_iter().next().unwrap();
+        let mode = builtin_modes().into_iter().find(|m| m.id == "swipe_comic").unwrap();
         let spec = builtin_specs().into_iter().next().unwrap();
         let req = PlanCardNewsRequest {
             topic: "카페 테이블 대화".to_string(),
@@ -5824,7 +6283,7 @@ mod tests {
             extra_instructions: None,
             part_context: None,
         };
-        let prompt = build_cardnews_plan_prompt(&req, &mode, &spec, "ai_render");
+        let prompt = build_cardnews_plan_prompt(&req, &mode, &spec);
         assert!(prompt.contains("한국어화자명 [English visual traits"));
         assert!(prompt.contains("구도 다양성 유지 + 공간 앵커 동기화"));
         assert!(prompt.contains("오버더숄더(over-the-shoulder)"));
@@ -5928,6 +6387,348 @@ mod tests {
         };
         normalize_consistency_report(&mut clean_rep, &[0], &[]);
         assert_eq!(clean_rep.slide_reviews[0].status, "pass");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classify_mode_format_separates_builtin_and_custom_modes() {
+        assert_eq!(
+            classify_mode_format("swipe_comic", "hybrid_chain", "comic_strip", "single"),
+            ModeFormat::Comic
+        );
+        assert_eq!(
+            classify_mode_format("info_card", "anchor_lock", "editorial", "single"),
+            ModeFormat::EditorialInfo
+        );
+        assert_eq!(
+            classify_mode_format("magazine_photo", "business_anchor", "magazine", "single"),
+            ModeFormat::MagazinePhoto
+        );
+        assert_eq!(
+            classify_mode_format("checklist_tips", "anchor_lock", "bold_card", "single"),
+            ModeFormat::ChecklistTips
+        );
+        // Custom modes infer from ref_strategy / overlay_theme, and webtoon_2cut forces Comic
+        assert_eq!(
+            classify_mode_format("custom_1", "hybrid_chain", "editorial", "single"),
+            ModeFormat::Comic
+        );
+        assert_eq!(
+            classify_mode_format("custom_2", "anchor_lock", "comic_strip", "single"),
+            ModeFormat::Comic
+        );
+        assert_eq!(
+            classify_mode_format("custom_3", "business_anchor", "editorial", "single"),
+            ModeFormat::MagazinePhoto
+        );
+        assert_eq!(
+            classify_mode_format("custom_4", "anchor_lock", "bold_card", "single"),
+            ModeFormat::ChecklistTips
+        );
+        assert_eq!(
+            classify_mode_format("custom_5", "anchor_lock", "editorial", "single"),
+            ModeFormat::EditorialInfo
+        );
+        assert_eq!(
+            classify_mode_format("info_card", "anchor_lock", "editorial", "webtoon_2cut"),
+            ModeFormat::Comic
+        );
+    }
+
+    #[test]
+    fn non_comic_plan_prompts_are_distinct_and_block_instatoon_leakage() {
+        let modes = builtin_modes();
+        assert!(modes.iter().all(|m| m.default_text_mode == "ai_render"));
+        let spec = builtin_specs().into_iter().next().unwrap();
+
+        let make_req = |mode_id: &str| PlanCardNewsRequest {
+            topic: "직장인 연말정산 공제 핵심 정리".to_string(),
+            mode_id: mode_id.to_string(),
+            spec_id: spec.id.clone(),
+            slide_count: 6,
+            layout_mode: "single".to_string(),
+            enrich_story: true,
+            text_mode: Some("ai_render".to_string()),
+            model: None,
+            business_context: None,
+            deck_ref_images: Vec::new(),
+            extra_instructions: None,
+            part_context: None,
+        };
+
+        for (mode_id, expected_marker) in [
+            ("info_card", "모던 에디토리얼 그래픽 디자인"),
+            ("magazine_photo", "35mm 필름·DSLR 에디토리얼 라이프스타일 사진"),
+            ("checklist_tips", "하이콘트라스트 스튜디오 플랫레이"),
+        ] {
+            let mode = modes.iter().find(|m| m.id == mode_id).unwrap();
+            let req = make_req(mode_id);
+            // Even if legacy "overlay" is passed, planner always emits native AI typography without overlay dimming
+            let prompt = build_cardnews_plan_prompt(&req, mode, &spec);
+            assert!(prompt.contains("[비만화 모드 화풍·구성 절대 규칙]"));
+            assert!(prompt.contains(expected_marker));
+            assert!(prompt.contains("AI 이미지 내 디자인 타이포그래피 직접 렌더링"));
+            assert!(!prompt.contains("앱 고해상도 한글 오버레이 합성"));
+            assert!(!prompt.contains("엄마"));
+            assert!(!prompt.contains("화자-외형 매핑"));
+            assert!(!prompt.contains("살목지"));
+            assert!(!prompt.contains("웹툰 2컷 분할"));
+            assert!(!prompt.contains("구름 속마음"));
+        }
+
+        // Swipe comic retains full comic/instatoon instructions
+        let comic_mode = modes.iter().find(|m| m.id == "swipe_comic").unwrap();
+        let comic_prompt = build_cardnews_plan_prompt(&make_req("swipe_comic"), comic_mode, &spec);
+        assert!(comic_prompt.contains("화자-외형 매핑 필수 규칙"));
+        assert!(comic_prompt.contains("인스타툰 총괄 디렉터"));
+    }
+
+    #[test]
+    fn non_comic_slide_and_qc_prompts_enforce_format_locks_and_editorial_typography() {
+        let bible = StyleBible {
+            art_style: "authentic 35mm editorial lifestyle photography".to_string(),
+            color_palette: "warm linen, oak wood, charcoal".to_string(),
+            lighting_mood: "soft morning daylight".to_string(),
+            character_sheet: "consistent ceramic cup and natural wood surfaces".to_string(),
+            composition_rule: "clean breathing space".to_string(),
+            negative_rules: "comic panels, speech bubbles".to_string(),
+        };
+        let spec = builtin_specs().into_iter().next().unwrap();
+        let slide = CardSlide {
+            index: 1,
+            role: "body".to_string(),
+            headline: "아침 빛이 머무는 바 테이블".to_string(),
+            body_text: "원두의 산미와 부드러운 우유 거품의 조화".to_string(),
+            camera_shot: "45-degree macro close-up on pour-over dripper".to_string(),
+            scene_action: "steam rising from glass carafe on oak counter".to_string(),
+            visual_prompt: "Close-up of glass pour-over carafe on oak table".to_string(),
+            ..Default::default()
+        };
+
+        let mag_prompt = build_consistent_slide_prompt(
+            &bible,
+            &slide,
+            5,
+            &spec,
+            &["Series Anchor"],
+            None,
+            ModeFormat::MagazinePhoto,
+            None,
+        );
+        assert!(mag_prompt.contains("[FORMAT & ART DIRECTION LOCK — AUTHENTIC EDITORIAL PHOTOGRAPHY ONLY]"));
+        assert!(mag_prompt.contains("STRICTLY FORBIDDEN: comic panels"));
+        assert!(mag_prompt.contains("Visual Motif & Design System"));
+        assert!(mag_prompt.contains("[MAGAZINE EDITORIAL TYPOGRAPHY — NO COMIC BUBBLES, NO BOTTOM DIMMING BAR]"));
+        assert!(!mag_prompt.contains("STRICT ZERO-TEXT RULE"));
+        assert!(!mag_prompt.contains("character face/outfit identity"));
+
+        let info_prompt = build_consistent_slide_prompt(
+            &bible,
+            &slide,
+            5,
+            &spec,
+            &["Series Anchor"],
+            None,
+            ModeFormat::EditorialInfo,
+            None,
+        );
+        assert!(info_prompt.contains("[EDITORIAL CARD NEWS TYPOGRAPHY — NO COMIC BUBBLES, NO BOTTOM DIMMING BAR]"));
+        assert!(info_prompt.contains("아침 빛이 머무는 바 테이블"));
+        assert!(!info_prompt.contains("[COMIC DIALOGUE, BUBBLES & SFX"));
+
+        let edit_prompt = build_targeted_edit_prompt(
+            &bible,
+            &slide,
+            5,
+            &spec,
+            &["Current slide"],
+            "조명을 더 따뜻하게 보정해줘",
+            ModeFormat::ChecklistTips,
+            None,
+        );
+        assert!(edit_prompt.contains("[FORMAT & ART DIRECTION LOCK — HIGH-CONTRAST PRACTICAL GUIDE / FLAT-LAY ONLY]"));
+        assert!(edit_prompt.contains("[CHECKLIST GUIDE TYPOGRAPHY — PRESERVE UNLESS EDITED]"));
+        assert!(!edit_prompt.contains("STRICT ZERO-TEXT RULE"));
+        assert!(!edit_prompt.contains("[COMIC DIALOGUE, BUBBLES & SFX"));
+
+        let dir = temp_dir("bp_cn_noncomic_qc_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let s0 = dir.join("s0.jpg");
+        let s1 = dir.join("s1.jpg");
+        let sheet = dir.join("sheet.jpg");
+        std::fs::write(&s0, b"0").unwrap();
+        std::fs::write(&s1, b"1").unwrap();
+        let deck = CardNewsDeck {
+            id: "noncomic_qc".to_string(),
+            title: "테스트".to_string(),
+            topic: "체크리스트".to_string(),
+            mode_id: "checklist_tips".to_string(),
+            spec_id: "ig_4_5".to_string(),
+            text_mode: "overlay".to_string(),
+            ref_strategy: "anchor_lock".to_string(),
+            overlay_theme: "bold_card".to_string(),
+            layout_mode: "single".to_string(),
+            enrich_story: true,
+            business_id: None,
+            ref_images: Vec::new(),
+            style_bible: bible,
+            slides: vec![
+                CardSlide { index: 0, role: "cover".to_string(), ..Default::default() },
+                slide,
+            ],
+            caption: String::new(),
+            hashtags: Vec::new(),
+            consistency: None,
+            story_fit: None,
+            series_id: None,
+            series_title: None,
+            part_number: None,
+            total_parts: None,
+            parent_deck_id: None,
+            sequel_recap: String::new(),
+            created_at: 100,
+            updated_at: 100,
+        };
+        let qc_prompt = build_consistency_qc_prompt(&deck, &sheet, &[(0, s0), (1, s1)], &[]);
+        assert!(qc_prompt.contains("NON-COMIC MODE"));
+        assert!(qc_prompt.contains("does NOT require a recurring character"));
+        assert!(qc_prompt.contains("drifts into cartoon/webtoon/comic line art"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_mode_style_prompt_persists_and_drives_plan_slide_and_edit_prompts() {
+        // 1. Legacy JSON without `style_prompt` deserializes cleanly
+        let legacy_mode_json = r#"{
+            "id": "legacy_custom",
+            "name": "기존 커스텀 모드",
+            "description": "구버전",
+            "builtin": false,
+            "system_rules": "구버전 규칙"
+        }"#;
+        let legacy_mode: CardNewsMode = serde_json::from_str(legacy_mode_json).unwrap();
+        assert_eq!(legacy_mode.style_prompt, "");
+
+        // 2. save_cardnews_config_to / load_cardnews_config_from persists custom & builtin override style_prompt
+        let dir = temp_dir("bp_cn_style_prompt_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_file = dir.join("cfg.json");
+
+        let watercolor_style = "warm hand-painted watercolor illustration on cotton paper, soft pastel palette, delicate ink lines";
+        let custom_mode = CardNewsMode {
+            id: "cm_watercolor".to_string(),
+            name: "수채화 에세이 카드".to_string(),
+            description: "따뜻한 수채화 감성".to_string(),
+            builtin: false,
+            style_prompt: format!("  {}  ", watercolor_style),
+            system_rules: "각 장마다 서정적인 소품과 계절감을 담아 구성".to_string(),
+            ref_strategy: "anchor_lock".to_string(),
+            default_text_mode: "overlay".to_string(),
+            default_slides: 5,
+            default_spec_id: "ig_4_5".to_string(),
+            overlay_theme: "editorial".to_string(),
+        };
+        let mut override_info = builtin_modes().into_iter().find(|m| m.id == "info_card").unwrap();
+        override_info.style_prompt = "isometric matte 3D clay render, clean cream studio".to_string();
+
+        let saved = save_cardnews_config_to(
+            &cfg_file,
+            CardNewsConfig {
+                custom_modes: vec![custom_mode, override_info],
+                custom_specs: vec![],
+                hidden_builtin_modes: vec![],
+            },
+        )
+        .unwrap();
+        let loaded = load_cardnews_config_from(&cfg_file).unwrap();
+        let loaded_custom = loaded.modes.iter().find(|m| m.id == "cm_watercolor").unwrap();
+        assert_eq!(loaded_custom.style_prompt, watercolor_style);
+        let loaded_info = loaded.modes.iter().find(|m| m.id == "info_card").unwrap();
+        assert_eq!(loaded_info.style_prompt, "isometric matte 3D clay render, clean cream studio");
+        assert!(saved.has_builtin_overrides);
+
+        // 3. build_mode_draft_prompt advertises style_prompt
+        let draft_prompt = build_mode_draft_prompt("따뜻한 수채화 감성 에세이 카드뉴스", &builtin_specs());
+        assert!(draft_prompt.contains("\"style_prompt\""));
+
+        // 4. build_cardnews_plan_prompt injects mode.style_prompt for both non-comic and comic modes
+        let spec = builtin_specs().into_iter().next().unwrap();
+        let non_comic_req = PlanCardNewsRequest {
+            topic: "가을에 읽기 좋은 책 4권".to_string(),
+            mode_id: loaded_custom.id.clone(),
+            spec_id: spec.id.clone(),
+            slide_count: 5,
+            layout_mode: "single".to_string(),
+            enrich_story: true,
+            text_mode: Some("overlay".to_string()),
+            model: None,
+            business_context: None,
+            deck_ref_images: Vec::new(),
+            extra_instructions: None,
+            part_context: None,
+        };
+        let non_comic_plan_prompt = build_cardnews_plan_prompt(&non_comic_req, loaded_custom, &spec);
+        assert!(non_comic_plan_prompt.contains("지정 화풍 프롬프트"));
+        assert!(non_comic_plan_prompt.contains(watercolor_style));
+
+        let mut comic_custom = loaded_custom.clone();
+        comic_custom.ref_strategy = "hybrid_chain".to_string();
+        comic_custom.overlay_theme = "comic_strip".to_string();
+        let comic_plan_prompt = build_cardnews_plan_prompt(&non_comic_req, &comic_custom, &spec);
+        assert!(comic_plan_prompt.contains("지정 화풍 프롬프트"));
+        assert!(comic_plan_prompt.contains(watercolor_style));
+
+        // 5. build_consistent_slide_prompt & build_targeted_edit_prompt inject custom art style cleanly
+        let bible = StyleBible::default();
+        let slide = CardSlide {
+            index: 1,
+            role: "body".to_string(),
+            headline: "가을 창가 독서".to_string(),
+            visual_prompt: "Open hardcover book beside warm tea mug on windowsill".to_string(),
+            ..Default::default()
+        };
+        let slide_prompt = build_consistent_slide_prompt(
+            &bible,
+            &slide,
+            5,
+            &spec,
+            &["Series Anchor"],
+            None,
+            ModeFormat::EditorialInfo,
+            Some(watercolor_style),
+        );
+        assert!(slide_prompt.contains("[FORMAT & ART DIRECTION LOCK — CUSTOM MODE ART STYLE]"));
+        assert!(slide_prompt.contains(watercolor_style));
+        assert!(slide_prompt.contains("STRICTLY FORBIDDEN: comic panels, comic gutters, speech bubbles"));
+        assert!(!slide_prompt.contains("modern Korean editorial card-news design"));
+
+        let edit_prompt = build_targeted_edit_prompt(
+            &bible,
+            &slide,
+            5,
+            &spec,
+            &["Current slide"],
+            "찻잔 옆에 단풍잎을 추가해줘",
+            ModeFormat::EditorialInfo,
+            Some(watercolor_style),
+        );
+        assert!(edit_prompt.contains("[FORMAT & ART DIRECTION LOCK — CUSTOM MODE ART STYLE]"));
+        assert!(edit_prompt.contains(watercolor_style));
+
+        let comic_slide_prompt = build_consistent_slide_prompt(
+            &bible,
+            &slide,
+            5,
+            &spec,
+            &["Series Anchor"],
+            None,
+            ModeFormat::Comic,
+            Some(watercolor_style),
+        );
+        assert!(comic_slide_prompt.contains("[MODE ART STYLE DIRECTIVE — MUST FOLLOW STRICTLY]"));
+        assert!(comic_slide_prompt.contains(watercolor_style));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -13,6 +13,11 @@
     resolveEffectiveImageProvider,
     openSettingsModal,
     presentParsedError,
+    showAlert,
+    clearAlert,
+    showToast,
+    getTextModel,
+    syncTopbarForActiveTab,
     appendLog,
     getMotion,
     loadModelsForProvider,
@@ -25,6 +30,74 @@
     climax: "핵심/반전",
     cta: "마무리 (결/CTA)",
   };
+
+  const ROLE_LABELS_BY_MODE = {
+    info_card: {
+      cover: "표지 (핵심 키워드)",
+      setup: "배경 · 문제 제기",
+      body: "핵심 인사이트",
+      climax: "심화 · 데이터/비교",
+      cta: "핵심 요약 · CTA",
+    },
+    magazine_photo: {
+      cover: "커버 무드",
+      setup: "시그니처 디테일",
+      body: "공간 · 경험 컷",
+      climax: "핵심 포인트",
+      cta: "방문 · 이용 팁",
+    },
+    checklist_tips: {
+      cover: "체크리스트 표지",
+      setup: "점검 포인트",
+      body: "O/X · 비교 팁",
+      climax: "핵심 기준",
+      cta: "최종 체크 · CTA",
+    },
+  };
+
+  const TOPIC_PLACEHOLDERS_BY_MODE = {
+    info_card: "예: 2026 직장인 연말정산 놓치기 쉬운 공제 4가지 핵심 정리",
+    swipe_comic: "예: 월요일 아침 커피 없이 버티려다 결국 카페로 달려가는 직장인 6컷 공감툰",
+    magazine_photo: "예: 성수동 로스터리 카페 신메뉴 핸드드립과 우드톤 공간 감성 소개",
+    checklist_tips: "예: 자취방 계약 전 반드시 확인해야 할 등기부등본 체크리스트 O/X 5가지",
+  };
+
+  function isComicModeDeck(deck) {
+    if (!deck) return false;
+    if (deck.layout_mode === "webtoon_2cut") return true;
+    if (deck.mode_id === "swipe_comic") return true;
+    if (["info_card", "magazine_photo", "checklist_tips"].includes(deck.mode_id)) return false;
+    return deck.ref_strategy === "hybrid_chain" || deck.overlay_theme === "comic_strip";
+  }
+
+  function getRoleLabel(role, modeId) {
+    const modeMap = ROLE_LABELS_BY_MODE[modeId];
+    if (modeMap && modeMap[role]) return modeMap[role];
+    return ROLE_LABELS[role] || role || "장면";
+  }
+
+  function applyModeToDeck(deck, mode, { applyDefaults = false } = {}) {
+    if (!deck || !mode) return;
+    deck.mode_id = mode.id;
+    deck.text_mode = "ai_render";
+    deck.ref_strategy = mode.ref_strategy || "anchor_lock";
+    deck.overlay_theme = mode.overlay_theme || "editorial";
+    const isComicTarget =
+      mode.id === "swipe_comic" ||
+      deck.ref_strategy === "hybrid_chain" ||
+      deck.overlay_theme === "comic_strip";
+    if (!isComicTarget) {
+      deck.layout_mode = "single";
+    }
+    if (applyDefaults) {
+      if (mode.default_spec_id && cnState.config.specs.some((s) => s.id === mode.default_spec_id)) {
+        deck.spec_id = mode.default_spec_id;
+      }
+      if (els.slideCountSelect && mode.default_slides) {
+        els.slideCountSelect.value = String(Math.min(10, Math.max(3, mode.default_slides)));
+      }
+    }
+  }
 
   const BUBBLE_KIND_OPTIONS = [
     ["speech", "말풍선"],
@@ -118,14 +191,17 @@
     deckSearchInput: document.getElementById("cn-deck-search-input"),
     decksList: document.getElementById("cn-decks-list"),
 
-    // Warning & Alert
+    // Warning & Step Navigation
     noApiWarning: document.getElementById("cn-no-api-warning"),
     openSettingsBtn: document.getElementById("cn-open-settings-btn"),
     warningDismissBtn: document.getElementById("cn-warning-dismiss-btn"),
-    alertBanner: document.getElementById("cn-alert-banner"),
-    alertTitle: document.getElementById("cn-alert-title"),
-    alertBody: document.getElementById("cn-alert-body"),
-    alertCloseBtn: document.getElementById("cn-alert-close-btn"),
+    stepTabSetup: document.getElementById("cn-step-tab-setup"),
+    stepTabStoryboard: document.getElementById("cn-step-tab-storyboard"),
+    stepTabPreview: document.getElementById("cn-step-tab-preview"),
+    stepStoryboardBadge: document.getElementById("cn-step-storyboard-badge"),
+    stepPreviewBadge: document.getElementById("cn-step-preview-badge"),
+    statusStrip: document.getElementById("cn-action-status-strip"),
+    stepSetup: document.getElementById("cn-step-setup"),
 
     // Setup & Mode
     modePills: document.getElementById("cn-mode-pills"),
@@ -142,12 +218,10 @@
     clearRefsBtn: document.getElementById("cn-clear-refs-btn"),
     refsList: document.getElementById("cn-refs-list"),
     businessSelect: document.getElementById("cn-business-select"),
+    advancedSummary: document.getElementById("cn-advanced-summary"),
     specSelect: document.getElementById("cn-spec-select"),
     slideCountSelect: document.getElementById("cn-slide-count-select"),
     layoutModeSelect: document.getElementById("cn-layout-mode-select"),
-    textModeSelect: document.getElementById("cn-text-mode-select"),
-    overlayThemeField: document.getElementById("cn-overlay-theme-field"),
-    overlayThemeSelect: document.getElementById("cn-overlay-theme-select"),
     refStrategySelect: document.getElementById("cn-ref-strategy-select"),
     providerSelect: document.getElementById("cn-provider-select"),
     modelSelect: document.getElementById("cn-model-select"),
@@ -161,6 +235,7 @@
 
     // Storyboard
     storyboardSection: document.getElementById("cn-storyboard-section"),
+    goPreviewBtn: document.getElementById("cn-go-preview-btn"),
     generateImagesBtn: document.getElementById("cn-generate-images-btn"),
     seriesBar: document.getElementById("cn-series-bar"),
     seriesBarTitle: document.getElementById("cn-series-bar-title"),
@@ -184,9 +259,8 @@
     previewSection: document.getElementById("cn-preview-section"),
     viewCarouselBtn: document.getElementById("cn-view-carousel-btn"),
     viewGridBtn: document.getElementById("cn-view-grid-btn"),
-    saveDeckBtn: document.getElementById("cn-save-deck-btn"),
+    autosaveBadge: document.getElementById("cn-autosave-badge"),
     exportBtn: document.getElementById("cn-export-btn"),
-    qcCard: document.getElementById("cn-qc-card"),
     qcOverall: document.getElementById("cn-qc-overall"),
     qcStyle: document.getElementById("cn-qc-style"),
     qcContinuity: document.getElementById("cn-qc-continuity"),
@@ -204,7 +278,6 @@
     activeSlideMeta: document.getElementById("cn-active-slide-meta"),
     activeHeadline: document.getElementById("cn-active-headline"),
     activeBody: document.getElementById("cn-active-body"),
-    regenActiveBtn: document.getElementById("cn-regen-active-btn"),
     editTargetLabel: document.getElementById("cn-edit-target-label"),
     editFromCurrent: document.getElementById("cn-edit-from-current"),
     editSlidePrompt: document.getElementById("cn-edit-slide-prompt"),
@@ -229,10 +302,10 @@
     cmAiStatus: document.getElementById("cn-cm-ai-status"),
     cmName: document.getElementById("cn-cm-name"),
     cmDesc: document.getElementById("cn-cm-desc"),
+    cmStylePrompt: document.getElementById("cn-cm-style-prompt"),
+    cmStylePresets: document.getElementById("cn-cm-style-presets"),
     cmRules: document.getElementById("cn-cm-rules"),
     cmStrategy: document.getElementById("cn-cm-strategy"),
-    cmTextMode: document.getElementById("cn-cm-textmode"),
-    cmTheme: document.getElementById("cn-cm-theme"),
     cmSlides: document.getElementById("cn-cm-slides"),
     cmSpec: document.getElementById("cn-cm-spec"),
     cmAddBtn: document.getElementById("cn-cm-add-btn"),
@@ -274,6 +347,7 @@
     busyDeckId: null,
     busyModeDraft: false,
     cancelRequested: false,
+    activeStep: "setup", // "setup" | "storyboard" | "preview"
     viewMode: "carousel", // "carousel" | "grid"
     activeSlideIndex: 0,
     config: { modes: [], specs: [], hidden_builtin_modes: [], has_builtin_overrides: false },
@@ -283,6 +357,9 @@
     deck: null,
     deckProgress: new Map(), // deckId -> { pct, completed, total, stageText, shortText, kind }
     collapsedSeries: loadCollapsedSeries(),
+    confirmDeleteDeckId: null,
+    confirmDeleteDeckTimer: null,
+    autosaveTimer: null,
     refThumbCache: new Map(), // path -> dataUrl
     imageCache: new Map(), // path -> HTMLImageElement
     imagePromises: new Map(),
@@ -295,7 +372,7 @@
     const firstMode = cnState.config.modes[0] || {
       id: "info_card",
       default_spec_id: "ig_4_5",
-      default_text_mode: "overlay",
+      default_text_mode: "ai_render",
       ref_strategy: "anchor_lock",
       overlay_theme: "editorial",
       default_slides: 6,
@@ -307,11 +384,11 @@
       topic: "",
       mode_id: firstMode.id,
       spec_id: firstMode.default_spec_id || "ig_4_5",
-      text_mode: firstMode.default_text_mode || "overlay",
+      text_mode: "ai_render",
       ref_strategy: firstMode.ref_strategy || "anchor_lock",
       overlay_theme: firstMode.overlay_theme || "editorial",
       layout_mode: "single",
-      enrich_story: false,
+      enrich_story: true,
       business_id: sharedState.selectedBusinessId || null,
       ref_images: [],
       style_bible: {
@@ -339,14 +416,15 @@
   }
 
   function showCnAlert(title, message) {
-    if (!els.alertBanner) return;
-    els.alertTitle.textContent = title;
-    els.alertBody.textContent = message;
-    els.alertBanner.classList.remove("hidden");
+    if (typeof showAlert === "function") {
+      showAlert({ level: "err", title, message });
+    }
   }
 
   function clearCnAlert() {
-    els.alertBanner?.classList.add("hidden");
+    if (typeof clearAlert === "function") {
+      clearAlert();
+    }
   }
 
   function showCardNewsError(err, fallbackTitle) {
@@ -354,16 +432,25 @@
     const friendly = String(parsed?.friendly || err || fallbackTitle).trim();
     const rawDetail = String(parsed?.detail || "").trim();
     const detail = rawDetail.length > 280 ? `${rawDetail.slice(0, 280)}…` : rawDetail;
-    const body = detail && detail !== friendly ? `${friendly}\n(${detail})` : friendly;
-    showCnAlert(fallbackTitle, body);
-    els.alertBanner?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (typeof showAlert === "function") {
+      showAlert({ level: "err", title: fallbackTitle, message: friendly, detail });
+    }
     return parsed;
+  }
+
+  function syncStatusStripVisibility() {
+    if (!els.statusStrip) return;
+    const hasCancel = els.cancelBtn && !els.cancelBtn.classList.contains("hidden");
+    const hasStatus = Boolean((els.statusText?.textContent || "").trim());
+    const hasProgress = els.progressWrap && !els.progressWrap.classList.contains("hidden");
+    els.statusStrip.classList.toggle("is-empty", !hasCancel && !hasStatus && !hasProgress);
   }
 
   function setStatus(text, isError = false) {
     if (!els.statusText) return;
     els.statusText.textContent = text;
     els.statusText.classList.toggle("is-error", isError);
+    syncStatusStripVisibility();
   }
 
   function setProgress(pct, stageText, visible = true) {
@@ -375,6 +462,91 @@
     }
     if (els.progressStage && stageText !== undefined) {
       els.progressStage.textContent = stageText;
+    }
+    syncStatusStripVisibility();
+  }
+
+  function getTopbarImageLabel() {
+    const provLabel =
+      cnState.provider === "deapi"
+        ? "deAPI"
+        : cnState.provider === "kie"
+          ? "Kie.ai"
+          : "Antigravity CLI";
+    if (cnState.provider !== "antigravity" && cnState.model) {
+      return `${provLabel} · ${cnState.model}`;
+    }
+    return provLabel;
+  }
+
+  function updateAdvancedSummary() {
+    if (!els.advancedSummary) return;
+    const spec = getActiveSpec();
+    const ratio = spec?.aspect_ratio || "4:5";
+    const layout = (els.layoutModeSelect?.value || cnState.deck?.layout_mode) === "webtoon_2cut" ? "2컷 분할" : "1컷";
+    const strategyMap = {
+      anchor_lock: "앵커 고정",
+      hybrid_chain: "만화 앵커",
+      business_anchor: "업체 사진 결합",
+      prev_chain: "순차 연쇄",
+    };
+    const stratKey = els.refStrategySelect?.value || cnState.deck?.ref_strategy || "anchor_lock";
+    const stratLabel = strategyMap[stratKey] || stratKey;
+    els.advancedSummary.textContent = `세부 연출 설정 — ${ratio} · ${layout} · ${stratLabel}`;
+  }
+
+  function syncStepNav() {
+    const slides = cnState.deck?.slides || [];
+    const hasSlides = slides.length > 0;
+    const imgCount = slides.filter((s) => Boolean(s.image_path)).length;
+
+    if (!hasSlides && cnState.activeStep !== "setup") {
+      cnState.activeStep = "setup";
+    }
+
+    if (els.stepTabStoryboard) {
+      els.stepTabStoryboard.disabled = !hasSlides;
+      els.stepTabStoryboard.classList.toggle("active", cnState.activeStep === "storyboard");
+      els.stepTabStoryboard.setAttribute("aria-selected", String(cnState.activeStep === "storyboard"));
+    }
+    if (els.stepTabPreview) {
+      els.stepTabPreview.disabled = !hasSlides;
+      els.stepTabPreview.classList.toggle("active", cnState.activeStep === "preview");
+      els.stepTabPreview.setAttribute("aria-selected", String(cnState.activeStep === "preview"));
+    }
+    if (els.stepTabSetup) {
+      els.stepTabSetup.classList.toggle("active", cnState.activeStep === "setup");
+      els.stepTabSetup.setAttribute("aria-selected", String(cnState.activeStep === "setup"));
+    }
+
+    if (els.stepStoryboardBadge) {
+      els.stepStoryboardBadge.textContent = `${slides.length}장`;
+      els.stepStoryboardBadge.classList.toggle("hidden", !hasSlides);
+    }
+    if (els.stepPreviewBadge) {
+      const qc = cnState.deck?.consistency;
+      els.stepPreviewBadge.textContent = qc ? `${qc.overall_score}점` : `${imgCount}/${slides.length}`;
+      els.stepPreviewBadge.classList.toggle("hidden", !hasSlides);
+    }
+
+    els.stepSetup?.classList.toggle("hidden", cnState.activeStep !== "setup");
+    els.storyboardSection?.classList.toggle("hidden", !hasSlides || cnState.activeStep !== "storyboard");
+    els.previewSection?.classList.toggle("hidden", !hasSlides || cnState.activeStep !== "preview");
+    els.goPreviewBtn?.classList.toggle("hidden", !hasSlides || imgCount === 0);
+  }
+
+  function setCardNewsStep(step) {
+    const hasSlides = (cnState.deck?.slides?.length || 0) > 0;
+    const normalized =
+      step === "preview" && hasSlides
+        ? "preview"
+        : step === "storyboard" && hasSlides
+          ? "storyboard"
+          : "setup";
+    cnState.activeStep = normalized;
+    syncStepNav();
+    if (normalized === "preview") {
+      void renderPreview();
     }
   }
 
@@ -450,6 +622,10 @@
     }
   }
 
+  function isViewingBusyDeck() {
+    return Boolean(cnState.busy && cnState.busyDeckId && cnState.deck?.id === cnState.busyDeckId);
+  }
+
   function syncProgressUiForCurrentDeck() {
     const deck = cnState.deck;
     if (!deck) return;
@@ -462,7 +638,7 @@
       if (cnState.busy && cnState.busyDeckId && cnState.busyDeckId !== deck.id) {
         const busyDeck = (cnState.decks || []).find((d) => d.id === cnState.busyDeckId);
         const label = busyDeck?.title || busyDeck?.topic || "다른 작업";
-        setStatus(`"${label.slice(0, 18)}" 작업 진행 중 (열람 전용)`);
+        setStatus(`"${label.slice(0, 18)}" 작업 진행 중 — 새 초안을 먼저 작성해 둘 수 있어요`);
       } else {
         setStatus("");
       }
@@ -486,43 +662,41 @@
     cnState.deck = JSON.parse(JSON.stringify(found));
     cnState.activeSlideIndex = 0;
     clearCnAlert();
+    const hasSlides = (cnState.deck.slides || []).length > 0;
+    const hasImages = (cnState.deck.slides || []).some((s) => Boolean(s.image_path));
+    cnState.activeStep = hasImages ? "preview" : hasSlides ? "storyboard" : "setup";
     syncControlsFromDeck();
     renderModePills();
     renderStoryboard();
     void renderPreview();
     syncProgressUiForCurrentDeck();
+    setBusy(cnState.busy);
     renderDecksSidebar();
+    syncStepNav();
   }
 
   function setBusy(busy) {
     cnState.busy = busy;
-    const disable = Boolean(busy);
-    if (els.planBtn) els.planBtn.disabled = disable;
-    if (els.enrichStoryCheckbox) els.enrichStoryCheckbox.disabled = disable;
-    if (els.generateImagesBtn) els.generateImagesBtn.disabled = disable;
-    if (els.runQcBtn) els.runQcBtn.disabled = disable;
-    if (els.fixFlaggedBtn) els.fixFlaggedBtn.disabled = disable;
-    if (els.regenActiveBtn) els.regenActiveBtn.disabled = disable;
-    if (els.applyEditBtn) els.applyEditBtn.disabled = disable;
-    if (els.pickRefsBtn) els.pickRefsBtn.disabled = disable;
-    if (els.exportBtn) els.exportBtn.disabled = disable;
-    if (els.layoutModeSelect) els.layoutModeSelect.disabled = disable;
-    if (els.fit2cutBtn) els.fit2cutBtn.disabled = disable;
-    if (els.fitPartsSelect) els.fitPartsSelect.disabled = disable;
-    if (els.fitSplitPartsBtn) els.fitSplitPartsBtn.disabled = disable;
-    if (els.fitIgnoreBtn) els.fitIgnoreBtn.disabled = disable;
-    if (els.syncAnchorsBtn) els.syncAnchorsBtn.disabled = disable;
-    if (els.clearSequelBtn) els.clearSequelBtn.disabled = disable;
-    if (els.seriesNextBtn) els.seriesNextBtn.disabled = disable;
-    if (els.cancelBtn) els.cancelBtn.classList.toggle("hidden", !disable);
-  }
-
-  function getActiveMode() {
-    return (
-      cnState.config.modes.find((m) => m.id === cnState.deck?.mode_id) ||
-      cnState.config.modes[0] ||
-      null
-    );
+    const disableExec = Boolean(busy);
+    const disableDraft = isViewingBusyDeck();
+    if (els.planBtn) els.planBtn.disabled = disableExec;
+    if (els.enrichStoryCheckbox) els.enrichStoryCheckbox.disabled = disableDraft;
+    if (els.generateImagesBtn) els.generateImagesBtn.disabled = disableExec;
+    if (els.runQcBtn) els.runQcBtn.disabled = disableExec;
+    if (els.fixFlaggedBtn) els.fixFlaggedBtn.disabled = disableExec;
+    if (els.applyEditBtn) els.applyEditBtn.disabled = disableExec;
+    if (els.pickRefsBtn) els.pickRefsBtn.disabled = disableDraft;
+    if (els.exportBtn) els.exportBtn.disabled = disableExec;
+    if (els.layoutModeSelect) els.layoutModeSelect.disabled = disableDraft;
+    if (els.fit2cutBtn) els.fit2cutBtn.disabled = disableExec;
+    if (els.fitPartsSelect) els.fitPartsSelect.disabled = disableExec;
+    if (els.fitSplitPartsBtn) els.fitSplitPartsBtn.disabled = disableExec;
+    if (els.fitIgnoreBtn) els.fitIgnoreBtn.disabled = disableExec;
+    if (els.syncAnchorsBtn) els.syncAnchorsBtn.disabled = disableExec;
+    if (els.clearSequelBtn) els.clearSequelBtn.disabled = disableExec;
+    if (els.seriesNextBtn) els.seriesNextBtn.disabled = disableExec;
+    if (els.cancelBtn) els.cancelBtn.classList.toggle("hidden", !disableExec);
+    syncStatusStripVisibility();
   }
 
   function getActiveSpec() {
@@ -560,18 +734,9 @@
       desc.textContent = mode.description || mode.ref_strategy;
       btn.append(title, desc);
       btn.onclick = () => {
-        if (cnState.busy) return;
+        if (isViewingBusyDeck()) return;
         readControlsIntoDeck();
-        cnState.deck.mode_id = mode.id;
-        cnState.deck.text_mode = mode.default_text_mode || "overlay";
-        cnState.deck.ref_strategy = mode.ref_strategy || "anchor_lock";
-        cnState.deck.overlay_theme = mode.overlay_theme || "editorial";
-        if (mode.default_spec_id && cnState.config.specs.some((s) => s.id === mode.default_spec_id)) {
-          cnState.deck.spec_id = mode.default_spec_id;
-        }
-        if (els.slideCountSelect && mode.default_slides) {
-          els.slideCountSelect.value = String(Math.min(10, Math.max(3, mode.default_slides)));
-        }
+        applyModeToDeck(cnState.deck, mode, { applyDefaults: true });
         syncControlsFromDeck();
         renderModePills();
         if (cnState.deck.slides.length > 0) {
@@ -684,6 +849,8 @@
     }
 
     updatePriceBadge();
+    updateAdvancedSummary();
+    syncTopbarForActiveTab?.();
   }
 
   function updatePriceBadge() {
@@ -711,19 +878,18 @@
   function syncControlsFromDeck() {
     const deck = cnState.deck;
     if (!deck) return;
-    if (els.topicInput) els.topicInput.value = deck.topic || "";
-    if (els.enrichStoryCheckbox) els.enrichStoryCheckbox.checked = Boolean(deck.enrich_story);
+    if (els.topicInput) {
+      els.topicInput.value = deck.topic || "";
+      els.topicInput.placeholder =
+        TOPIC_PLACEHOLDERS_BY_MODE[deck.mode_id] || TOPIC_PLACEHOLDERS_BY_MODE.swipe_comic;
+    }
+    if (els.enrichStoryCheckbox) els.enrichStoryCheckbox.checked = deck.enrich_story === false;
     if (els.businessSelect) els.businessSelect.value = deck.business_id || "";
     if (els.specSelect) els.specSelect.value = deck.spec_id || "ig_4_5";
     if (els.slideCountSelect && deck.slides.length >= 3) {
       els.slideCountSelect.value = String(Math.min(10, Math.max(3, deck.slides.length)));
     }
     if (els.layoutModeSelect) els.layoutModeSelect.value = deck.layout_mode || "single";
-    if (els.textModeSelect) els.textModeSelect.value = deck.text_mode || "overlay";
-    if (els.overlayThemeSelect) els.overlayThemeSelect.value = deck.overlay_theme || "editorial";
-    if (els.overlayThemeField) {
-      els.overlayThemeField.classList.toggle("hidden", deck.text_mode === "ai_render");
-    }
     if (els.refStrategySelect) els.refStrategySelect.value = deck.ref_strategy || "anchor_lock";
 
     if (els.bibleArt) els.bibleArt.value = deck.style_bible?.art_style || "";
@@ -739,6 +905,8 @@
     renderSequelBanner();
     renderSeriesBar();
     renderStoryFitBanner();
+    updateAdvancedSummary();
+    syncStepNav();
   }
 
   function renderDeckRefBundle() {
@@ -788,7 +956,7 @@
       rmBtn.textContent = "×";
       rmBtn.title = "참고 이미지 제거";
       rmBtn.onclick = () => {
-        if (cnState.busy) return;
+        if (isViewingBusyDeck()) return;
         cnState.deck.ref_images.splice(idx, 1);
         for (const s of cnState.deck.slides || []) {
           if (s.deck_ref_index === idx) s.deck_ref_index = null;
@@ -820,7 +988,7 @@
   }
 
   async function pickAndImportDeckRefs() {
-    if (cnState.busy || !cnState.deck) return;
+    if (isViewingBusyDeck() || !cnState.deck) return;
     try {
       const paths = await invoke("pick_images");
       if (!Array.isArray(paths) || paths.length === 0) return;
@@ -849,12 +1017,12 @@
     const deck = cnState.deck;
     if (!deck) return;
     deck.topic = els.topicInput?.value.trim() || "";
-    deck.enrich_story = Boolean(els.enrichStoryCheckbox?.checked);
+    deck.enrich_story = !Boolean(els.enrichStoryCheckbox?.checked);
     deck.business_id = els.businessSelect?.value || null;
     deck.spec_id = els.specSelect?.value || "ig_4_5";
     deck.layout_mode = els.layoutModeSelect?.value || deck.layout_mode || "single";
-    deck.text_mode = els.textModeSelect?.value || "overlay";
-    deck.overlay_theme = els.overlayThemeSelect?.value || "editorial";
+    deck.text_mode = "ai_render";
+    deck.overlay_theme = deck.overlay_theme || "editorial";
     deck.ref_strategy = els.refStrategySelect?.value || "anchor_lock";
     deck.style_bible = {
       ...deck.style_bible,
@@ -925,27 +1093,6 @@
     return p;
   }
 
-  function wrapKoreanLines(ctx, text, maxWidth) {
-    const clean = String(text || "").trim();
-    if (!clean) return [];
-    const paragraphs = clean.split(/\n+/);
-    const lines = [];
-    for (const para of paragraphs) {
-      let line = "";
-      for (const ch of para) {
-        const test = line + ch;
-        if (ctx.measureText(test).width > maxWidth && line.length > 0) {
-          lines.push(line.trim());
-          line = ch === " " ? "" : ch;
-        } else {
-          line = test;
-        }
-      }
-      if (line.trim()) lines.push(line.trim());
-    }
-    return lines;
-  }
-
   function drawRoundedRect(ctx, x, y, w, h, r) {
     const radius = Math.min(r, w / 2, h / 2);
     ctx.beginPath();
@@ -1006,212 +1153,23 @@
     const total = Math.max(1, deck.slides.length);
     const fontFamily = `"Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", -apple-system, sans-serif`;
     const padX = Math.round(W * 0.075);
-    const maxTextW = W - padX * 2;
-    const bizObj = (sharedState.businesses || []).find((b) => b.id === deck.business_id);
-    const brandTag = bizObj?.name || "";
 
-    // In ai_render mode, artwork already carries bubbles/visuals; add only subtle slide badge if desired.
-    if (deck.text_mode === "ai_render") {
-      // Minimal corner page pill so Instagram viewer sees slide order subtly
-      const badge = `${index + 1}/${total}`;
-      ctx.font = `700 ${Math.round(W * 0.024)}px ${fontFamily}`;
-      const bw = Math.round(ctx.measureText(badge).width + W * 0.036);
-      const bh = Math.round(W * 0.044);
-      const bx = W - padX * 0.65 - bw;
-      const by = Math.round(H * 0.032);
-      ctx.fillStyle = "rgba(14, 17, 26, 0.56)";
-      drawRoundedRect(ctx, bx, by, bw, bh, bh / 2);
-      ctx.fill();
-      ctx.fillStyle = "#ffffff";
-      ctx.textBaseline = "middle";
-      ctx.textAlign = "center";
-      ctx.fillText(badge, bx + bw / 2, by + bh / 2);
-      ctx.textAlign = "left";
-      ctx.textBaseline = "alphabetic";
-      return;
-    }
-
-    const theme = deck.overlay_theme || "editorial";
-    const isCover = index === 0 || slide.role === "cover";
-
-    // Draw top counter & optional business watermark
-    const topY = Math.round(H * 0.048);
-    ctx.font = `700 ${Math.round(W * 0.026)}px ${fontFamily}`;
-    const counterText = `${String(index + 1).padStart(2, "0")} / ${String(total).padStart(2, "0")}`;
-    const pillW = Math.round(ctx.measureText(counterText).width + W * 0.042);
-    const pillH = Math.round(W * 0.048);
-    ctx.fillStyle = theme === "bold_card" ? "#4C6EF5" : "rgba(14, 17, 26, 0.58)";
-    drawRoundedRect(ctx, padX, topY, pillW, pillH, pillH / 2);
+    // Minimal corner page pill so Instagram viewer sees slide order subtly
+    const badge = `${index + 1}/${total}`;
+    ctx.font = `700 ${Math.round(W * 0.024)}px ${fontFamily}`;
+    const bw = Math.round(ctx.measureText(badge).width + W * 0.036);
+    const bh = Math.round(W * 0.044);
+    const bx = W - padX * 0.65 - bw;
+    const by = Math.round(H * 0.032);
+    ctx.fillStyle = "rgba(14, 17, 26, 0.56)";
+    drawRoundedRect(ctx, bx, by, bw, bh, bh / 2);
     ctx.fill();
-    ctx.fillStyle = "#FFFFFF";
-    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffffff";
     ctx.textBaseline = "middle";
-    ctx.fillText(counterText, padX + pillW / 2, topY + pillH / 2);
-
-    if (brandTag) {
-      ctx.textAlign = "right";
-      ctx.font = `600 ${Math.round(W * 0.025)}px ${fontFamily}`;
-      ctx.fillStyle = "rgba(255,255,255,0.88)";
-      ctx.shadowColor = "rgba(0,0,0,0.55)";
-      ctx.shadowBlur = 8;
-      ctx.fillText(`@${brandTag}`, W - padX, topY + pillH / 2);
-      ctx.shadowBlur = 0;
-    }
+    ctx.textAlign = "center";
+    ctx.fillText(badge, bx + bw / 2, by + bh / 2);
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
-
-    const drawOverlayRegion = ({ regionTop, regionBottom, headline, body, compact }) => {
-      const hText = (headline || "").trim();
-      const bText = (body || "").trim();
-      if (!hText && !bText) return;
-
-      const regH = Math.max(120, regionBottom - regionTop);
-      const headSize = Math.round(W * (compact ? 0.042 : isCover ? 0.068 : 0.056));
-      const bodySize = Math.round(W * (compact ? 0.028 : 0.036));
-      const headLH = Math.round(headSize * 1.24);
-      const bodyLH = Math.round(bodySize * 1.4);
-
-      ctx.font = `800 ${headSize}px ${fontFamily}`;
-      const headLines = wrapKoreanLines(ctx, hText, maxTextW);
-      ctx.font = `500 ${bodySize}px ${fontFamily}`;
-      const bodyLines = wrapKoreanLines(ctx, bText, maxTextW);
-
-      const textBlockH =
-        headLines.length * headLH +
-        (headLines.length && bodyLines.length ? Math.round(regH * 0.018) : 0) +
-        bodyLines.length * bodyLH;
-
-      if (theme === "comic_strip") {
-        const boxPad = Math.round(W * (compact ? 0.024 : 0.038));
-        const boxH = textBlockH + boxPad * 2;
-        const boxY = regionBottom - boxH - Math.round(regH * 0.045);
-        ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
-        ctx.strokeStyle = "#161924";
-        ctx.lineWidth = Math.max(3, Math.round(W * 0.0045));
-        drawRoundedRect(ctx, padX * 0.72, boxY, W - padX * 1.44, boxH, compact ? 16 : 24);
-        ctx.fill();
-        ctx.stroke();
-
-        let curY = boxY + boxPad + headSize;
-        ctx.fillStyle = "#141724";
-        ctx.font = `800 ${headSize}px ${fontFamily}`;
-        for (const l of headLines) {
-          ctx.fillText(l, padX, curY);
-          curY += headLH;
-        }
-        if (headLines.length && bodyLines.length) curY += Math.round(regH * 0.01);
-        ctx.fillStyle = "#353B4E";
-        ctx.font = `600 ${bodySize}px ${fontFamily}`;
-        for (const l of bodyLines) {
-          ctx.fillText(l, padX, curY);
-          curY += bodyLH;
-        }
-        return;
-      }
-
-      if (!compact && theme === "magazine" && isCover) {
-        const scrim = ctx.createLinearGradient(0, H * 0.15, 0, H * 0.85);
-        scrim.addColorStop(0, "rgba(12, 15, 24, 0.15)");
-        scrim.addColorStop(0.5, "rgba(12, 15, 24, 0.62)");
-        scrim.addColorStop(1, "rgba(12, 15, 24, 0.2)");
-        ctx.fillStyle = scrim;
-        ctx.fillRect(0, 0, W, H);
-
-        let curY = Math.round((H - textBlockH) / 2 + headSize);
-        ctx.textAlign = "center";
-        ctx.shadowColor = "rgba(0,0,0,0.5)";
-        ctx.shadowBlur = 16;
-        ctx.fillStyle = "#FFFFFF";
-        ctx.font = `800 ${headSize}px ${fontFamily}`;
-        for (const l of headLines) {
-          ctx.fillText(l, W / 2, curY);
-          curY += headLH;
-        }
-        if (headLines.length && bodyLines.length) curY += Math.round(H * 0.016);
-        ctx.fillStyle = "rgba(255,255,255,0.9)";
-        ctx.font = `500 ${bodySize}px ${fontFamily}`;
-        for (const l of bodyLines) {
-          ctx.fillText(l, W / 2, curY);
-          curY += bodyLH;
-        }
-        ctx.shadowBlur = 0;
-        ctx.textAlign = "left";
-        return;
-      }
-
-      const scrimPad = Math.round(regH * (compact ? 0.28 : 0.24));
-      const scrimStart = Math.max(regionTop, regionBottom - textBlockH - scrimPad);
-      const scrim = ctx.createLinearGradient(0, scrimStart, 0, regionBottom);
-      scrim.addColorStop(0, "rgba(10, 13, 22, 0)");
-      scrim.addColorStop(0.42, "rgba(10, 13, 22, 0.56)");
-      scrim.addColorStop(1, "rgba(10, 13, 22, 0.88)");
-      ctx.fillStyle = scrim;
-      ctx.fillRect(0, scrimStart, W, regionBottom - scrimStart);
-
-      const bottomMargin = Math.round(regH * (compact ? 0.06 : 0.068));
-      let curY = regionBottom - bottomMargin - textBlockH + headSize;
-
-      if (theme === "bold_card") {
-        ctx.fillStyle = "#6C8CFF";
-        ctx.fillRect(
-          padX - Math.round(W * 0.022),
-          curY - headSize * 0.85,
-          Math.round(W * 0.009),
-          Math.max(headSize, headLines.length * headLH - 8)
-        );
-      }
-
-      ctx.shadowColor = "rgba(0,0,0,0.45)";
-      ctx.shadowBlur = 12;
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = `800 ${headSize}px ${fontFamily}`;
-      for (const l of headLines) {
-        ctx.fillText(l, padX, curY);
-        curY += headLH;
-      }
-      if (headLines.length && bodyLines.length) curY += Math.round(regH * 0.012);
-      ctx.fillStyle = "rgba(241, 245, 255, 0.92)";
-      ctx.font = `500 ${bodySize}px ${fontFamily}`;
-      for (const l of bodyLines) {
-        ctx.fillText(l, padX, curY);
-        curY += bodyLH;
-      }
-      ctx.shadowBlur = 0;
-    };
-
-    if (isSplit2CutSlide(slide)) {
-      const p0 = slide.panels[0];
-      const p1 = slide.panels[1];
-      drawOverlayRegion({
-        regionTop: 0,
-        regionBottom: Math.round(H * 0.48),
-        headline: p0.headline || slide.headline,
-        body: p0.body_text || slide.body_text,
-        compact: true,
-      });
-      drawOverlayRegion({
-        regionTop: Math.round(H * 0.52),
-        regionBottom: H,
-        headline: p1.headline,
-        body: p1.body_text,
-        compact: true,
-      });
-      return;
-    }
-
-    const bubbleFallback = Array.isArray(slide.speech_bubbles) && slide.speech_bubbles.length
-      ? slide.speech_bubbles
-          .map((b) => (b?.text ? (b.speaker ? `${b.speaker}: ${b.text}` : b.text) : ""))
-          .filter(Boolean)
-          .join("\n")
-      : "";
-    drawOverlayRegion({
-      regionTop: 0,
-      regionBottom: H,
-      headline: slide.headline || "",
-      body: (slide.body_text || "").trim() || bubbleFallback,
-      compact: false,
-    });
   }
 
   // ---------- Rendering Sections & Series / Fit Helpers ----------
@@ -1712,7 +1670,7 @@
       nextDeck.ref_strategy = sourceDeck.ref_strategy || "hybrid_chain";
       nextDeck.overlay_theme = sourceDeck.overlay_theme;
       nextDeck.layout_mode = sourceDeck.layout_mode;
-      nextDeck.enrich_story = Boolean(sourceDeck.enrich_story);
+      nextDeck.enrich_story = sourceDeck.enrich_story !== false;
       nextDeck.business_id = sourceDeck.business_id || null;
       nextDeck.style_bible = styleBible;
       nextDeck.series_id = seriesId;
@@ -1899,9 +1857,10 @@
     updateSplitPartsButtonLabel();
 
     if (els.fit2cutBtn) {
+      const isComicDeck = isComicModeDeck(deck);
       const already2Cut = deck.layout_mode === "webtoon_2cut";
-      els.fit2cutBtn.classList.toggle("hidden", isParts && already2Cut);
-      els.fit2cutBtn.className = `btn ${isParts ? "btn-secondary" : "btn-primary"} btn-sm${isParts && already2Cut ? " hidden" : ""}`;
+      const hide2Cut = !isComicDeck || (isParts && already2Cut);
+      els.fit2cutBtn.className = `btn ${isParts ? "btn-secondary" : "btn-primary"} btn-sm${hide2Cut ? " hidden" : ""}`;
     }
     if (els.fitSplitPartsBtn) {
       els.fitSplitPartsBtn.className = `btn ${isParts ? "btn-primary" : "btn-secondary"} btn-sm`;
@@ -1912,9 +1871,10 @@
     const deck = cnState.deck;
     if (!deck || !els.storyboardSection || !els.storyboardList) return;
     const hasSlides = deck.slides && deck.slides.length > 0;
-    els.storyboardSection.classList.toggle("hidden", !hasSlides);
+    syncStepNav();
     if (!hasSlides) return;
 
+    const isComicDeck = isComicModeDeck(deck);
     els.storyboardList.innerHTML = "";
     deck.slides.forEach((slide, idx) => {
       const card = document.createElement("div");
@@ -1928,7 +1888,7 @@
 
       const numPill = document.createElement("span");
       numPill.className = "cn-slide-num-pill";
-      numPill.textContent = `${idx + 1}장 · ${ROLE_LABELS[slide.role] || slide.role || "장면"}`;
+      numPill.textContent = `${idx + 1}장 · ${getRoleLabel(slide.role, deck.mode_id)}`;
       badgeWrap.appendChild(numPill);
 
       if (slide.camera_shot) {
@@ -1971,7 +1931,22 @@
       const actions = document.createElement("div");
       actions.className = "row-actions";
 
-      if (idx > 0) {
+      const regenBtn = document.createElement("button");
+      regenBtn.type = "button";
+      regenBtn.className = "btn btn-secondary btn-sm";
+      regenBtn.textContent = slide.image_path ? "이 장 재생성" : "이 장만 생성";
+      regenBtn.disabled = cnState.busy;
+      regenBtn.onclick = () => regenerateSpecificSlides([slide.index]);
+      actions.appendChild(regenBtn);
+
+      head.append(badgeWrap, actions);
+      card.appendChild(head);
+
+      const advancedControlsRow = document.createElement("div");
+      advancedControlsRow.className = "row-actions";
+
+      const is2Cut = isSplit2CutSlide(slide);
+      if (idx > 0 && (isComicDeck || is2Cut)) {
         const isSameScene = slide.scene_continuity === "same_scene";
         const contBtn = document.createElement("button");
         contBtn.type = "button";
@@ -1985,7 +1960,7 @@
           slide.scene_continuity = isSameScene ? "new_scene" : "same_scene";
           renderStoryboard();
         };
-        actions.appendChild(contBtn);
+        advancedControlsRow.appendChild(contBtn);
       }
 
       const anchorPinBtn = document.createElement("button");
@@ -2004,33 +1979,35 @@
         }
         renderStoryboard();
       };
-      actions.appendChild(anchorPinBtn);
+      advancedControlsRow.appendChild(anchorPinBtn);
 
-      const layoutSel = document.createElement("select");
-      layoutSel.className = "blog-preset-select";
-      layoutSel.title = "이 장의 컷 분할 방식";
-      layoutSel.disabled = cnState.busy;
-      for (const [val, lbl] of [
-        ["single", "1컷"],
-        ["split_2v", "만화 2컷 분할"],
-      ]) {
-        const opt = document.createElement("option");
-        opt.value = val;
-        opt.textContent = lbl;
-        layoutSel.appendChild(opt);
-      }
-      layoutSel.value = isSplit2CutSlide(slide) ? "split_2v" : "single";
-      layoutSel.onchange = () => {
-        if (layoutSel.value === "split_2v") {
-          slide.layout = "split_2v";
-          ensureSlidePanels(slide);
-        } else {
-          slide.layout = "single";
+      if (isComicDeck || is2Cut) {
+        const layoutSel = document.createElement("select");
+        layoutSel.className = "blog-preset-select";
+        layoutSel.title = "이 장의 컷 분할 방식";
+        layoutSel.disabled = cnState.busy;
+        for (const [val, lbl] of [
+          ["single", "1컷"],
+          ["split_2v", "만화 2컷 분할"],
+        ]) {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = lbl;
+          layoutSel.appendChild(opt);
         }
-        renderStoryboard();
-        void renderPreview();
-      };
-      actions.appendChild(layoutSel);
+        layoutSel.value = isSplit2CutSlide(slide) ? "split_2v" : "single";
+        layoutSel.onchange = () => {
+          if (layoutSel.value === "split_2v") {
+            slide.layout = "split_2v";
+            ensureSlidePanels(slide);
+          } else {
+            slide.layout = "single";
+          }
+          renderStoryboard();
+          void renderPreview();
+        };
+        advancedControlsRow.appendChild(layoutSel);
+      }
 
       const deckRefs = deck.ref_images || [];
       if (deckRefs.length > 0) {
@@ -2054,34 +2031,8 @@
         refSel.onchange = () => {
           slide.deck_ref_index = refSel.value === "" ? null : parseInt(refSel.value, 10);
         };
-        actions.appendChild(refSel);
+        advancedControlsRow.appendChild(refSel);
       }
-
-      const editShortcutBtn = document.createElement("button");
-      editShortcutBtn.type = "button";
-      editShortcutBtn.className = "btn btn-ghost btn-sm";
-      editShortcutBtn.textContent = "장면 수정";
-      editShortcutBtn.disabled = cnState.busy;
-      editShortcutBtn.onclick = () => {
-        cnState.activeSlideIndex = idx;
-        cnState.viewMode = "carousel";
-        void renderPreview().then(() => {
-          els.editSlidePrompt?.focus();
-          els.editSlidePrompt?.scrollIntoView({ behavior: "smooth", block: "center" });
-        });
-      };
-      actions.appendChild(editShortcutBtn);
-
-      const regenBtn = document.createElement("button");
-      regenBtn.type = "button";
-      regenBtn.className = "btn btn-secondary btn-sm";
-      regenBtn.textContent = slide.image_path ? "이 장 재생성" : "이 장만 생성";
-      regenBtn.disabled = cnState.busy;
-      regenBtn.onclick = () => regenerateSpecificSlides([slide.index]);
-      actions.appendChild(regenBtn);
-
-      head.append(badgeWrap, actions);
-      card.appendChild(head);
 
       if ((slide.anchor_label || "").trim()) {
         const anchorRow = document.createElement("div");
@@ -2104,10 +2055,7 @@
         card.appendChild(anchorRow);
       }
 
-      const isComicMode =
-        deck.text_mode === "ai_render" ||
-        (Array.isArray(slide.speech_bubbles) && slide.speech_bubbles.length > 0);
-      const is2Cut = isSplit2CutSlide(slide);
+      const isComicMode = isComicDeck;
 
       if (is2Cut) {
         const panels = ensureSlidePanels(slide);
@@ -2131,7 +2079,7 @@
           const pf1 = document.createElement("div");
           pf1.className = "field";
           const pl1 = document.createElement("label");
-          pl1.textContent = deck.text_mode === "ai_render" ? "컷 요약" : "컷 제목 (오버레이)";
+          pl1.textContent = "컷 요약";
           const pi1 = document.createElement("input");
           pi1.type = "text";
           pi1.value = panel.headline || "";
@@ -2143,28 +2091,12 @@
           pf1.append(pl1, pi1);
           box.appendChild(pf1);
 
-          if (deck.text_mode === "ai_render") {
-            box.appendChild(
-              buildBubbleEditor(panel, 4, (rerender) => {
-                if (idx === cnState.activeSlideIndex) void renderPreview();
-                if (rerender) renderStoryboard();
-              })
-            );
-          } else {
-            const pf2 = document.createElement("div");
-            pf2.className = "field";
-            const pl2 = document.createElement("label");
-            pl2.textContent = "컷 본문 (오버레이)";
-            const pi2 = document.createElement("input");
-            pi2.type = "text";
-            pi2.value = panel.body_text || "";
-            pi2.oninput = () => {
-              panel.body_text = pi2.value;
+          box.appendChild(
+            buildBubbleEditor(panel, 4, (rerender) => {
               if (idx === cnState.activeSlideIndex) void renderPreview();
-            };
-            pf2.append(pl2, pi2);
-            box.appendChild(pf2);
-          }
+              if (rerender) renderStoryboard();
+            })
+          );
 
           panelsGrid.appendChild(box);
         });
@@ -2177,7 +2109,7 @@
         const f1 = document.createElement("div");
         f1.className = "field";
         const l1 = document.createElement("label");
-        l1.textContent = deck.text_mode === "ai_render" ? "컷 제목 / 상황" : "슬라이드 제목 (오버레이)";
+        l1.textContent = isComicMode ? "컷 제목 / 상황" : "슬라이드 제목 (이미지 내 디자인 타이포)";
         const i1 = document.createElement("input");
         i1.type = "text";
         i1.value = slide.headline || "";
@@ -2208,7 +2140,7 @@
           const f2 = document.createElement("div");
           f2.className = "field";
           const l2 = document.createElement("label");
-          l2.textContent = "본문 카피 (오버레이)";
+          l2.textContent = "본문 카피 (이미지 내 디자인 타이포)";
           const i2 = document.createElement("input");
           i2.type = "text";
           i2.value = slide.body_text || "";
@@ -2230,12 +2162,13 @@
       details.className = "profile-disclosure";
       const sum = document.createElement("summary");
       sum.textContent = is2Cut
-        ? "1·2번 컷 구도, 분할 연출 및 영문 프롬프트 수정"
-        : "구도·장면 변화·영문 이미지 프롬프트 수정";
+        ? "세부 연출 · 컷 분할 · 영문 프롬프트 설정"
+        : "세부 연출 · 구도 · 영문 프롬프트 설정";
       details.appendChild(sum);
 
       const dBody = document.createElement("div");
       dBody.className = "profile-disclosure-body";
+      dBody.appendChild(advancedControlsRow);
 
       if (is2Cut) {
         const panelStyleIn = document.createElement("input");
@@ -2356,11 +2289,18 @@
     }
   }
 
+  function syncUnifiedEditButton() {
+    if (!els.applyEditBtn) return;
+    const hasPrompt = Boolean((els.editSlidePrompt?.value || "").trim());
+    els.applyEditBtn.textContent = hasPrompt ? "수정 지시 반영해 재생성" : "이 장 다시 생성";
+    els.applyEditBtn.className = `btn ${hasPrompt ? "btn-primary" : "btn-secondary"} btn-sm`;
+  }
+
   async function renderPreview() {
     const deck = cnState.deck;
     if (!deck || !els.previewSection) return;
     const hasSlides = deck.slides && deck.slides.length > 0;
-    els.previewSection.classList.toggle("hidden", !hasSlides);
+    syncStepNav();
     if (!hasSlides) return;
 
     cnState.activeSlideIndex = Math.max(0, Math.min(deck.slides.length - 1, cnState.activeSlideIndex));
@@ -2395,11 +2335,11 @@
       if (els.activeSlideMeta) {
         const rev = deck.consistency?.slide_reviews?.find((r) => r.index === activeSlide.index);
         const qcMsg = rev?.issue ? ` · 검수: ${rev.issue}` : "";
-        els.activeSlideMeta.textContent = `${cnState.activeSlideIndex + 1} / ${deck.slides.length} · ${ROLE_LABELS[activeSlide.role] || activeSlide.role}${qcMsg}`;
+        els.activeSlideMeta.textContent = `${cnState.activeSlideIndex + 1} / ${deck.slides.length} · ${getRoleLabel(activeSlide.role, deck.mode_id)}${qcMsg}`;
       }
       if (els.activeHeadline) els.activeHeadline.value = activeSlide.headline || "";
       if (els.activeBody && document.activeElement !== els.activeBody) {
-        if (deck.text_mode === "ai_render") {
+        if (isComicModeDeck(deck)) {
           const val = formatBubblesAsMultiline(activeSlide);
           els.activeBody.value = val;
           els.activeBody.rows = Math.min(5, Math.max(2, val ? val.split("\n").length : 2));
@@ -2411,7 +2351,7 @@
       if (els.prevSlideBtn) els.prevSlideBtn.disabled = cnState.activeSlideIndex === 0;
       if (els.nextSlideBtn) els.nextSlideBtn.disabled = cnState.activeSlideIndex >= deck.slides.length - 1;
       if (els.editTargetLabel) {
-        els.editTargetLabel.textContent = `${cnState.activeSlideIndex + 1}번 장면 (${ROLE_LABELS[activeSlide.role] || activeSlide.role || "장면"}) 프롬프트 수정`;
+        els.editTargetLabel.textContent = `${cnState.activeSlideIndex + 1}번 장면 (${getRoleLabel(activeSlide.role, deck.mode_id)}) 이미지 수정 · 재생성`;
       }
       if (els.editFromCurrent) {
         const hasImg = Boolean(activeSlide.image_path);
@@ -2419,6 +2359,7 @@
         if (!hasImg) els.editFromCurrent.checked = false;
         else if (!els.editSlidePrompt?.value.trim()) els.editFromCurrent.checked = true;
       }
+      syncUnifiedEditButton();
     } else if (els.gridStage) {
       els.gridStage.innerHTML = "";
       for (let i = 0; i < deck.slides.length; i++) {
@@ -2437,7 +2378,7 @@
         const foot = document.createElement("div");
         foot.className = "cn-grid-tile-foot";
         const lbl = document.createElement("strong");
-        lbl.textContent = `${i + 1}장 · ${ROLE_LABELS[s.role] || s.role || ""}`;
+        lbl.textContent = `${i + 1}장 · ${getRoleLabel(s.role, deck.mode_id)}`;
 
         const tileActs = document.createElement("div");
         tileActs.className = "cn-grid-tile-actions";
@@ -2502,6 +2443,39 @@
     return wrap;
   }
 
+  function getDeckModeName(deck) {
+    if (!deck?.mode_id) return "";
+    return cnState.config.modes.find((m) => m.id === deck.mode_id)?.name || deck.mode_id;
+  }
+
+  function getDeckBusinessName(deck) {
+    if (!deck?.business_id) return "";
+    return (sharedState.businesses || []).find((b) => b.id === deck.business_id)?.name || "";
+  }
+
+  function buildDeckTagsElement(deck) {
+    const modeName = getDeckModeName(deck);
+    const bizName = getDeckBusinessName(deck);
+    if (!modeName && !bizName) return null;
+    const tags = document.createElement("div");
+    tags.className = "cn-deck-tags";
+    if (modeName) {
+      const modeTag = document.createElement("span");
+      modeTag.className = "cn-deck-tag cn-deck-tag-mode";
+      modeTag.textContent = modeName;
+      modeTag.title = `컨셉: ${modeName}`;
+      tags.appendChild(modeTag);
+    }
+    if (bizName) {
+      const bizTag = document.createElement("span");
+      bizTag.className = "cn-deck-tag cn-deck-tag-biz";
+      bizTag.textContent = bizName;
+      bizTag.title = `업체: ${bizName}`;
+      tags.appendChild(bizTag);
+    }
+    return tags;
+  }
+
   function buildDeckItemElement(deck, { isSeriesPart, isSequelEpisode }) {
     const prog = cnState.deckProgress.get(deck.id);
     const item = document.createElement("div");
@@ -2527,13 +2501,15 @@
     titleRow.appendChild(title);
     const meta = document.createElement("span");
     meta.className = "cn-deck-meta";
-    const modeName = cnState.config.modes.find((m) => m.id === deck.mode_id)?.name || deck.mode_id;
     const slideCount = deck.slides?.length || 0;
     const cutCount = getDeckCutCount(deck);
     const cutText = cutCount > slideCount ? ` (${cutCount}컷)` : "";
     const qcText = deck.consistency ? ` · QC ${deck.consistency.overall_score}점` : "";
-    meta.textContent = `${modeName} · ${slideCount}장${cutText}${qcText}`;
-    info.append(titleRow, meta);
+    meta.textContent = `${slideCount}장${cutText}${qcText}`;
+    const tagsEl = buildDeckTagsElement(deck);
+    info.append(titleRow);
+    if (tagsEl) info.appendChild(tagsEl);
+    info.appendChild(meta);
     if (prog) {
       info.appendChild(buildDeckProgressElement(prog));
     }
@@ -2553,15 +2529,28 @@
       void startSequelFromDeck(deck);
     };
 
+    const isConfirmDel = cnState.confirmDeleteDeckId === deck.id;
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-ghost btn-sm";
-    delBtn.textContent = "×";
+    delBtn.className = isConfirmDel ? "post-delete-confirm" : "btn btn-ghost btn-sm";
+    delBtn.textContent = isConfirmDel ? "삭제 확인" : "×";
     delBtn.title = "카드뉴스 삭제";
     delBtn.disabled = cnState.busy;
     delBtn.onclick = async (e) => {
       e.stopPropagation();
       if (cnState.busy) return;
+      if (cnState.confirmDeleteDeckId !== deck.id) {
+        cnState.confirmDeleteDeckId = deck.id;
+        clearTimeout(cnState.confirmDeleteDeckTimer);
+        cnState.confirmDeleteDeckTimer = setTimeout(() => {
+          cnState.confirmDeleteDeckId = null;
+          renderDecksSidebar();
+        }, 3000);
+        renderDecksSidebar();
+        return;
+      }
+      clearTimeout(cnState.confirmDeleteDeckTimer);
+      cnState.confirmDeleteDeckId = null;
       try {
         const rest = await invoke("delete_cardnews_deck", { id: deck.id });
         cnState.decks = Array.isArray(rest) ? rest : [];
@@ -2570,6 +2559,7 @@
         } else {
           renderDecksSidebar();
         }
+        showToast?.("카드뉴스를 삭제했습니다.");
       } catch (err) {
         showCardNewsError(err, "카드뉴스 삭제 실패");
       }
@@ -2589,7 +2579,9 @@
           (d) =>
             (d.title || "").toLowerCase().includes(query) ||
             (d.topic || "").toLowerCase().includes(query) ||
-            (d.series_title || "").toLowerCase().includes(query)
+            (d.series_title || "").toLowerCase().includes(query) ||
+            getDeckModeName(d).toLowerCase().includes(query) ||
+            getDeckBusinessName(d).toLowerCase().includes(query)
         )
       : cnState.decks;
 
@@ -2666,6 +2658,9 @@
 
         row.append(chevron, titleEl, countEl);
         hdr.appendChild(row);
+        const repDeck = g.items.find((d) => d.business_id) || g.items[0];
+        const hdrTags = buildDeckTagsElement(repDeck);
+        if (hdrTags) hdr.appendChild(hdrTags);
         if (isCollapsed && activeProg) {
           hdr.appendChild(buildDeckProgressElement(activeProg, "is-compact"));
         }
@@ -2706,18 +2701,36 @@
   function startNewDeck() {
     cnState.deck = createEmptyDeck();
     cnState.activeSlideIndex = 0;
+    cnState.activeStep = "setup";
     clearCnAlert();
-    setProgress(0, "", false);
-    setStatus("");
     syncControlsFromDeck();
     renderModePills();
     renderStoryboard();
     void renderPreview();
+    syncProgressUiForCurrentDeck();
+    setBusy(cnState.busy);
     renderDecksSidebar();
+    syncStepNav();
     els.topicInput?.focus();
   }
 
   // ---------- Pipelines: Plan / Generate / QC / Save / Export ----------
+
+  function scheduleDeckAutoSave() {
+    if (!cnState.deck || isViewingBusyDeck()) return;
+    if (els.autosaveBadge) els.autosaveBadge.textContent = "저장 대기...";
+    clearTimeout(cnState.autosaveTimer);
+    cnState.autosaveTimer = setTimeout(async () => {
+      if (!cnState.deck || isViewingBusyDeck()) return;
+      try {
+        if (els.autosaveBadge) els.autosaveBadge.textContent = "저장 중...";
+        await saveDeckQuietly();
+        if (els.autosaveBadge) els.autosaveBadge.textContent = "자동 저장됨";
+      } catch (_) {
+        if (els.autosaveBadge) els.autosaveBadge.textContent = "저장 실패";
+      }
+    }, 1200);
+  }
 
   async function saveSpecificDeckQuietly(deckToSave) {
     if (!deckToSave) return null;
@@ -2814,9 +2827,8 @@
           spec_id: jobDeck.spec_id,
           slide_count: slideCount,
           layout_mode: jobDeck.layout_mode || "single",
-          enrich_story: Boolean(jobDeck.enrich_story),
-          text_mode: jobDeck.text_mode,
-          model: sharedState.env?.ai_cli ? null : null,
+          enrich_story: jobDeck.enrich_story !== false,
+          model: typeof getTextModel === "function" ? getTextModel() : null,
           business_context: ctx,
           deck_ref_images: deckRefs,
           extra_instructions: null,
@@ -2852,10 +2864,12 @@
       if (viewingJobDeck) {
         cnState.deck = jobDeck;
         cnState.activeSlideIndex = 0;
+        cnState.activeStep = "storyboard";
         syncControlsFromDeck();
         renderStoryboard();
         await renderPreview();
         renderSeriesBar();
+        syncStepNav();
       }
       await saveSpecificDeckQuietly(jobDeck);
 
@@ -2875,6 +2889,8 @@
           setProgress(100, `스토리보드 기획 완료!${anchorHint} 문구와 구도를 확인한 뒤 이미지를 생성하세요.`, true);
           setStatus(`스토리보드 준비 완료${anchorHint}`);
         }
+      } else {
+        showToast?.(`"${plan.title || "카드뉴스"}" 스토리보드 기획이 완료되었습니다.`);
       }
       appendLog(`카드뉴스 스토리보드 기획 완료: "${plan.title}" (${plan.slides.length}장)`);
     } catch (err) {
@@ -2945,11 +2961,11 @@
       topic: cnState.deck.topic,
       mode_id: cnState.deck.mode_id,
       spec_id: cnState.deck.spec_id,
-      text_mode: cnState.deck.text_mode || "overlay",
+      text_mode: "ai_render",
       ref_strategy: cnState.deck.ref_strategy || "anchor_lock",
       overlay_theme: cnState.deck.overlay_theme || "editorial",
       layout_mode: cnState.deck.layout_mode || "single",
-      enrich_story: Boolean(cnState.deck.enrich_story),
+      enrich_story: cnState.deck.enrich_story !== false,
       business_id: cnState.deck.business_id || null,
       ref_images: Array.isArray(cnState.deck.ref_images) ? [...cnState.deck.ref_images] : [],
     };
@@ -2986,8 +3002,7 @@
           layout_mode: snapshot.layout_mode,
           enrich_story: snapshot.enrich_story,
           part_count: partCount,
-          text_mode: snapshot.text_mode,
-          model: null,
+          model: typeof getTextModel === "function" ? getTextModel() : null,
           business_context: ctx,
           deck_ref_images: deckRefs,
           start_part_number: startPartNumber,
@@ -3087,11 +3102,13 @@
       cnState.decks = Array.isArray(refreshed) ? refreshed : createdDecks;
       cnState.deck = JSON.parse(JSON.stringify(createdDecks[0] || createEmptyDeck()));
       cnState.activeSlideIndex = 0;
+      cnState.activeStep = (cnState.deck?.slides?.length || 0) > 0 ? "storyboard" : "setup";
 
       syncControlsFromDeck();
       renderStoryboard();
       await renderPreview();
       renderDecksSidebar();
+      syncStepNav();
 
       if (isContinuationSplit && createdDecks.length > 0) {
         const endEp = startPartNumber + createdDecks.length - 1;
@@ -3175,13 +3192,16 @@
       );
       const spec = getActiveSpec();
 
+      const activeMode = (cnState.config.modes || []).find((m) => m.id === jobDeck.mode_id);
       const items = await invoke("generate_cardnews_slides", {
         req: {
           deck_id: jobDeckId,
           provider: cnState.provider,
           model: cnState.model || null,
           spec,
-          text_mode: jobDeck.text_mode,
+          mode_id: jobDeck.mode_id || "",
+          mode_style_prompt: activeMode?.style_prompt || "",
+          overlay_theme: jobDeck.overlay_theme || "editorial",
           ref_strategy: jobDeck.ref_strategy,
           style_bible: jobDeck.style_bible,
           slides: jobDeck.slides,
@@ -3213,8 +3233,12 @@
       }
 
       if (cnState.deck?.id === jobDeckId) {
+        if (targetIndices.length === 0) {
+          cnState.activeStep = "preview";
+        }
         renderStoryboard();
         await renderPreview();
+        syncStepNav();
       }
       await saveSpecificDeckQuietly(jobDeck);
 
@@ -3236,7 +3260,7 @@
         });
         const report = await invoke("review_cardnews_consistency", {
           deck: jobDeck,
-          model: null,
+          model: typeof getTextModel === "function" ? getTextModel() : null,
           focusIndices: targetIndices,
         });
         jobDeck.consistency = report;
@@ -3251,11 +3275,15 @@
             true
           );
           setStatus(`완료 (일관성 ${report.overall_score}점)`);
+        } else {
+          showToast?.(`"${jobDeck.title || "카드뉴스"}" 이미지 생성·검수 완료 (종합 ${report.overall_score}점)`);
         }
         await saveSpecificDeckQuietly(jobDeck);
       } else if (cnState.deck?.id === jobDeckId) {
         setProgress(100, "슬라이드 이미지 생성이 완료되었습니다.", true);
         setStatus("이미지 생성 완료");
+      } else {
+        showToast?.(`"${jobDeck.title || "카드뉴스"}" 슬라이드 이미지 생성이 완료되었습니다.`);
       }
     } catch (err) {
       if ((jobDeck?.slides || []).some((s) => s.image_path)) {
@@ -3291,9 +3319,7 @@
     if (!s) return;
     const editText = els.editSlidePrompt?.value.trim() || "";
     if (!editText) {
-      getMotion().springShake(els.editSlidePrompt);
-      els.editSlidePrompt?.focus();
-      showCnAlert("수정 프롬프트를 입력해 주세요", "선택한 장면을 어떻게 바꿀지 지시문을 입력해 주세요.");
+      await regenerateSpecificSlides([s.index]);
       return;
     }
     const useCurrent = Boolean(els.editFromCurrent?.checked && s.image_path);
@@ -3303,7 +3329,10 @@
       editFromCurrent: useCurrent,
       runQc: true,
     });
-    if (els.editSlidePrompt) els.editSlidePrompt.value = "";
+    if (els.editSlidePrompt) {
+      els.editSlidePrompt.value = "";
+      syncUnifiedEditButton();
+    }
   }
 
   async function fixFlaggedSlides() {
@@ -3341,7 +3370,7 @@
     try {
       const report = await invoke("review_cardnews_consistency", {
         deck: jobDeck,
-        model: null,
+        model: typeof getTextModel === "function" ? getTextModel() : null,
         focusIndices: null,
       });
       jobDeck.consistency = report;
@@ -3352,6 +3381,8 @@
         await renderPreview();
         setProgress(100, `일관성 검수 완료 (종합 ${report.overall_score}점)`, true);
         setStatus(`검수 완료 (${report.overall_score}점)`);
+      } else {
+        showToast?.(`"${jobDeck.title || "카드뉴스"}" 일관성 검수 완료 (${report.overall_score}점)`);
       }
       await saveSpecificDeckQuietly(jobDeck);
     } catch (err) {
@@ -3403,6 +3434,7 @@
         captionText: capFull || null,
       });
       setStatus(`내보내기 완료 (${res.file_count}개 파일)`);
+      showToast?.(`PNG ${res.file_count}개 파일을 저장했습니다.`);
       appendLog(`카드뉴스 내보내기 완료: ${res.export_dir} (${res.file_count}개)`);
       await invoke("open_folder_path", { path: res.export_dir });
     } catch (err) {
@@ -3419,11 +3451,13 @@
     const full = [cnState.deck?.caption || "", tags].filter(Boolean).join("\n\n");
     if (!full) {
       setStatus("복사할 캡션이 없습니다", true);
+      showToast?.("복사할 캡션이 없습니다.", { isError: true });
       return;
     }
     try {
       await navigator.clipboard.writeText(full);
       setStatus("인스타 캡션·해시태그 복사됨");
+      showToast?.("인스타 캡션·해시태그를 복사했습니다.");
     } catch (err) {
       setStatus(`복사 실패: ${err}`, true);
     }
@@ -3444,16 +3478,60 @@
     els.cmAiStatus.classList.toggle("is-error", isError);
   }
 
+  const MODE_STYLE_PRESETS = [
+    {
+      label: "에디토리얼 그래픽",
+      prompt: "modern Korean editorial graphic design, refined minimalist 3D/studio object visual metaphors, clean negative space, soft diffused studio lighting",
+    },
+    {
+      label: "35mm 필름 포토",
+      prompt: "authentic 35mm editorial lifestyle photography, Kinfolk and Magazine B aesthetic, natural window daylight, shallow depth of field, rich tactile textures",
+    },
+    {
+      label: "플랫레이 가이드",
+      prompt: "crisp high-contrast overhead flat-lay and clean studio object comparison photography, tidy geometric staging, bright clean lighting",
+    },
+    {
+      label: "따뜻한 수채화",
+      prompt: "warm hand-painted watercolor illustration on textured cotton paper, soft pastel color palette, delicate ink outlines, cozy natural daylight",
+    },
+    {
+      label: "3D 클레이",
+      prompt: "cute tactile matte 3D clay render, soft studio rim lighting, clean pastel backdrop, smooth rounded miniature objects",
+    },
+    {
+      label: "감성 인스타툰",
+      prompt: "warm expressive Korean Instagram webtoon illustration, clean ink outlines, soft cel shading, cozy pastel color palette",
+    },
+  ];
+
+  function renderModeStylePresets() {
+    if (!els.cmStylePresets) return;
+    els.cmStylePresets.innerHTML = "";
+    for (const preset of MODE_STYLE_PRESETS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pill pill-btn pill-neutral";
+      btn.textContent = preset.label;
+      btn.title = preset.prompt;
+      btn.onclick = () => {
+        if (!els.cmStylePrompt) return;
+        els.cmStylePrompt.value = preset.prompt;
+        els.cmStylePrompt.focus();
+      };
+      els.cmStylePresets.appendChild(btn);
+    }
+  }
+
   function resetModeForm() {
     cnState.editingModeId = null;
     if (els.cmAiPrompt) els.cmAiPrompt.value = "";
     setModeAiStatus("");
     if (els.cmName) els.cmName.value = "";
     if (els.cmDesc) els.cmDesc.value = "";
+    if (els.cmStylePrompt) els.cmStylePrompt.value = "";
     if (els.cmRules) els.cmRules.value = "";
     if (els.cmStrategy) els.cmStrategy.value = "anchor_lock";
-    if (els.cmTextMode) els.cmTextMode.value = "overlay";
-    if (els.cmTheme) els.cmTheme.value = "editorial";
     if (els.cmSlides) els.cmSlides.value = "6";
     if (els.cmSpec && cnState.config.specs[0]) els.cmSpec.value = cnState.config.specs[0].id;
     if (els.cmAddBtn) els.cmAddBtn.textContent = "모드 추가 (OK)";
@@ -3464,10 +3542,9 @@
     cnState.editingModeId = m.id;
     if (els.cmName) els.cmName.value = m.name || "";
     if (els.cmDesc) els.cmDesc.value = m.description || "";
+    if (els.cmStylePrompt) els.cmStylePrompt.value = m.style_prompt || "";
     if (els.cmRules) els.cmRules.value = m.system_rules || "";
     if (els.cmStrategy) els.cmStrategy.value = m.ref_strategy || "anchor_lock";
-    if (els.cmTextMode) els.cmTextMode.value = m.default_text_mode || "overlay";
-    if (els.cmTheme) els.cmTheme.value = m.overlay_theme || "editorial";
     if (els.cmSlides) els.cmSlides.value = String(m.default_slides || 6);
     if (els.cmSpec && m.default_spec_id) els.cmSpec.value = m.default_spec_id;
     if (els.cmAddBtn) els.cmAddBtn.textContent = "모드 수정 저장 (OK)";
@@ -3525,7 +3602,7 @@
           badge.className = `pill ${m.builtin ? "pill-neutral" : "pill-ok"}`;
           badge.textContent = m.builtin ? "기본" : "커스텀";
           const txt = document.createElement("span");
-          txt.textContent = `${m.name} (${m.default_slides}장 · ${m.default_text_mode === "ai_render" ? "AI 렌더링" : "한글 오버레이"})`;
+          txt.textContent = `${m.name} (${m.default_slides}장)`;
           info.append(badge, txt);
 
           const acts = document.createElement("div");
@@ -3604,11 +3681,7 @@
       saved.modes?.length > 0
     ) {
       readControlsIntoDeck();
-      const fb = saved.modes[0];
-      cnState.deck.mode_id = fb.id;
-      cnState.deck.text_mode = fb.default_text_mode || "overlay";
-      cnState.deck.ref_strategy = fb.ref_strategy || "anchor_lock";
-      cnState.deck.overlay_theme = fb.overlay_theme || "editorial";
+      applyModeToDeck(cnState.deck, saved.modes[0]);
       syncControlsFromDeck();
     }
     syncSpecSelectors();
@@ -3632,14 +3705,13 @@
 
     try {
       const draft = await invoke("draft_cardnews_mode", {
-        req: { idea, model: null },
+        req: { idea, model: typeof getTextModel === "function" ? getTextModel() : null },
       });
       if (els.cmName) els.cmName.value = draft.name || "";
       if (els.cmDesc) els.cmDesc.value = draft.description || "";
+      if (els.cmStylePrompt) els.cmStylePrompt.value = draft.style_prompt || "";
       if (els.cmRules) els.cmRules.value = draft.system_rules || "";
       if (els.cmStrategy && draft.ref_strategy) els.cmStrategy.value = draft.ref_strategy;
-      if (els.cmTextMode && draft.default_text_mode) els.cmTextMode.value = draft.default_text_mode;
-      if (els.cmTheme && draft.overlay_theme) els.cmTheme.value = draft.overlay_theme;
       if (els.cmSlides && draft.default_slides) els.cmSlides.value = String(draft.default_slides);
       if (els.cmSpec && draft.default_spec_id) els.cmSpec.value = draft.default_spec_id;
       setModeAiStatus("빈칸을 채웠습니다. 내용을 확인·수정한 뒤 아래 버튼으로 저장하세요!");
@@ -3654,12 +3726,7 @@
   }
 
   function buildStoredModesReplacing(targetMode) {
-    // Keep all custom modes AND any existing built-in modes already overridden (or being overridden now)
-    // Wait: sending non-builtin modes + targetMode works seamlessly; if another built-in mode was previously edited,
-    // wait — safest is to send all current modes when editing a built-in, OR only modified/custom modes.
-    // Sending current `modes.filter(m => !m.builtin || m.id === targetMode.id || cnState.overriddenIds.has(m.id))`:
-    // Even simpler: Rust `save_cardnews_config_to` treats any mode in `custom_modes` as custom or override!
-    // Sending all non-builtin modes + all built-in modes that differ (or simply keeping current built-ins + edits) preserves EVERY edit!
+    // Pass all current modes with targetMode replaced so save_cardnews_config_to preserves overrides
     const all = (cnState.config.modes || []).filter((m) => m.id !== targetMode.id);
     return [...all, targetMode];
   }
@@ -3680,12 +3747,13 @@
       name,
       description: els.cmDesc?.value.trim() || "사용자 정의 모드",
       builtin: isBuiltin,
+      style_prompt: els.cmStylePrompt?.value.trim() || "",
       system_rules: els.cmRules?.value.trim() || name,
       ref_strategy: els.cmStrategy?.value || "anchor_lock",
-      default_text_mode: els.cmTextMode?.value || "overlay",
+      default_text_mode: "ai_render",
       default_slides: Math.min(10, Math.max(3, parseInt(els.cmSlides?.value || "6", 10) || 6)),
       default_spec_id: els.cmSpec?.value || "ig_4_5",
-      overlay_theme: els.cmTheme?.value || "editorial",
+      overlay_theme: existing?.overlay_theme || (els.cmStrategy?.value === "hybrid_chain" ? "comic_strip" : els.cmStrategy?.value === "business_anchor" ? "magazine" : "editorial"),
     };
 
     const existingSpecs = (cnState.config.specs || []).filter((s) => !s.builtin);
@@ -3693,9 +3761,7 @@
 
     if (cnState.deck && cnState.editingModeId === cnState.deck.mode_id) {
       readControlsIntoDeck();
-      cnState.deck.text_mode = nextMode.default_text_mode;
-      cnState.deck.ref_strategy = nextMode.ref_strategy;
-      cnState.deck.overlay_theme = nextMode.overlay_theme;
+      applyModeToDeck(cnState.deck, nextMode);
       cnState.deck.spec_id = nextMode.default_spec_id;
       syncControlsFromDeck();
     }
@@ -3767,6 +3833,7 @@
   function openCustomModal() {
     if (!els.customModal) return;
     syncSpecSelectors();
+    renderModeStylePresets();
     resetModeForm();
     resetSpecForm();
     renderCustomModalLists();
@@ -3825,39 +3892,32 @@
   }
 
   // Bind UI events
+  els.stepTabSetup?.addEventListener("click", () => setCardNewsStep("setup"));
+  els.stepTabStoryboard?.addEventListener("click", () => setCardNewsStep("storyboard"));
+  els.stepTabPreview?.addEventListener("click", () => setCardNewsStep("preview"));
+  els.goPreviewBtn?.addEventListener("click", () => setCardNewsStep("preview"));
+
   els.newDeckBtn?.addEventListener("click", () => {
-    if (!cnState.busy) startNewDeck();
+    startNewDeck();
   });
   els.deckSearchInput?.addEventListener("input", renderDecksSidebar);
   els.warningDismissBtn?.addEventListener("click", () => {
     cnState.warningDismissed = true;
     syncWarningBanner();
   });
-  els.openSettingsBtn?.addEventListener("click", openSettingsModal);
-  els.alertCloseBtn?.addEventListener("click", clearCnAlert);
+  els.openSettingsBtn?.addEventListener("click", () => openSettingsModal());
 
   els.topicInput?.addEventListener("input", () => {
     if (cnState.deck) cnState.deck.topic = els.topicInput.value;
   });
   els.enrichStoryCheckbox?.addEventListener("change", () => {
-    if (cnState.deck) cnState.deck.enrich_story = Boolean(els.enrichStoryCheckbox.checked);
+    if (cnState.deck) cnState.deck.enrich_story = !Boolean(els.enrichStoryCheckbox.checked);
   });
 
-  els.textModeSelect?.addEventListener("change", () => {
-    if (!cnState.deck) return;
-    cnState.deck.text_mode = els.textModeSelect.value;
-    els.overlayThemeField?.classList.toggle("hidden", cnState.deck.text_mode === "ai_render");
-    renderStoryboard();
-    void renderPreview();
-  });
-  els.overlayThemeSelect?.addEventListener("change", () => {
-    if (!cnState.deck) return;
-    cnState.deck.overlay_theme = els.overlayThemeSelect.value;
-    void renderPreview();
-  });
   els.specSelect?.addEventListener("change", () => {
     if (!cnState.deck) return;
     cnState.deck.spec_id = els.specSelect.value;
+    updateAdvancedSummary();
     void renderPreview();
   });
   els.businessSelect?.addEventListener("change", () => {
@@ -3869,6 +3929,12 @@
   els.layoutModeSelect?.addEventListener("change", () => {
     if (!cnState.deck) return;
     cnState.deck.layout_mode = els.layoutModeSelect.value || "single";
+    updateAdvancedSummary();
+  });
+  els.refStrategySelect?.addEventListener("change", () => {
+    if (!cnState.deck) return;
+    cnState.deck.ref_strategy = els.refStrategySelect.value || "anchor_lock";
+    updateAdvancedSummary();
   });
   els.fitPartsSelect?.addEventListener("change", updateSplitPartsButtonLabel);
   els.fit2cutBtn?.addEventListener("click", () => {
@@ -3894,6 +3960,8 @@
   els.modelSelect?.addEventListener("change", () => {
     cnState.model = els.modelSelect.value;
     updatePriceBadge();
+    updateAdvancedSummary();
+    syncTopbarForActiveTab?.();
   });
 
   els.planBtn?.addEventListener("click", () => runPlanStep());
@@ -3919,14 +3987,6 @@
     } catch (_) {}
   });
 
-  els.saveDeckBtn?.addEventListener("click", async () => {
-    try {
-      await saveDeckQuietly();
-      setStatus("보관함에 저장되었습니다");
-    } catch (err) {
-      showCardNewsError(err, "카드뉴스 저장 실패");
-    }
-  });
   els.exportBtn?.addEventListener("click", exportAllPngs);
   els.runQcBtn?.addEventListener("click", runStandaloneQc);
   els.fixFlaggedBtn?.addEventListener("click", fixFlaggedSlides);
@@ -3959,11 +4019,12 @@
     s.headline = els.activeHeadline.value;
     renderStoryboard();
     void renderSlideToCanvas(els.activeCanvas, s, cnState.activeSlideIndex, cnState.deck);
+    scheduleDeckAutoSave();
   });
   els.activeBody?.addEventListener("input", () => {
     const s = cnState.deck?.slides?.[cnState.activeSlideIndex];
     if (!s || !cnState.deck) return;
-    if (cnState.deck.text_mode === "ai_render") {
+    if (isComicModeDeck(cnState.deck)) {
       s.speech_bubbles = parseMultilineToBubbles(els.activeBody.value, s.speech_bubbles);
       syncLegacySpeechBubble(s);
     } else {
@@ -3971,11 +4032,11 @@
     }
     renderStoryboard();
     void renderSlideToCanvas(els.activeCanvas, s, cnState.activeSlideIndex, cnState.deck);
+    scheduleDeckAutoSave();
   });
-  els.regenActiveBtn?.addEventListener("click", () => {
-    const s = cnState.deck?.slides?.[cnState.activeSlideIndex];
-    if (s) void regenerateSpecificSlides([s.index]);
-  });
+  els.captionInput?.addEventListener("input", scheduleDeckAutoSave);
+  els.hashtagsInput?.addEventListener("input", scheduleDeckAutoSave);
+  els.editSlidePrompt?.addEventListener("input", syncUnifiedEditButton);
   els.applyEditBtn?.addEventListener("click", applyPromptEditToActiveSlide);
   els.editSlidePrompt?.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -3985,7 +4046,7 @@
   });
   els.pickRefsBtn?.addEventListener("click", pickAndImportDeckRefs);
   els.clearRefsBtn?.addEventListener("click", () => {
-    if (cnState.busy || !cnState.deck) return;
+    if (isViewingBusyDeck() || !cnState.deck) return;
     cnState.deck.ref_images = [];
     for (const s of cnState.deck.slides || []) {
       s.deck_ref_index = null;
@@ -4077,12 +4138,42 @@
       syncBusinessSelector();
       await syncProviderAndModels();
       renderDecksSidebar();
+      syncStepNav();
+      syncTopbarForActiveTab?.();
     },
     onSharedStateChanged() {
       if (!cnState.initialized) return;
       syncWarningBanner();
       syncBusinessSelector();
+      renderDecksSidebar();
       void syncProviderAndModels();
+    },
+    getTopbarImageLabel,
+    async addExternalRefImage(path, label = "") {
+      await initIfNeeded();
+      if (!path || !cnState.deck) return false;
+      try {
+        const imported = await invoke("import_cardnews_ref_images", {
+          deckId: cnState.deck.id,
+          paths: [path],
+        });
+        if (!Array.isArray(cnState.deck.ref_images)) cnState.deck.ref_images = [];
+        for (const item of imported || []) {
+          cnState.refThumbCache.set(item.path, item.thumb_data_url);
+          cnState.deck.ref_images.push({
+            id: item.id,
+            path: item.path,
+            label: label || item.label || "단일 생성 참고",
+          });
+        }
+        renderDeckRefBundle();
+        renderStoryboard();
+        showToast?.("카드뉴스 참고 이미지에 추가했습니다.");
+        return true;
+      } catch (err) {
+        showCardNewsError(err, "카드뉴스 참고 이미지 추가 실패");
+        return false;
+      }
     },
   };
 })();

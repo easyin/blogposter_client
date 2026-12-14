@@ -33,6 +33,42 @@ test("buildSingleImagePrompts builds indexed ImagePromptInput objects and skips 
   assert.equal(prompts[2].caption, "생성 이미지 3");
 });
 
+test("resolveAspectPreset and buildSingleImagePrompts apply aspectRatio and refImagePath", () => {
+  assert.deepEqual(singleImage.resolveAspectPreset("auto"), {
+    aspect_ratio: null,
+    width: null,
+    height: null,
+  });
+  assert.deepEqual(singleImage.resolveAspectPreset("4:5"), {
+    aspect_ratio: "4:5",
+    width: 1024,
+    height: 1280,
+  });
+  assert.deepEqual(singleImage.resolveAspectPreset("unknown"), {
+    aspect_ratio: null,
+    width: null,
+    height: null,
+  });
+
+  const prompts = singleImage.buildSingleImagePrompts("latte art photo", 2, {
+    aspectRatio: "16:9",
+    refImagePath: "  /tmp/ref.png  ",
+  });
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(prompts[0], {
+    index: 0,
+    prompt: "latte art photo",
+    caption: "생성 이미지 1",
+    ref_image_path: "/tmp/ref.png",
+    extra_ref_paths: [],
+    aspect_ratio: "16:9",
+    width: 1280,
+    height: 720,
+  });
+  assert.equal(prompts[1].ref_image_path, "/tmp/ref.png");
+  assert.equal(prompts[1].aspect_ratio, "16:9");
+});
+
 test("parseImageProgressPct parses done/total monotonically", () => {
   assert.equal(singleImage.parseImageProgressPct("[kie] 시작 중...", 12), 12);
   assert.equal(singleImage.parseImageProgressPct("[kie] 이미지 생성 완료 (1/4)", 12), 35);
