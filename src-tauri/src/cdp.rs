@@ -1,8 +1,9 @@
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -15,9 +16,14 @@ pub struct EnsureResult {
 }
 
 #[derive(Default)]
-pub struct ChromeManager {
-    pub port: Option<u16>,
+pub struct ChromeInstance {
+    pub port: u16,
     pub child: Option<Child>,
+}
+
+#[derive(Default)]
+pub struct ChromeManager {
+    pub instances: HashMap<PathBuf, ChromeInstance>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -32,21 +38,28 @@ pub struct TargetInfo {
 }
 
 impl ChromeManager {
-    /// Returns the active CDP port if a dedicated-profile Chrome is already running.
+    /// Returns the active CDP port if a Chrome instance for `profile_dir` is already running.
     pub async fn existing_port(&mut self, profile_dir: &Path) -> Option<u16> {
-        if let Some(port) = self.port {
-            if is_cdp_alive(port).await {
-                return Some(port);
+        let key = profile_dir.to_path_buf();
+        if let Some(inst) = self.instances.get_mut(&key) {
+            if is_cdp_alive(inst.port).await {
+                return Some(inst.port);
             }
-            self.port = None;
-            if let Some(mut child) = self.child.take() {
+            if let Some(mut child) = inst.child.take() {
                 let _ = child.try_wait();
             }
+            self.instances.remove(&key);
         }
 
         if let Some(port) = read_devtools_active_port(profile_dir) {
             if is_cdp_alive(port).await {
-                self.port = Some(port);
+                self.instances.insert(
+                    key,
+                    ChromeInstance {
+                        port,
+                        child: None,
+                    },
+                );
                 return Some(port);
             }
         }
@@ -54,7 +67,13 @@ impl ChromeManager {
         None
     }
 
-    /// Ensures a Chrome instance using the dedicated profile is running with CDP enabled.
+    pub fn take_child(&mut self, profile_dir: &Path) -> Option<Child> {
+        self.instances
+            .get_mut(&profile_dir.to_path_buf())
+            .and_then(|inst| inst.child.take())
+    }
+
+    /// Ensures a Chrome instance using `profile_dir` is running with CDP enabled.
     /// Reuses an existing instance if reachable to avoid Chrome profile-lock conflicts.
     pub async fn ensure_running(
         &mut self,
@@ -94,8 +113,13 @@ impl ChromeManager {
 
         for _ in 0..60 {
             if is_cdp_alive(port).await {
-                self.child = Some(child);
-                self.port = Some(port);
+                self.instances.insert(
+                    profile_dir.to_path_buf(),
+                    ChromeInstance {
+                        port,
+                        child: Some(child),
+                    },
+                );
                 return Ok(EnsureResult {
                     port,
                     newly_launched: true,
@@ -620,7 +644,7 @@ mod tests {
             .expect("ensure_running should launch");
         assert!(ensured.newly_launched);
         let _guard = CleanupGuard {
-            child: mgr.child.take(),
+            child: mgr.take_child(&tmp_prof),
             prof: tmp_prof.clone(),
         };
 

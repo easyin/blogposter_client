@@ -21,6 +21,12 @@
     appendLog,
     getMotion,
     loadModelsForProvider,
+    createSidebarTaskItem,
+    createSidebarTagList,
+    createSidebarProgressBar,
+    applySidebarProgressBar,
+    renderSidebarEmptyState,
+    formatShortTimestamp,
   } = bridge;
 
   const ROLE_LABELS = {
@@ -550,29 +556,16 @@
     }
   }
 
-  function applyProgressToBarDom(wrapEl, info) {
-    if (!wrapEl || !info) return false;
-    const clamped = Math.max(0, Math.min(100, Number(info.pct) || 0));
-    const lbl = wrapEl.querySelector(".cn-deck-progress-label");
-    const pctEl = wrapEl.querySelector(".cn-deck-progress-pct");
-    const fill = wrapEl.querySelector(".cn-deck-progress-fill");
-    if (!lbl || !pctEl || !fill) return false;
-    lbl.textContent = info.shortText || info.stageText || "진행 중...";
-    pctEl.textContent = `${Math.round(clamped)}%`;
-    fill.style.transform = `scaleX(${(clamped / 100).toFixed(4)})`;
-    return true;
-  }
-
   function updateSidebarDeckProgressDom(deckId) {
     if (!els.decksList || !deckId) return false;
     const info = cnState.deckProgress.get(deckId);
     if (!info) return false;
     const deck = (cnState.decks || []).find((d) => d.id === deckId);
     let updated = false;
-    for (const el of els.decksList.querySelectorAll(".cn-deck-item")) {
+    for (const el of els.decksList.querySelectorAll(".sidebar-task-item")) {
       if (el.dataset.deckId === deckId) {
-        const bar = el.querySelector(".cn-deck-progress");
-        if (bar && applyProgressToBarDom(bar, info)) {
+        const bar = el.querySelector(".sidebar-task-progress");
+        if (bar && applySidebarProgressBar(bar, info)) {
           updated = true;
         }
       }
@@ -580,9 +573,9 @@
     if (deck?.series_id) {
       for (const hdr of els.decksList.querySelectorAll(".cn-series-group-header")) {
         if (hdr.dataset.seriesId === deck.series_id) {
-          const bar = hdr.querySelector(".cn-deck-progress");
+          const bar = hdr.querySelector(".sidebar-task-progress");
           if (bar) {
-            applyProgressToBarDom(bar, info);
+            applySidebarProgressBar(bar, info);
             updated = true;
           }
         }
@@ -2421,28 +2414,6 @@
     }
   }
 
-  function buildDeckProgressElement(info, extraClass = "") {
-    const wrap = document.createElement("div");
-    wrap.className = `cn-deck-progress${extraClass ? ` ${extraClass}` : ""}`;
-    const head = document.createElement("div");
-    head.className = "cn-deck-progress-head";
-    const lbl = document.createElement("span");
-    lbl.className = "cn-deck-progress-label";
-    const pct = document.createElement("span");
-    pct.className = "cn-deck-progress-pct";
-    head.append(lbl, pct);
-
-    const track = document.createElement("div");
-    track.className = "cn-deck-progress-track";
-    const fill = document.createElement("div");
-    fill.className = "cn-deck-progress-fill";
-    track.appendChild(fill);
-
-    wrap.append(head, track);
-    applyProgressToBarDom(wrap, info);
-    return wrap;
-  }
-
   function getDeckModeName(deck) {
     if (!deck?.mode_id) return "";
     return cnState.config.modes.find((m) => m.id === deck.mode_id)?.name || deck.mode_id;
@@ -2453,69 +2424,25 @@
     return (sharedState.businesses || []).find((b) => b.id === deck.business_id)?.name || "";
   }
 
-  function buildDeckTagsElement(deck) {
+  function getDeckTagItems(deck) {
     const modeName = getDeckModeName(deck);
     const bizName = getDeckBusinessName(deck);
-    if (!modeName && !bizName) return null;
-    const tags = document.createElement("div");
-    tags.className = "cn-deck-tags";
+    const tags = [];
     if (modeName) {
-      const modeTag = document.createElement("span");
-      modeTag.className = "cn-deck-tag cn-deck-tag-mode";
-      modeTag.textContent = modeName;
-      modeTag.title = `컨셉: ${modeName}`;
-      tags.appendChild(modeTag);
+      tags.push({ text: modeName, variant: "mode", title: `컨셉: ${modeName}` });
     }
     if (bizName) {
-      const bizTag = document.createElement("span");
-      bizTag.className = "cn-deck-tag cn-deck-tag-biz";
-      bizTag.textContent = bizName;
-      bizTag.title = `업체: ${bizName}`;
-      tags.appendChild(bizTag);
+      tags.push({ text: bizName, variant: "biz", title: `업체: ${bizName}` });
     }
     return tags;
   }
 
-  function buildDeckItemElement(deck, { isSeriesPart, isSequelEpisode }) {
+  function buildDeckItemElement(deck, { isSeriesPart }) {
     const prog = cnState.deckProgress.get(deck.id);
-    const item = document.createElement("div");
-    item.dataset.deckId = deck.id;
-    item.className = `cn-deck-item${isSeriesPart ? " is-series" : ""}${cnState.deck?.id === deck.id ? " active" : ""}${prog ? " is-generating" : ""}`;
-    item.onclick = () => {
-      selectDeck(deck.id);
-    };
-
-    const info = document.createElement("div");
-    info.className = "cn-deck-info";
-    const titleRow = document.createElement("div");
-    titleRow.className = "cn-deck-title-row";
-    if (isSeriesPart) {
-      const partPill = document.createElement("span");
-      partPill.className = "cn-part-pill";
-      partPill.textContent = `${deck.part_number}화`;
-      titleRow.appendChild(partPill);
-    }
-    const title = document.createElement("span");
-    title.className = "cn-deck-title";
-    title.textContent = deck.title || deck.topic || "제목 없음";
-    titleRow.appendChild(title);
-    const meta = document.createElement("span");
-    meta.className = "cn-deck-meta";
     const slideCount = deck.slides?.length || 0;
     const cutCount = getDeckCutCount(deck);
     const cutText = cutCount > slideCount ? ` (${cutCount}컷)` : "";
     const qcText = deck.consistency ? ` · QC ${deck.consistency.overall_score}점` : "";
-    meta.textContent = `${slideCount}장${cutText}${qcText}`;
-    const tagsEl = buildDeckTagsElement(deck);
-    info.append(titleRow);
-    if (tagsEl) info.appendChild(tagsEl);
-    info.appendChild(meta);
-    if (prog) {
-      info.appendChild(buildDeckProgressElement(prog));
-    }
-
-    const deckActions = document.createElement("div");
-    deckActions.className = "cn-deck-actions";
 
     const sequelBtn = document.createElement("button");
     sequelBtn.type = "button";
@@ -2529,45 +2456,50 @@
       void startSequelFromDeck(deck);
     };
 
-    const isConfirmDel = cnState.confirmDeleteDeckId === deck.id;
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = isConfirmDel ? "post-delete-confirm" : "btn btn-ghost btn-sm";
-    delBtn.textContent = isConfirmDel ? "삭제 확인" : "×";
-    delBtn.title = "카드뉴스 삭제";
-    delBtn.disabled = cnState.busy;
-    delBtn.onclick = async (e) => {
-      e.stopPropagation();
-      if (cnState.busy) return;
-      if (cnState.confirmDeleteDeckId !== deck.id) {
-        cnState.confirmDeleteDeckId = deck.id;
-        clearTimeout(cnState.confirmDeleteDeckTimer);
-        cnState.confirmDeleteDeckTimer = setTimeout(() => {
+    return createSidebarTaskItem({
+      title: deck.title || deck.topic || "제목 없음",
+      prefix: isSeriesPart ? `${deck.part_number}화` : "",
+      active: cnState.deck?.id === deck.id,
+      extraClasses: isSeriesPart ? ["is-series"] : [],
+      dataset: { deckId: deck.id },
+      tags: getDeckTagItems(deck),
+      meta: `${slideCount}장${cutText}${qcText}`,
+      bottomRight: deck.updated_at ? formatShortTimestamp(deck.updated_at) : "",
+      progress: prog || null,
+      extraActions: [sequelBtn],
+      onSelect: () => selectDeck(deck.id),
+      deleteConfig: {
+        isConfirming: cnState.confirmDeleteDeckId === deck.id,
+        disabled: cnState.busy,
+        title: "카드뉴스 삭제",
+        ariaLabel: `${deck.title || deck.topic || "카드뉴스"} 삭제`,
+        onRequestConfirm: () => {
+          cnState.confirmDeleteDeckId = deck.id;
+          clearTimeout(cnState.confirmDeleteDeckTimer);
+          cnState.confirmDeleteDeckTimer = setTimeout(() => {
+            cnState.confirmDeleteDeckId = null;
+            renderDecksSidebar();
+          }, 3000);
+          renderDecksSidebar();
+        },
+        onConfirmDelete: async () => {
+          clearTimeout(cnState.confirmDeleteDeckTimer);
           cnState.confirmDeleteDeckId = null;
-          renderDecksSidebar();
-        }, 3000);
-        renderDecksSidebar();
-        return;
-      }
-      clearTimeout(cnState.confirmDeleteDeckTimer);
-      cnState.confirmDeleteDeckId = null;
-      try {
-        const rest = await invoke("delete_cardnews_deck", { id: deck.id });
-        cnState.decks = Array.isArray(rest) ? rest : [];
-        if (cnState.deck?.id === deck.id) {
-          startNewDeck();
-        } else {
-          renderDecksSidebar();
-        }
-        showToast?.("카드뉴스를 삭제했습니다.");
-      } catch (err) {
-        showCardNewsError(err, "카드뉴스 삭제 실패");
-      }
-    };
-
-    deckActions.append(sequelBtn, delBtn);
-    item.append(info, deckActions);
-    return item;
+          try {
+            const rest = await invoke("delete_cardnews_deck", { id: deck.id });
+            cnState.decks = Array.isArray(rest) ? rest : [];
+            if (cnState.deck?.id === deck.id) {
+              startNewDeck();
+            } else {
+              renderDecksSidebar();
+            }
+            showToast?.("카드뉴스를 삭제했습니다.");
+          } catch (err) {
+            showCardNewsError(err, "카드뉴스 삭제 실패");
+          }
+        },
+      },
+    });
   }
 
   function renderDecksSidebar() {
@@ -2585,15 +2517,17 @@
         )
       : cnState.decks;
 
-    els.decksList.innerHTML = "";
     if (filtered.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "hint";
-      empty.style.padding = "12px 6px";
-      empty.textContent = query ? "검색 결과가 없습니다." : "아직 제작한 카드뉴스가 없습니다.";
-      els.decksList.appendChild(empty);
+      renderSidebarEmptyState(
+        els.decksList,
+        query
+          ? "검색어와 일치하는 카드뉴스가 없습니다."
+          : "아직 제작한 카드뉴스가 없습니다.\n주제를 입력하고 스토리보드를 기획하면 여기에 보관됩니다."
+      );
       return;
     }
+
+    els.decksList.innerHTML = "";
 
     const groups = [];
     const seriesMap = new Map();
@@ -2659,10 +2593,10 @@
         row.append(chevron, titleEl, countEl);
         hdr.appendChild(row);
         const repDeck = g.items.find((d) => d.business_id) || g.items[0];
-        const hdrTags = buildDeckTagsElement(repDeck);
+        const hdrTags = createSidebarTagList(getDeckTagItems(repDeck));
         if (hdrTags) hdr.appendChild(hdrTags);
         if (isCollapsed && activeProg) {
-          hdr.appendChild(buildDeckProgressElement(activeProg, "is-compact"));
+          hdr.appendChild(createSidebarProgressBar(activeProg, "is-compact"));
         }
 
         hdr.onclick = () => {
@@ -4131,7 +4065,16 @@
     });
   });
 
+  listen("scheduler-cardnews-updated", async () => {
+    try {
+      const decks = await invoke("load_cardnews_decks");
+      cnState.decks = Array.isArray(decks) ? decks : [];
+      if (cnState.initialized) renderDecksSidebar();
+    } catch (_) {}
+  });
+
   window.CardNewsStudio = {
+    getConfig: () => cnState.config,
     async onActivate() {
       await initIfNeeded();
       syncWarningBanner();

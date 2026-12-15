@@ -7,21 +7,33 @@ pub mod gemini;
 pub mod image_fetch;
 pub mod image_gen;
 pub mod platforms;
+pub mod scheduler;
 
 use cdp::ChromeManager;
+use chrono::Local;
 use env_check::EnvStatus;
 use gemini::{GenerateRequest, GeneratedPost};
 use platforms::{Post, ProgressFn, PublishOptions, PublishResult};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use tauri::{Emitter, State};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 pub struct AppState {
     pub chrome: Mutex<ChromeManager>,
     pub cancel_gen: tokio::sync::watch::Sender<u64>,
+    pub scheduler_store_lock: Mutex<()>,
+    pub scheduler_exec_lock: Mutex<()>,
+    pub running_job: Mutex<Option<scheduler::RunningJobInfo>>,
+    pub scheduler_notify: Arc<Notify>,
+    pub minimize_to_tray: AtomicBool,
+    pub allow_exit: AtomicBool,
 }
 
 impl Default for AppState {
@@ -30,7 +42,26 @@ impl Default for AppState {
         Self {
             chrome: Mutex::new(ChromeManager::default()),
             cancel_gen,
+            scheduler_store_lock: Mutex::new(()),
+            scheduler_exec_lock: Mutex::new(()),
+            running_job: Mutex::new(None),
+            scheduler_notify: Arc::new(Notify::new()),
+            minimize_to_tray: AtomicBool::new(true),
+            allow_exit: AtomicBool::new(false),
         }
+    }
+}
+
+async fn build_scheduler_snapshot(
+    state: &AppState,
+    store: scheduler::SchedulerStore,
+) -> scheduler::SchedulerStatusSnapshot {
+    let running_job = state.running_job.lock().await.clone();
+    let running_job_id = running_job.as_ref().map(|r| r.job_id.clone());
+    scheduler::SchedulerStatusSnapshot {
+        store,
+        running_job_id,
+        running_job,
     }
 }
 
@@ -101,10 +132,37 @@ async fn open_ai_login() -> Result<String, String> {
         .map_err(|e| format!("로그인 터미널 실행 실패: {}", e))?
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BrowserProfileInfo {
+    pub profile_dir: String,
+    pub exists: bool,
+    pub business_id: Option<String>,
+}
+
+#[tauri::command]
+async fn get_browser_profile_info(business_id: Option<String>) -> Result<BrowserProfileInfo, String> {
+    tokio::task::spawn_blocking(move || {
+        let cleaned = business_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let dir = env_check::profile_dir_for_business(cleaned.as_deref());
+        BrowserProfileInfo {
+            profile_dir: dir.to_string_lossy().to_string(),
+            exists: dir.exists(),
+            business_id: cleaned,
+        }
+    })
+    .await
+    .map_err(|e| format!("프로필 정보 조회 실패: {}", e))
+}
+
 #[tauri::command]
 async fn open_login_browser(
     state: State<'_, AppState>,
     platform: String,
+    business_id: Option<String>,
 ) -> Result<String, String> {
     let plat = platforms::get_platform(&platform)
         .ok_or_else(|| format!("지원하지 않는 플랫폼입니다: {}", platform))?;
@@ -113,12 +171,13 @@ async fn open_login_browser(
         .chrome
         .path
         .ok_or_else(|| "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다. 설치 가이드에 따라 Chrome을 설치해 주세요.".to_string())?;
+    let profile_dir = env_check::profile_dir_for_business(business_id.as_deref());
 
     let mut mgr = state.chrome.lock().await;
     let ensured = mgr
         .ensure_running(
             &chrome_path,
-            Path::new(&env.profile_dir),
+            &profile_dir,
             Some(plat.login_url()),
         )
         .await?;
@@ -151,6 +210,7 @@ async fn open_login_browser(
 async fn check_platform_login(
     state: State<'_, AppState>,
     platform: String,
+    business_id: Option<String>,
 ) -> Result<platforms::PlatformAuthStatus, String> {
     let plat = platforms::get_platform(&platform)
         .ok_or_else(|| format!("지원하지 않는 플랫폼입니다: {}", platform))?;
@@ -159,16 +219,16 @@ async fn check_platform_login(
         .chrome
         .path
         .ok_or_else(|| "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다. 설치 가이드에 따라 Chrome을 설치해 주세요.".to_string())?;
-    let profile_dir = Path::new(&env.profile_dir);
+    let profile_dir = env_check::profile_dir_for_business(business_id.as_deref());
 
     let mut mgr = state.chrome.lock().await;
-    if let Some(port) = mgr.existing_port(profile_dir).await {
+    if let Some(port) = mgr.existing_port(&profile_dir).await {
         return plat.check_login(port).await;
     }
 
     // No dedicated Chrome window is open: run a short-lived headless Chrome and close it
     // cleanly so no empty `about:blank` window or remnant browser process is left behind.
-    let ephemeral = cdp::EphemeralChrome::launch_headless(&chrome_path, profile_dir).await?;
+    let ephemeral = cdp::EphemeralChrome::launch_headless(&chrome_path, &profile_dir).await?;
     let res = plat.check_login(ephemeral.port).await;
     ephemeral.close().await;
     res
@@ -195,6 +255,7 @@ async fn publish_post(
     platform: String,
     post: Post,
     options: PublishOptions,
+    business_id: Option<String>,
 ) -> Result<PublishResult, String> {
     let plat = platforms::get_platform(&platform)
         .ok_or_else(|| format!("지원하지 않는 플랫폼입니다: {}", platform))?;
@@ -203,10 +264,11 @@ async fn publish_post(
         .chrome
         .path
         .ok_or_else(|| "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다. 설치 가이드에 따라 Chrome을 설치해 주세요.".to_string())?;
+    let profile_dir = env_check::profile_dir_for_business(business_id.as_deref());
 
     let port = {
         let mut mgr = state.chrome.lock().await;
-        mgr.ensure_running(&chrome_path, Path::new(&env.profile_dir), None)
+        mgr.ensure_running(&chrome_path, &profile_dir, None)
             .await?
             .port
     };
@@ -228,6 +290,8 @@ pub struct InstructionPreset {
     pub id: String,
     pub name: String,
     pub text: String,
+    #[serde(default)]
+    pub business_id: Option<String>,
 }
 
 pub fn load_presets_from(path: &Path) -> Result<Vec<InstructionPreset>, String> {
@@ -249,7 +313,22 @@ pub fn save_presets_to(path: &Path, presets: &[InstructionPreset]) -> Result<(),
     }
     let json = serde_json::to_string_pretty(presets)
         .map_err(|e| format!("프리셋 직렬화 실패: {}", e))?;
-    std::fs::write(path, json).map_err(|e| format!("프리셋 파일 저장 실패: {}", e))
+    let tmp_path = path.with_extension("json.tmp");
+    std::fs::write(&tmp_path, json).map_err(|e| format!("프리셋 임시 파일 저장 실패: {}", e))?;
+    std::fs::rename(&tmp_path, path).map_err(|e| format!("프리셋 파일 저장 실패: {}", e))
+}
+
+pub fn delete_presets_for_business_in(
+    path: &Path,
+    business_id: &str,
+) -> Result<Vec<InstructionPreset>, String> {
+    let mut presets = load_presets_from(path)?;
+    let before = presets.len();
+    presets.retain(|p| p.business_id.as_deref() != Some(business_id));
+    if presets.len() != before {
+        save_presets_to(path, &presets)?;
+    }
+    Ok(presets)
 }
 
 #[tauri::command]
@@ -294,6 +373,10 @@ pub struct SavedPost {
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(default)]
+    pub business_id: Option<String>,
+    #[serde(default)]
+    pub confirmed: bool,
+    #[serde(default)]
     pub uploads: Vec<UploadRecord>,
 }
 
@@ -337,6 +420,10 @@ pub fn upsert_post_in(path: &Path, mut incoming: SavedPost) -> Result<SavedPost,
         existing.tags = incoming.tags;
         existing.images = incoming.images;
         existing.updated_at = incoming.updated_at;
+        existing.confirmed = incoming.confirmed;
+        if incoming.business_id.is_some() {
+            existing.business_id = incoming.business_id;
+        }
         incoming = existing.clone();
     } else {
         if incoming.created_at == 0 {
@@ -354,6 +441,22 @@ pub fn delete_post_in(path: &Path, id: &str) -> Result<Vec<SavedPost>, String> {
     posts.retain(|p| p.id != id);
     save_posts_to(path, &posts)?;
     Ok(posts)
+}
+
+pub fn set_post_confirmed_in(
+    path: &Path,
+    post_id: &str,
+    confirmed: bool,
+) -> Result<SavedPost, String> {
+    let mut posts = load_posts_from(path)?;
+    let target = posts
+        .iter_mut()
+        .find(|p| p.id == post_id)
+        .ok_or_else(|| format!("저장된 글을 찾지 못했습니다: {}", post_id))?;
+    target.confirmed = confirmed;
+    let updated = target.clone();
+    save_posts_to(path, &posts)?;
+    Ok(updated)
 }
 
 pub fn record_post_upload_in(
@@ -535,6 +638,15 @@ async fn delete_post(id: String) -> Result<Vec<SavedPost>, String> {
 }
 
 #[tauri::command]
+async fn set_post_confirmed(post_id: String, confirmed: bool) -> Result<SavedPost, String> {
+    tokio::task::spawn_blocking(move || {
+        set_post_confirmed_in(&env_check::posts_file_path(), &post_id, confirmed)
+    })
+    .await
+    .map_err(|e| format!("글 승인 상태 변경 실패: {}", e))?
+}
+
+#[tauri::command]
 async fn record_post_upload(post_id: String, record: UploadRecord) -> Result<SavedPost, String> {
     tokio::task::spawn_blocking(move || {
         record_post_upload_in(&env_check::posts_file_path(), &post_id, record)
@@ -577,17 +689,22 @@ async fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn open_in_dedicated_chrome(state: State<'_, AppState>, url: String) -> Result<(), String> {
+async fn open_in_dedicated_chrome(
+    state: State<'_, AppState>,
+    url: String,
+    business_id: Option<String>,
+) -> Result<(), String> {
     let validated = validate_external_url(&url)?;
     let env = check_env_async().await?;
     let chrome_path = env
         .chrome
         .path
         .ok_or_else(|| "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다.".to_string())?;
+    let profile_dir = env_check::profile_dir_for_business(business_id.as_deref());
 
     let mut mgr = state.chrome.lock().await;
     let ensured = mgr
-        .ensure_running(&chrome_path, Path::new(&env.profile_dir), Some(&validated))
+        .ensure_running(&chrome_path, &profile_dir, Some(&validated))
         .await?;
 
     if !ensured.newly_launched {
@@ -807,11 +924,18 @@ async fn upsert_business(
 #[tauri::command]
 async fn delete_business(id: String) -> Result<Vec<business::BusinessProfile>, String> {
     tokio::task::spawn_blocking(move || {
-        business::delete_business_in(
+        let remaining = business::delete_business_in(
             &env_check::businesses_file_path(),
             &env_check::business_images_dir(),
             &id,
-        )
+        )?;
+        let prof_dir = env_check::business_chrome_profiles_dir()
+            .join(business::sanitize_business_id(&id));
+        if prof_dir.exists() {
+            let _ = std::fs::remove_dir_all(&prof_dir);
+        }
+        let _ = delete_presets_for_business_in(&env_check::presets_file_path(), &id);
+        Ok(remaining)
     })
     .await
     .map_err(|e| format!("업체정보 삭제 작업 실패: {}", e))?
@@ -1233,18 +1357,302 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
     app.restart();
 }
 
+#[tauri::command]
+async fn load_scheduler_state(
+    state: State<'_, AppState>,
+) -> Result<scheduler::SchedulerStatusSnapshot, String> {
+    let _guard = state.scheduler_store_lock.lock().await;
+    let store = tokio::task::spawn_blocking(|| {
+        scheduler::load_scheduler_store_from(&env_check::scheduler_file_path())
+    })
+    .await
+    .map_err(|e| format!("스케줄러 불러오기 실패: {}", e))??;
+    state
+        .minimize_to_tray
+        .store(store.minimize_to_tray, Ordering::SeqCst);
+    Ok(build_scheduler_snapshot(&state, store).await)
+}
+
+#[tauri::command]
+async fn update_scheduler_settings(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+    minimize_to_tray: bool,
+) -> Result<scheduler::SchedulerStatusSnapshot, String> {
+    let _guard = state.scheduler_store_lock.lock().await;
+    let store = tokio::task::spawn_blocking(move || {
+        let path = env_check::scheduler_file_path();
+        let mut store = scheduler::load_scheduler_store_from(&path)?;
+        store.enabled = enabled;
+        store.minimize_to_tray = minimize_to_tray;
+        if enabled {
+            let mut rng = rand::thread_rng();
+            let now_dt = Local::now();
+            for job in &mut store.jobs {
+                if job.enabled && job.next_run_at.is_none() {
+                    job.next_run_at =
+                        scheduler::compute_next_run_at(&job.timing, now_dt, job.last_run_at, &mut rng);
+                }
+            }
+        }
+        scheduler::save_scheduler_store_to(&path, &store)?;
+        Ok::<_, String>(store)
+    })
+    .await
+    .map_err(|e| format!("스케줄러 설정 저장 실패: {}", e))??;
+
+    state
+        .minimize_to_tray
+        .store(store.minimize_to_tray, Ordering::SeqCst);
+    state.scheduler_notify.notify_one();
+    let snap = build_scheduler_snapshot(&state, store).await;
+    let _ = app.emit("scheduler-state-changed", "");
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn upsert_scheduler_job(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    job: scheduler::ScheduleJob,
+) -> Result<scheduler::SchedulerStatusSnapshot, String> {
+    if job.id.trim().is_empty() {
+        return Err("INVALID_INPUT|스케줄 ID가 비어 있습니다.".to_string());
+    }
+    let _guard = state.scheduler_store_lock.lock().await;
+    let store = tokio::task::spawn_blocking(move || {
+        let path = env_check::scheduler_file_path();
+        let mut store = scheduler::load_scheduler_store_from(&path)?;
+        let now_ms = scheduler::now_epoch_ms();
+        let mut incoming = scheduler::normalize_job(job, now_ms);
+
+        let mut rng = rand::thread_rng();
+        if incoming.enabled {
+            incoming.next_run_at = scheduler::compute_next_run_at(
+                &incoming.timing,
+                Local::now(),
+                incoming.last_run_at,
+                &mut rng,
+            );
+        } else {
+            incoming.next_run_at = None;
+        }
+
+        if let Some(existing) = store.jobs.iter_mut().find(|j| j.id == incoming.id) {
+            incoming.created_at = existing.created_at;
+            if incoming.last_run_at.is_none() {
+                incoming.last_run_at = existing.last_run_at;
+            }
+            if incoming.last_status.is_none() {
+                incoming.last_status = existing.last_status.clone();
+            }
+            if incoming.last_message.is_none() {
+                incoming.last_message = existing.last_message.clone();
+            }
+            *existing = incoming;
+        } else {
+            store.jobs.insert(0, incoming);
+        }
+        scheduler::save_scheduler_store_to(&path, &store)?;
+        Ok::<_, String>(store)
+    })
+    .await
+    .map_err(|e| format!("스케줄 저장 실패: {}", e))??;
+
+    state.scheduler_notify.notify_one();
+    let snap = build_scheduler_snapshot(&state, store).await;
+    let _ = app.emit("scheduler-state-changed", "");
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn delete_scheduler_job(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<scheduler::SchedulerStatusSnapshot, String> {
+    let _guard = state.scheduler_store_lock.lock().await;
+    let store = tokio::task::spawn_blocking(move || {
+        let path = env_check::scheduler_file_path();
+        let mut store = scheduler::load_scheduler_store_from(&path)?;
+        store.jobs.retain(|j| j.id != id);
+        scheduler::save_scheduler_store_to(&path, &store)?;
+        Ok::<_, String>(store)
+    })
+    .await
+    .map_err(|e| format!("스케줄 삭제 실패: {}", e))??;
+
+    state.scheduler_notify.notify_one();
+    let snap = build_scheduler_snapshot(&state, store).await;
+    let _ = app.emit("scheduler-state-changed", "");
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn toggle_scheduler_job(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<scheduler::SchedulerStatusSnapshot, String> {
+    let _guard = state.scheduler_store_lock.lock().await;
+    let store = tokio::task::spawn_blocking(move || {
+        let path = env_check::scheduler_file_path();
+        let mut store = scheduler::load_scheduler_store_from(&path)?;
+        let target = store
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == id)
+            .ok_or_else(|| format!("스케줄을 찾지 못했습니다: {}", id))?;
+        target.enabled = enabled;
+        target.updated_at = scheduler::now_epoch_ms();
+        if enabled {
+            let mut rng = rand::thread_rng();
+            target.next_run_at = scheduler::compute_next_run_at(
+                &target.timing,
+                Local::now(),
+                target.last_run_at,
+                &mut rng,
+            );
+        } else {
+            target.next_run_at = None;
+        }
+        scheduler::save_scheduler_store_to(&path, &store)?;
+        Ok::<_, String>(store)
+    })
+    .await
+    .map_err(|e| format!("스케줄 상태 변경 실패: {}", e))??;
+
+    state.scheduler_notify.notify_one();
+    let snap = build_scheduler_snapshot(&state, store).await;
+    let _ = app.emit("scheduler-state-changed", "");
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn run_scheduler_job_now(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<scheduler::ScheduleRunLog, String> {
+    scheduler::run_job_and_record(&app, &id, true).await
+}
+
+#[tauri::command]
+async fn clear_scheduler_logs(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<scheduler::SchedulerStatusSnapshot, String> {
+    let _guard = state.scheduler_store_lock.lock().await;
+    let store = tokio::task::spawn_blocking(|| {
+        let path = env_check::scheduler_file_path();
+        let mut store = scheduler::load_scheduler_store_from(&path)?;
+        store.logs.clear();
+        scheduler::save_scheduler_store_to(&path, &store)?;
+        Ok::<_, String>(store)
+    })
+    .await
+    .map_err(|e| format!("실행 기록 삭제 실패: {}", e))??;
+
+    let snap = build_scheduler_snapshot(&state, store).await;
+    let _ = app.emit("scheduler-state-changed", "");
+    Ok(snap)
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) {
+    state.allow_exit.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
+fn reveal_main_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
+        .setup(|app| {
+            let store =
+                scheduler::load_scheduler_store_from(&env_check::scheduler_file_path())
+                    .unwrap_or_default();
+            app.state::<AppState>()
+                .minimize_to_tray
+                .store(store.minimize_to_tray, Ordering::SeqCst);
+
+            let show_item =
+                MenuItem::with_id(app, "tray_show", "창 열기", true, None::<&str>)?;
+            let sched_item =
+                MenuItem::with_id(app, "tray_scheduler", "스케줄러 열기", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit_item =
+                MenuItem::with_id(app, "tray_quit", "완전 종료", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &sched_item, &sep, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                .menu(&menu)
+                .tooltip("BlogPoster — 백그라운드 실행 중")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "tray_show" => reveal_main_window(app),
+                    "tray_scheduler" => {
+                        reveal_main_window(app);
+                        let _ = app.emit("navigate-tab", "scheduler");
+                    }
+                    "tray_quit" => {
+                        app.state::<AppState>()
+                            .allow_exit
+                            .store(true, Ordering::SeqCst);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        reveal_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            tray_builder.build(app)?;
+
+            scheduler::spawn_scheduler_loop(app.handle().clone());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let state = window.state::<AppState>();
+                    if !state.allow_exit.load(Ordering::SeqCst)
+                        && state.minimize_to_tray.load(Ordering::SeqCst)
+                    {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             check_for_update,
             install_update,
             check_environment,
             verify_ai_auth,
             open_ai_login,
+            get_browser_profile_info,
             open_login_browser,
             check_platform_login,
             generate_post,
@@ -1256,6 +1664,7 @@ pub fn run() {
             load_posts,
             upsert_post,
             delete_post,
+            set_post_confirmed,
             record_post_upload,
             open_external_url,
             open_in_dedicated_chrome,
@@ -1286,10 +1695,35 @@ pub fn run() {
             import_cardnews_ref_images,
             export_cardnews_files,
             open_folder_path,
-            read_image_data_url
+            read_image_data_url,
+            load_scheduler_state,
+            update_scheduler_settings,
+            upsert_scheduler_job,
+            delete_scheduler_job,
+            toggle_scheduler_job,
+            run_scheduler_job_now,
+            clear_scheduler_logs,
+            quit_app
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } = event
+        {
+            if !has_visible_windows {
+                reveal_main_window(app_handle);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app_handle, event);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1314,15 +1748,22 @@ mod tests {
                 id: "1".to_string(),
                 name: "10대 인터넷용어 톤".to_string(),
                 text: "10대가 인터넷용어 많이 사용한 포스팅 ㄱ".to_string(),
+                business_id: None,
             },
             InstructionPreset {
                 id: "2".to_string(),
                 name: "정보성 깔끔 톤".to_string(),
                 text: "핵심 요약 포함, 차분한 존댓말".to_string(),
+                business_id: Some("biz-1".to_string()),
             },
         ];
         save_presets_to(&file, &presets).unwrap();
         assert_eq!(load_presets_from(&file).unwrap(), presets);
+
+        let after_del = delete_presets_for_business_in(&file, "biz-1").unwrap();
+        assert_eq!(after_del.len(), 1);
+        assert_eq!(after_del[0].id, "1");
+        assert_eq!(load_presets_from(&file).unwrap().len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1351,11 +1792,17 @@ mod tests {
                 images: vec![],
                 created_at: 1000,
                 updated_at: 1000,
+                business_id: None,
+                confirmed: false,
                 uploads: vec![],
             },
         )
         .unwrap();
         assert_eq!(created.created_at, 1000);
+        assert!(!created.confirmed);
+
+        let confirmed = set_post_confirmed_in(&file, "post-1", true).unwrap();
+        assert!(confirmed.confirmed);
 
         let with_naver = record_post_upload_in(
             &file,
@@ -1386,6 +1833,8 @@ mod tests {
                 images: vec![],
                 created_at: 2000,
                 updated_at: 2000,
+                business_id: None,
+                confirmed: true,
                 uploads: vec![],
             },
         )
@@ -1393,6 +1842,7 @@ mod tests {
         assert_eq!(edited.created_at, 1000);
         assert_eq!(edited.title, "수정된 제목");
         assert_eq!(edited.uploads.len(), 1);
+        assert!(edited.confirmed);
 
         let with_tistory = record_post_upload_in(
             &file,

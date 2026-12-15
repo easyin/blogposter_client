@@ -50,9 +50,30 @@ pub fn app_data_dir() -> PathBuf {
     std::env::temp_dir().join("blogposter_client")
 }
 
-/// Returns the dedicated Chrome user-data-dir path for BlogPoster.
+/// Returns the dedicated Chrome user-data-dir path for BlogPoster (used when business_id is unset).
 pub fn dedicated_profile_dir() -> PathBuf {
     app_data_dir().join("chrome-profile")
+}
+
+/// Returns the root directory where per-business isolated Chrome profiles are stored.
+pub fn business_chrome_profiles_dir() -> PathBuf {
+    app_data_dir().join("chrome-profiles")
+}
+
+/// Resolves the Chrome user-data-dir for a given optional business_id.
+/// Unset/empty business_id maps to the default profile (`chrome-profile`),
+/// while a specific business maps to `chrome-profiles/<sanitized_id>`.
+pub fn profile_dir_for_business(business_id: Option<&str>) -> PathBuf {
+    if let Some(id) = business_id.map(str::trim).filter(|s| !s.is_empty()) {
+        business_chrome_profiles_dir().join(crate::business::sanitize_business_id(id))
+    } else {
+        dedicated_profile_dir()
+    }
+}
+
+/// Returns the path where background scheduler jobs and logs are persisted.
+pub fn scheduler_file_path() -> PathBuf {
+    app_data_dir().join("scheduler.json")
 }
 
 /// Returns the path where saved instruction presets are persisted.
@@ -714,6 +735,24 @@ mod tests {
         assert_eq!(
             dir.file_name().and_then(|s| s.to_str()),
             Some("chrome-profile")
+        );
+    }
+
+    #[test]
+    fn profile_dir_for_business_isolates_and_sanitizes() {
+        assert_eq!(profile_dir_for_business(None), dedicated_profile_dir());
+        assert_eq!(profile_dir_for_business(Some("   ")), dedicated_profile_dir());
+
+        let biz_dir = profile_dir_for_business(Some("biz_1"));
+        assert_eq!(
+            biz_dir,
+            business_chrome_profiles_dir().join("biz_1")
+        );
+
+        let sanitized = profile_dir_for_business(Some("../evil/biz_1"));
+        assert_eq!(
+            sanitized,
+            business_chrome_profiles_dir().join("evilbiz_1")
         );
     }
 

@@ -204,7 +204,7 @@ pub(crate) fn build_cli_args(prompt: &str, model: Option<&str>) -> Vec<String> {
         "json".to_string(),
         "--disable-slash-commands".to_string(),
         "--print-timeout".to_string(),
-        "90s".to_string(),
+        "120s".to_string(),
     ];
     if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
         args.push("--model".to_string());
@@ -236,10 +236,10 @@ pub async fn generate_with_cli(
         .spawn()
         .map_err(|e| format!("AI_ERROR|Antigravity CLI (agy) 실행에 실패했습니다.|{}", e))?;
 
-    let output = tokio::time::timeout(Duration::from_secs(100), child.wait_with_output())
+    let output = tokio::time::timeout(Duration::from_secs(130), child.wait_with_output())
         .await
         .map_err(|_| {
-            "TIMEOUT|글 생성 응답 시간이 초과되었습니다 (100초). 모델명을 `gemini-4-hydrogen-low`로 선택하거나 잠시 후 다시 시도해 주세요."
+            "TIMEOUT|글 생성 응답 시간이 초과되었습니다 (130초). 모델명을 `gemini-4-hydrogen-low`로 선택하거나 잠시 후 다시 시도해 주세요."
                 .to_string()
         })?
         .map_err(|e| format!("AI_ERROR|Antigravity CLI 실행 중 오류가 발생했습니다.|{}", e))?;
@@ -297,6 +297,16 @@ pub fn classify_cli_failure(code: Option<i32>, stdout: &str, stderr: &str) -> St
     {
         return format!(
             "QUOTA_EXCEEDED|AI 모델 사용량 한도(Quota)에 도달했습니다. 잠시 후 다시 시도하거나 다른 모델명을 지정해 보세요.|{}",
+            detail
+        );
+    }
+
+    if lower.contains("print_timeout")
+        || lower.contains("print timeout")
+        || lower.contains("deadline_exceeded")
+    {
+        return format!(
+            "TIMEOUT|Antigravity CLI 응답 시간이 초과되었습니다. AI 모델을 'gemini-4-hydrogen-low'로 설정하거나 잠시 후 다시 시도해 주세요.|{}",
             detail
         );
     }
@@ -583,6 +593,16 @@ mod tests {
             "error: invalid model selection (--model \"gemini-3.8-flash-low\"): not recognized as a known model",
         );
         assert!(bad_model.starts_with("INVALID_INPUT|"));
+    }
+
+    #[test]
+    fn classify_cli_failure_detects_print_timeout() {
+        let timeout_err = classify_cli_failure(
+            Some(3),
+            "",
+            r#"[agy] print timeout after 1m30s with turn in progress AGY_ERROR: {"status":"DEADLINE_EXCEEDED","reason":"print_timeout"}"#,
+        );
+        assert!(timeout_err.starts_with("TIMEOUT|"));
     }
 
     #[test]

@@ -21,6 +21,8 @@ pub struct BusinessProfile {
     pub description: String,
     #[serde(default)]
     pub images: Vec<BusinessImage>,
+    #[serde(default)]
+    pub default_preset_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -94,6 +96,10 @@ pub fn upsert_business_in(
     incoming.name = name_clean;
     incoming.category = incoming.category.trim().to_string();
     incoming.description = incoming.description.trim().to_string();
+    incoming.default_preset_id = incoming
+        .default_preset_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     for img in &mut incoming.images {
         img.id = img.id.trim().to_string();
         img.path = img.path.trim().to_string();
@@ -107,6 +113,7 @@ pub fn upsert_business_in(
         existing.category = incoming.category;
         existing.description = incoming.description;
         existing.images = incoming.images;
+        existing.default_preset_id = incoming.default_preset_id;
         existing.updated_at = incoming.updated_at;
         incoming = existing.clone();
     } else {
@@ -227,6 +234,7 @@ mod tests {
                     path: dummy_img.to_string_lossy().to_string(),
                     label: " 매장 외관 ".to_string(),
                 }],
+                default_preset_id: Some("  preset_cafe  ".to_string()),
                 created_at: 1000,
                 updated_at: 1000,
             },
@@ -234,6 +242,7 @@ mod tests {
         .unwrap();
         assert_eq!(created.name, "연남동 로스터리 카페");
         assert_eq!(created.images[0].label, "매장 외관");
+        assert_eq!(created.default_preset_id.as_deref(), Some("preset_cafe"));
 
         let updated = upsert_business_in(
             &file,
@@ -243,6 +252,7 @@ mod tests {
                 category: "카페".to_string(),
                 description: "수정된 설명".to_string(),
                 images: vec![],
+                default_preset_id: Some("   ".to_string()),
                 created_at: 2000,
                 updated_at: 2000,
             },
@@ -250,6 +260,14 @@ mod tests {
         .unwrap();
         assert_eq!(updated.created_at, 1000);
         assert_eq!(updated.name, "연남동 로스터리");
+        assert_eq!(updated.default_preset_id, None);
+
+        // Legacy JSON without default_preset_id should deserialize cleanly.
+        let legacy: BusinessProfile = serde_json::from_str(
+            r#"{"id":"legacy","name":"구버전","created_at":1,"updated_at":1}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.default_preset_id, None);
 
         let remaining = delete_business_in(&file, &imgs_root, "biz-1").unwrap();
         assert!(remaining.is_empty());

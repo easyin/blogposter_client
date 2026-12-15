@@ -10,8 +10,10 @@ const STORAGE_KEYS = {
   theme: "blogposter.theme",
   sidebarCollapsed: "blogposter.sidebarCollapsed",
   manualTistoryBlogs: "blogposter.manualTistoryBlogs",
+  manualTistoryBlogsByProfile: "blogposter.manualTistoryBlogsByProfile",
   legacyTistoryUrl: "blogposter.tistoryBlogUrl",
   targetPrefs: "blogposter.targetPrefs",
+  targetPrefsByProfile: "blogposter.targetPrefsByProfile",
   autoImageEnabled: "blogposter.autoImageEnabled",
   autoImageCount: "blogposter.autoImageCount",
   blogImageMode: "blogposter.blogImageMode",
@@ -122,6 +124,37 @@ function loadInitialManualTistoryBlogs() {
   return parsed ? [parsed] : [];
 }
 
+function getProfileKey(businessId) {
+  const trimmed = String(businessId || "").trim();
+  return trimmed || "__default__";
+}
+
+function emptyAuthPair() {
+  return {
+    naver: { status: "neutral", account: null, blogs: [] },
+    tistory: { status: "neutral", account: null, blogs: [] },
+  };
+}
+
+function loadInitialProfileMap(perProfileKey, legacyLoader) {
+  const map = loadJsonStorage(perProfileKey, null);
+  if (map && typeof map === "object" && !Array.isArray(map)) {
+    return map;
+  }
+  const seeded = {};
+  seeded.__default__ = legacyLoader();
+  return seeded;
+}
+
+const initialProfileKey = getProfileKey(localStorage.getItem(STORAGE_KEYS.selectedBusinessId) || "");
+const initialTargetPrefsByProfile = loadInitialProfileMap(STORAGE_KEYS.targetPrefsByProfile, () =>
+  loadJsonStorage(STORAGE_KEYS.targetPrefs, {})
+);
+const initialManualTistoryByProfile = loadInitialProfileMap(
+  STORAGE_KEYS.manualTistoryBlogsByProfile,
+  loadInitialManualTistoryBlogs
+);
+
 const state = {
   env: null,
   aiAuthOk: false,
@@ -129,12 +162,18 @@ const state = {
   sidebarCollapsed: localStorage.getItem(STORAGE_KEYS.sidebarCollapsed) === "true",
   editorExpanded: false,
   logVisible: false,
-  auth: {
-    naver: { status: "neutral", account: null, blogs: [] },
-    tistory: { status: "neutral", account: null, blogs: [] },
-  },
-  manualTistoryBlogs: loadInitialManualTistoryBlogs(),
-  targetPrefs: loadJsonStorage(STORAGE_KEYS.targetPrefs, {}),
+  authByProfile: { [initialProfileKey]: emptyAuthPair() },
+  auth: emptyAuthPair(),
+  manualTistoryBlogsByProfile: initialManualTistoryByProfile,
+  manualTistoryBlogs: Array.isArray(initialManualTistoryByProfile[initialProfileKey])
+    ? initialManualTistoryByProfile[initialProfileKey]
+    : [],
+  targetPrefsByProfile: initialTargetPrefsByProfile,
+  targetPrefs:
+    initialTargetPrefsByProfile[initialProfileKey] &&
+    typeof initialTargetPrefsByProfile[initialProfileKey] === "object"
+      ? initialTargetPrefsByProfile[initialProfileKey]
+      : {},
   perBlogGenerate: localStorage.getItem(STORAGE_KEYS.perBlogGenerate) !== "false",
   sharedDraft: { title: "", html: "", tags: "", topic: "" },
   draftsByTarget: {},
@@ -143,6 +182,10 @@ const state = {
   postIdsByTarget: {},
   posts: [],
   postSearchQuery: "",
+  postProgress: new Map(),
+  activeProgressPostId: null,
+  activePublishPostId: null,
+  runningSchedulerJobId: null,
   confirmDeleteId: null,
   confirmDeleteTimer: null,
   editorDirty: false,
@@ -190,7 +233,6 @@ const state = {
   busyExecution: false,
   cancelRequested: false,
   activeStep: 0,
-  maxUnlockedStep: 0,
   stepValidationSeq: 0,
   progressPct: 0,
   onboardingProgressPct: 0,
@@ -222,6 +264,7 @@ const els = {
   businessView: document.getElementById("business-view"),
   cardnewsView: document.getElementById("cardnews-view"),
   singleImageView: document.getElementById("single-image-view"),
+  schedulerView: document.getElementById("scheduler-view"),
   blogSidebarPane: document.getElementById("blog-sidebar-pane"),
   cardnewsSidebarPane: document.getElementById("cardnews-sidebar-pane"),
   sidebarToggleBtn: document.getElementById("sidebar-toggle-btn"),
@@ -229,7 +272,12 @@ const els = {
   navStudioCardnews: document.getElementById("nav-studio-cardnews"),
   navStudioSingleImage: document.getElementById("nav-studio-single-image"),
   businessTabBtn: document.getElementById("business-tab-btn"),
+  navStudioScheduler: document.getElementById("nav-studio-scheduler"),
   businessNavCount: document.getElementById("business-nav-count"),
+  schedulerNavCount: document.getElementById("scheduler-nav-count"),
+  schedulerRunningDot: document.getElementById("scheduler-running-dot"),
+  topbarSchedRunningPill: document.getElementById("topbar-sched-running-pill"),
+  topbarSchedRunningText: document.getElementById("topbar-sched-running-text"),
   apiStatusDot: document.getElementById("api-status-dot"),
   envStatusBtn: document.getElementById("env-status-btn"),
   themeToggleBtn: document.getElementById("theme-toggle-btn"),
@@ -237,7 +285,7 @@ const els = {
   themeIconMoon: document.getElementById("theme-icon-moon"),
   topbarSectionTitle: document.getElementById("topbar-section-title"),
   topbarModelPill: document.getElementById("topbar-model-pill"),
-  topbarModelLabel: document.getElementById("topbar-model-label"),
+  topbarModelSelect: document.getElementById("topbar-model-select"),
   topbarImagePill: document.getElementById("topbar-image-pill"),
   topbarImageLabel: document.getElementById("topbar-image-label"),
 
@@ -259,26 +307,36 @@ const els = {
   bizDescriptionInput: document.getElementById("biz-description-input"),
   bizPickImagesBtn: document.getElementById("biz-pick-images-btn"),
   bizImagesList: document.getElementById("biz-images-list"),
+  bizProfileDirText: document.getElementById("biz-profile-dir-text"),
+  bizOpenNaverLoginBtn: document.getElementById("biz-open-naver-login-btn"),
+  bizOpenTistoryLoginBtn: document.getElementById("biz-open-tistory-login-btn"),
+  bizCheckLoginBtn: document.getElementById("biz-check-login-btn"),
+  bizProfileAuthSummary: document.getElementById("biz-profile-auth-summary"),
+  bizDefaultPresetSelect: document.getElementById("biz-default-preset-select"),
+  bizPresetsList: document.getElementById("biz-presets-list"),
+  bizNewPresetName: document.getElementById("biz-new-preset-name"),
+  bizNewPresetText: document.getElementById("biz-new-preset-text"),
+  bizAddPresetBtn: document.getElementById("biz-add-preset-btn"),
 
-  // Funnel
-  funnelStack: document.getElementById("funnel-stack"),
-  funnelSteps: [
-    document.getElementById("funnel-step-topic"),
-    document.getElementById("funnel-step-targets"),
-    document.getElementById("funnel-step-options"),
-    document.getElementById("funnel-step-execute"),
+  // Blog 3-Step Tabs & Panels
+  blogStepTabs: [
+    document.getElementById("blog-step-tab-setup"),
+    document.getElementById("blog-step-tab-targets"),
+    document.getElementById("blog-step-tab-editor"),
   ],
-  summaryTopicValue: document.getElementById("summary-topic-value"),
-  summaryTargetsValue: document.getElementById("summary-targets-value"),
-  summaryOptionsValue: document.getElementById("summary-options-value"),
+  blogStepTargetsBadge: document.getElementById("blog-step-targets-badge"),
+  blogStepEditorBadge: document.getElementById("blog-step-editor-badge"),
+  blogSetupGenerateBtn: document.getElementById("blog-setup-generate-btn"),
+  funnelSteps: [
+    document.getElementById("blog-step-setup"),
+    document.getElementById("blog-step-targets"),
+    document.getElementById("blog-step-editor"),
+  ],
   errorStepTopic: document.getElementById("error-step-topic"),
   errorStepTargets: document.getElementById("error-step-targets"),
-  errorStepOptions: document.getElementById("error-step-options"),
   nextStepTopicBtn: document.getElementById("next-step-topic-btn"),
   nextStepTargetsBtn: document.getElementById("next-step-targets-btn"),
-  nextStepOptionsBtn: document.getElementById("next-step-options-btn"),
   skipToManualBtn: document.getElementById("skip-to-manual-btn"),
-  composerDock: document.getElementById("composer-dock"),
 
   // Sidebar
   postsSidebar: document.getElementById("posts-sidebar"),
@@ -299,6 +357,7 @@ const els = {
 
   // Platform & targets
   checkAllLoginBtn: document.getElementById("check-all-login-btn"),
+  activeBrowserProfilePill: document.getElementById("active-browser-profile-pill"),
   platformAccountsList: document.getElementById("platform-accounts-list"),
   profileDirText: document.getElementById("profile-dir-text"),
 
@@ -311,8 +370,10 @@ const els = {
   tistoryVisHint: document.getElementById("tistory-vis-hint"),
   presetSelect: document.getElementById("preset-select"),
   savePresetBtn: document.getElementById("save-preset-btn"),
+  setDefaultPresetBtn: document.getElementById("set-default-preset-btn"),
   deletePresetBtn: document.getElementById("delete-preset-btn"),
   presetSaveRow: document.getElementById("preset-save-row"),
+  presetScopeSelect: document.getElementById("preset-scope-select"),
   presetNameInput: document.getElementById("preset-name-input"),
   confirmSavePresetBtn: document.getElementById("confirm-save-preset-btn"),
   cancelSavePresetBtn: document.getElementById("cancel-save-preset-btn"),
@@ -371,6 +432,7 @@ const els = {
   editorSummaryMeta: document.getElementById("editor-summary-meta"),
   editorSummaryThumbs: document.getElementById("editor-summary-thumbs"),
   editorSummaryUploads: document.getElementById("editor-summary-uploads"),
+  toggleConfirmPostBtn: document.getElementById("toggle-confirm-post-btn"),
   savePostBtn: document.getElementById("save-post-btn"),
   toggleEditorBtn: document.getElementById("toggle-editor-btn"),
   toggleEditorLabel: document.getElementById("toggle-editor-label"),
@@ -444,7 +506,7 @@ function applySidebarState({ animate = false } = {}) {
     localStorage.setItem(STORAGE_KEYS.sidebarCollapsed, String(state.sidebarCollapsed));
   };
   if (animate) {
-    getMotion().flipGroup(() => [els.postsSidebar, els.funnelStack, els.editorCard], mutate, {
+    getMotion().flipGroup(() => [els.postsSidebar, els.workspaceMain, els.cardnewsView], mutate, {
       preset: "snappy",
       enterOffsetY: 0,
     });
@@ -505,9 +567,22 @@ function showOnboardingView() {
 // ---------- Progressive Disclosure Funnel State Machine ----------
 
 function syncTopbarModelLabel() {
-  if (!els.topbarModelLabel) return;
-  const val = els.modelInput?.value.trim();
-  els.topbarModelLabel.textContent = val || "기본 모델";
+  if (!els.topbarModelSelect) return;
+  const val = (els.modelInput?.value.trim() || "gemini-4-hydrogen-low").trim();
+  const prevCustom = els.topbarModelSelect.querySelector('option[data-custom-model="1"]');
+  const hasPreset = Array.from(els.topbarModelSelect.options).some(
+    (opt) => opt.dataset.customModel !== "1" && opt.value === val
+  );
+  if (hasPreset) {
+    if (prevCustom) prevCustom.remove();
+  } else {
+    const opt = prevCustom || document.createElement("option");
+    opt.value = val;
+    opt.textContent = val;
+    opt.dataset.customModel = "1";
+    if (!prevCustom) els.topbarModelSelect.appendChild(opt);
+  }
+  els.topbarModelSelect.value = val;
 }
 
 function syncTopbarChips() {
@@ -555,60 +630,23 @@ function hasAnyDraftContent() {
 
 function syncEditorCardVisibility() {
   if (!els.editorCard) return;
-  const hideEmptyIntro =
-    state.activeStep === 0 &&
-    state.maxUnlockedStep === 0 &&
-    !state.activePostId &&
-    !hasAnyDraftContent() &&
-    !state.editorExpanded &&
-    getActiveImages().length === 0;
-  els.editorCard.classList.toggle("hidden", hideEmptyIntro);
+  els.editorCard.classList.remove("hidden");
 }
 
 function updateFunnelSummaries() {
-  const topic = els.topicInput.value.trim();
-  const selectedBiz = getSelectedBusiness();
-  if (els.summaryTopicValue) {
-    const baseTopic =
-      topic || (els.postTitle.value.trim() ? `직접 작성 · ${els.postTitle.value.trim()}` : "미입력");
-    els.summaryTopicValue.textContent =
-      selectedBiz && baseTopic !== "미입력"
-        ? `${baseTopic} · [${selectedBiz.name}]`
-        : selectedBiz
-          ? `[${selectedBiz.name}]`
-          : baseTopic;
-  }
-
   const checked = getCheckedTargets();
-  if (els.summaryTargetsValue) {
-    if (checked.length === 0) {
-      els.summaryTargetsValue.textContent = "선택 필요";
-    } else if (checked.length === 1) {
-      els.summaryTargetsValue.textContent = `${checked[0].platformLabel} · ${checked[0].name}`;
-    } else {
-      els.summaryTargetsValue.textContent = `${checked[0].name} 외 ${checked.length - 1}곳`;
-    }
+  if (els.blogStepTargetsBadge) {
+    els.blogStepTargetsBadge.textContent = `${checked.length}곳`;
+    els.blogStepTargetsBadge.classList.toggle("hidden", checked.length === 0);
   }
-
-  const mode = document.querySelector('input[name="pub-mode"]:checked')?.value || "draft";
-  const visMap = { public: "전체공개", buddy: "이웃공개", mutual_buddy: "서로이웃", private: "비공개" };
-  const vis = document.querySelector('input[name="visibility"]:checked')?.value || "public";
-  const modeLabel = mode === "publish" ? `바로 발행 (${visMap[vis] || "전체"})` : "임시저장";
-  const imgCount = getActiveImages().length;
-  const provLabels = { deapi: "deAPI", kie: "Kie.ai", antigravity: "Antigravity", web: "웹검색" };
-  const imgLabel = imgCount > 0
-    ? `이미지 ${imgCount}장`
-    : state.autoImageEnabled
-      ? `자동 이미지 ${state.autoImageCount}장 (${provLabels[state.imageProvider] || state.imageProvider})`
-      : "이미지 없음";
-  if (els.summaryOptionsValue) {
-    els.summaryOptionsValue.textContent = `${modeLabel} · ${imgLabel}`;
+  if (els.blogStepEditorBadge) {
+    els.blogStepEditorBadge.classList.toggle("hidden", !hasAnyDraftContent());
   }
   syncTopbarModelLabel();
 }
 
 function setStepError(stepIdx, message = "") {
-  const errEls = [els.errorStepTopic, els.errorStepTargets, els.errorStepOptions];
+  const errEls = [els.errorStepTopic, els.errorStepTargets];
   const el = errEls[stepIdx];
   if (!el) return;
   if (message) {
@@ -625,9 +663,6 @@ function getStepFocusTarget(stepIdx) {
   if (stepIdx === 1) {
     return els.platformAccountsList.querySelector('input[type="checkbox"]') || els.nextStepTargetsBtn;
   }
-  if (stepIdx === 2) {
-    return document.querySelector('input[name="pub-mode"]:checked') || els.nextStepOptionsBtn;
-  }
   return els.startBtn;
 }
 
@@ -636,20 +671,18 @@ function renderFunnel({ animate = true, focus = true } = {}) {
   const applyStates = () => {
     els.funnelSteps.forEach((stepEl, idx) => {
       if (!stepEl) return;
-      if (idx === state.activeStep) {
-        stepEl.dataset.state = "active";
-      } else if (idx <= state.maxUnlockedStep && idx < state.activeStep) {
-        stepEl.dataset.state = "collapsed";
-      } else if (idx <= state.maxUnlockedStep) {
-        stepEl.dataset.state = "collapsed";
-      } else {
-        stepEl.dataset.state = "unmounted";
-      }
+      stepEl.classList.toggle("hidden", idx !== state.activeStep);
+    });
+    els.blogStepTabs.forEach((tabEl, idx) => {
+      if (!tabEl) return;
+      const active = idx === state.activeStep;
+      tabEl.classList.toggle("active", active);
+      tabEl.setAttribute("aria-selected", String(active));
     });
   };
 
   if (animate) {
-    getMotion().flipGroup(getFunnelFlipElements, applyStates, { preset: "smooth", enterOffsetY: 22 });
+    getMotion().flipGroup(getFunnelFlipElements, applyStates, { preset: "smooth", enterOffsetY: 16 });
   } else {
     applyStates();
   }
@@ -664,32 +697,35 @@ function renderFunnel({ animate = true, focus = true } = {}) {
 
 function openFunnelStep(idx) {
   if (idx < 0 || idx >= els.funnelSteps.length) return;
-  if (idx > state.maxUnlockedStep) return;
-  setStepError(state.activeStep, "");
+  setStepError(0, "");
+  setStepError(1, "");
   state.activeStep = idx;
+  if (idx === 2) {
+    setEditorExpanded(true, { animate: false });
+  }
   renderFunnel({ animate: true, focus: true });
 }
 
 function getShakeTargetForStep(stepIdx) {
-  if (stepIdx === 0) return els.composerDock || els.topicInput;
+  if (stepIdx === 0) return els.topicInput;
   if (stepIdx === 1) return els.platformAccountsList;
   return els.funnelSteps[stepIdx];
 }
 
 async function advanceFunnelStep(fromIdx) {
   const prevActive = state.activeStep;
-  const prevUnlocked = state.maxUnlockedStep;
-  const nextIdx = Math.min(3, fromIdx + 1);
+  const nextIdx = Math.min(2, fromIdx + 1);
   setStepError(fromIdx, "");
 
-  // Optimistic UI: immediately collapse current step and spring-reveal next step.
   state.activeStep = nextIdx;
-  state.maxUnlockedStep = Math.max(state.maxUnlockedStep, nextIdx);
+  if (nextIdx === 2) {
+    setEditorExpanded(true, { animate: false });
+  }
   renderFunnel({ animate: true, focus: true });
 
   const seq = ++state.stepValidationSeq;
   const checked = getCheckedTargets();
-  const stepName = fromIdx === 0 ? "topic" : fromIdx === 1 ? "targets" : "options";
+  const stepName = fromIdx === 0 ? "topic" : "targets";
   const req = {
     step: stepName,
     topic: els.topicInput.value,
@@ -703,9 +739,7 @@ async function advanceFunnelStep(fromIdx) {
     const res = await invoke("validate_funnel_step", { req });
     if (seq !== state.stepValidationSeq) return;
     if (!res?.valid) {
-      // Roll back Optimistic UI state & trigger damped spring shake.
       state.activeStep = prevActive;
-      state.maxUnlockedStep = prevUnlocked;
       renderFunnel({ animate: true, focus: true });
       setStepError(fromIdx, res?.message || "입력값을 다시 확인해 주세요.");
       getMotion().springShake(getShakeTargetForStep(fromIdx));
@@ -715,14 +749,9 @@ async function advanceFunnelStep(fromIdx) {
       els.topicInput.value = res.normalized;
       updateFunnelSummaries();
     }
-    if (fromIdx === 2 && res.normalized && els.modelInput.value !== res.normalized) {
-      els.modelInput.value = res.normalized;
-      updateFunnelSummaries();
-    }
   } catch (err) {
     if (seq !== state.stepValidationSeq) return;
     state.activeStep = prevActive;
-    state.maxUnlockedStep = prevUnlocked;
     renderFunnel({ animate: true, focus: true });
     setStepError(fromIdx, String(err));
     getMotion().springShake(getShakeTargetForStep(fromIdx));
@@ -788,7 +817,7 @@ function setInlineStatus(el, text, isError = false) {
     el.textContent = text;
     el.classList.toggle("is-error", isError);
   }
-  if (el === els.publishStatus && text && (state.stageTab !== "blog" || state.activeStep !== 3)) {
+  if (el === els.publishStatus && text && (state.stageTab !== "blog" || state.activeStep !== 2)) {
     showToast(text, { isError });
   }
 }
@@ -918,7 +947,10 @@ async function openPostUrlSmart(url, mode = "publish") {
   if (!url) return;
   if (mode === "draft" || isEditorOrAdminUrl(url)) {
     try {
-      await invoke("open_in_dedicated_chrome", { url });
+      await invoke("open_in_dedicated_chrome", {
+        url,
+        businessId: state.selectedBusinessId || null,
+      });
       return;
     } catch (_) {
       // Fall back to default browser if dedicated Chrome fails.
@@ -1223,7 +1255,7 @@ async function runEnvironmentCheck({ autoEnter = false } = {}) {
 
     const osLabel = env.os === "macos" ? "macOS" : env.os === "windows" ? "Windows" : env.os;
     els.onboardingOsBadge.textContent = osLabel;
-    els.profileDirText.textContent = env.profile_dir;
+    void refreshActiveBrowserProfileInfo();
 
     let passed = 0;
 
@@ -1347,11 +1379,63 @@ async function triggerAiLoginFromOnboarding() {
 // ---------- Platform & Targets ----------
 
 function persistTargetPrefs() {
-  localStorage.setItem(STORAGE_KEYS.targetPrefs, JSON.stringify(state.targetPrefs));
+  const key = getProfileKey(state.selectedBusinessId);
+  state.targetPrefsByProfile[key] = state.targetPrefs;
+  localStorage.setItem(
+    STORAGE_KEYS.targetPrefsByProfile,
+    JSON.stringify(state.targetPrefsByProfile)
+  );
+  if (!state.selectedBusinessId) {
+    localStorage.setItem(STORAGE_KEYS.targetPrefs, JSON.stringify(state.targetPrefs));
+  }
 }
 
 function persistManualTistoryBlogs() {
-  localStorage.setItem(STORAGE_KEYS.manualTistoryBlogs, JSON.stringify(state.manualTistoryBlogs));
+  const key = getProfileKey(state.selectedBusinessId);
+  state.manualTistoryBlogsByProfile[key] = state.manualTistoryBlogs;
+  localStorage.setItem(
+    STORAGE_KEYS.manualTistoryBlogsByProfile,
+    JSON.stringify(state.manualTistoryBlogsByProfile)
+  );
+  if (!state.selectedBusinessId) {
+    localStorage.setItem(STORAGE_KEYS.manualTistoryBlogs, JSON.stringify(state.manualTistoryBlogs));
+  }
+}
+
+function syncActiveProfileState(businessId) {
+  const key = getProfileKey(businessId);
+  if (!state.authByProfile[key]) {
+    state.authByProfile[key] = emptyAuthPair();
+  }
+  if (!state.targetPrefsByProfile[key] || typeof state.targetPrefsByProfile[key] !== "object") {
+    state.targetPrefsByProfile[key] = {};
+  }
+  if (!Array.isArray(state.manualTistoryBlogsByProfile[key])) {
+    state.manualTistoryBlogsByProfile[key] = [];
+  }
+  state.auth = state.authByProfile[key];
+  state.targetPrefs = state.targetPrefsByProfile[key];
+  state.manualTistoryBlogs = state.manualTistoryBlogsByProfile[key];
+}
+
+async function refreshActiveBrowserProfileInfo() {
+  const biz = getSelectedBusiness();
+  const bizId = state.selectedBusinessId || null;
+  if (els.activeBrowserProfilePill) {
+    setPillState(
+      els.activeBrowserProfilePill,
+      biz ? "accent" : "neutral",
+      biz ? `프로필: ${biz.name}` : "프로필: 미지정 (기본)"
+    );
+  }
+  try {
+    const info = await invoke("get_browser_profile_info", { businessId: bizId });
+    if (els.profileDirText && info?.profile_dir) {
+      els.profileDirText.textContent = info.profile_dir;
+    }
+  } catch (_) {
+    // Fallback ignored if env not checked yet
+  }
 }
 
 function getTargetPref(key) {
@@ -1560,7 +1644,8 @@ function renderPlatformList() {
       };
       rowMeta.appendChild(catInput);
 
-      if (state.presets.length > 0) {
+      const visibleList = getVisiblePresetListForBusiness(state.selectedBusinessId);
+      if (visibleList.length > 0) {
         const presetSel = document.createElement("select");
         presetSel.className = "blog-preset-select";
         presetSel.title = `${target.name} 지시사항 프리셋`;
@@ -1568,13 +1653,13 @@ function renderPlatformList() {
         defaultOpt.value = "";
         defaultOpt.textContent = "공통 지시사항";
         presetSel.appendChild(defaultOpt);
-        for (const p of state.presets) {
+        for (const p of visibleList) {
           const opt = document.createElement("option");
           opt.value = p.id;
-          opt.textContent = p.name;
+          opt.textContent = p.business_id ? `[업체] ${p.name}` : p.name;
           presetSel.appendChild(opt);
         }
-        const presetExists = state.presets.some((p) => p.id === pref.presetId);
+        const presetExists = visibleList.some((p) => p.id === pref.presetId);
         presetSel.value = presetExists ? pref.presetId : "";
         if (pref.presetId && !presetExists) {
           updateTargetPref(target.key, { presetId: "" });
@@ -1699,18 +1784,21 @@ function renderPlatformList() {
   els.checkAllLoginBtn.disabled = !chromeReady || state.busyLoginCheck;
 }
 
-async function triggerPlatformLogin(platformId) {
+async function triggerPlatformLogin(platformId, overrideBusinessId = undefined) {
   const meta = getPlatformMeta(platformId);
+  const bizId = overrideBusinessId !== undefined ? overrideBusinessId : state.selectedBusinessId || null;
+  const bizName = bizId ? state.businesses.find((b) => b.id === bizId)?.name : null;
+  const profileLabel = bizName ? `${bizName} 전용` : "미지정 (기본)";
   try {
-    const msg = await invoke("open_login_browser", { platform: platformId });
+    const msg = await invoke("open_login_browser", { platform: platformId, businessId: bizId });
     showAlert({
       level: "info",
-      title: `전용 Chrome에서 ${meta.label} 로그인을 진행해 주세요`,
+      title: `${profileLabel} 프로필에서 ${meta.label} 로그인을 진행해 주세요`,
       message: msg,
       actionLabel: `${meta.label} 로그인 상태 확인`,
-      onAction: () => checkPlatformLoginState(platformId),
+      onAction: () => checkPlatformLoginState(platformId, bizId),
     });
-    appendLog(msg);
+    appendLog(`[${profileLabel}] ${msg}`);
   } catch (err) {
     presentParsedError(err, `${meta.label} 로그인 창 열기 실패`, platformId);
     appendLog(`${meta.label} 로그인 창 열기 실패: ${err}`);
@@ -1732,23 +1820,37 @@ function migrateAutoTistoryPrefIfNeeded(blogs) {
   }
 }
 
-async function checkSinglePlatformLogin(platformId, showPromptAlert = true) {
+async function checkSinglePlatformLogin(platformId, showPromptAlert = true, overrideBusinessId = undefined) {
   const meta = getPlatformMeta(platformId);
-  state.auth[platformId] = { ...state.auth[platformId], status: "loading" };
-  renderPlatformList();
+  const bizId = overrideBusinessId !== undefined ? overrideBusinessId : state.selectedBusinessId || null;
+  const profileKey = getProfileKey(bizId);
+  if (!state.authByProfile[profileKey]) {
+    state.authByProfile[profileKey] = emptyAuthPair();
+  }
+  const targetAuth = state.authByProfile[profileKey];
+  const isCurrentActive = profileKey === getProfileKey(state.selectedBusinessId);
+
+  targetAuth[platformId] = { ...targetAuth[platformId], status: "loading" };
+  if (isCurrentActive) {
+    state.auth = targetAuth;
+    renderPlatformList();
+  }
 
   try {
-    const res = await invoke("check_platform_login", { platform: platformId });
+    const res = await invoke("check_platform_login", { platform: platformId, businessId: bizId });
     const loggedIn = Boolean(res?.logged_in);
     const account = res?.account || null;
     const blogs = Array.isArray(res?.blogs) ? res.blogs : [];
-    state.auth[platformId] = {
+    targetAuth[platformId] = {
       status: loggedIn ? "ok" : "warn",
       account,
       blogs,
     };
-    if (platformId === "tistory") {
-      migrateAutoTistoryPrefIfNeeded(blogs);
+    if (isCurrentActive) {
+      state.auth = targetAuth;
+      if (platformId === "tistory") {
+        migrateAutoTistoryPrefIfNeeded(blogs);
+      }
     }
 
     if (loggedIn) {
@@ -1763,30 +1865,36 @@ async function checkSinglePlatformLogin(platformId, showPromptAlert = true) {
           title: `${meta.label} 로그인이 필요합니다`,
           message: `전용 Chrome 프로필에 ${meta.label} 로그인 세션이 없습니다. '로그인 창'으로 1회 로그인해 주세요.`,
           actionLabel: `${meta.label} 로그인 창 열기`,
-          onAction: () => triggerPlatformLogin(platformId),
+          onAction: () => triggerPlatformLogin(platformId, bizId),
         });
       }
     }
     return loggedIn;
   } catch (err) {
-    state.auth[platformId] = { ...state.auth[platformId], status: "err" };
+    targetAuth[platformId] = { ...targetAuth[platformId], status: "err" };
+    if (isCurrentActive) state.auth = targetAuth;
     if (showPromptAlert) {
       presentParsedError(err, `${meta.label} 로그인 상태 확인 실패`, platformId);
     }
     appendLog(`${meta.label} 로그인 상태 확인 실패: ${err}`);
     return false;
   } finally {
-    renderPlatformList();
-    syncSelectionUi();
+    if (getProfileKey(state.selectedBusinessId) === profileKey) {
+      renderPlatformList();
+      syncSelectionUi();
+    }
+    if (bizId && bizId === state.editingBusinessId) {
+      renderBusinessProfileSection();
+    }
   }
 }
 
-async function checkPlatformLoginState(platformId) {
+async function checkPlatformLoginState(platformId, overrideBusinessId = undefined) {
   if (state.busyLoginCheck) return;
   state.busyLoginCheck = true;
   renderPlatformList();
   try {
-    await checkSinglePlatformLogin(platformId, true);
+    await checkSinglePlatformLogin(platformId, true, overrideBusinessId);
   } finally {
     state.busyLoginCheck = false;
     renderPlatformList();
@@ -1794,32 +1902,38 @@ async function checkPlatformLoginState(platformId) {
   }
 }
 
-async function checkAllPlatformLogins() {
+async function checkAllPlatformLogins({ silent = false, businessId = undefined } = {}) {
   if (state.busyLoginCheck) return;
+  const bizId = businessId !== undefined ? businessId : state.selectedBusinessId || null;
   state.busyLoginCheck = true;
-  clearAlert();
+  if (!silent) clearAlert();
   renderPlatformList();
   try {
     const missing = [];
     for (const plat of PLATFORMS) {
-      const ok = await checkSinglePlatformLogin(plat.id, false);
+      const ok = await checkSinglePlatformLogin(plat.id, false, bizId);
       if (!ok) missing.push(plat);
     }
-    if (missing.length > 0) {
-      showAlert({
-        level: "warn",
-        title: `${missing.map((m) => m.label).join(", ")} 로그인이 필요합니다`,
-        message: "로그인 창 열기로 세션을 저장한 뒤 다시 확인을 눌러주세요.",
-        actionLabel: `${missing[0].label} 로그인 창 열기`,
-        onAction: () => triggerPlatformLogin(missing[0].id),
-      });
-    } else {
-      clearAlert();
+    if (!silent) {
+      if (missing.length > 0) {
+        showAlert({
+          level: "warn",
+          title: `${missing.map((m) => m.label).join(", ")} 로그인이 필요합니다`,
+          message: "로그인 창 열기로 세션을 저장한 뒤 다시 확인을 눌러주세요.",
+          actionLabel: `${missing[0].label} 로그인 창 열기`,
+          onAction: () => triggerPlatformLogin(missing[0].id, bizId),
+        });
+      } else {
+        clearAlert();
+      }
     }
   } finally {
     state.busyLoginCheck = false;
     renderPlatformList();
     syncSelectionUi();
+    if (bizId && bizId === state.editingBusinessId) {
+      renderBusinessProfileSection();
+    }
   }
 }
 
@@ -1952,6 +2066,19 @@ function renderEditorSummary() {
       els.savePostBtn.textContent = "보관함에 저장";
       els.savePostBtn.className = "btn btn-ghost btn-sm";
       els.savePostBtn.disabled = true;
+    }
+  }
+  if (els.toggleConfirmPostBtn) {
+    if (activePost) {
+      els.toggleConfirmPostBtn.classList.remove("hidden");
+      els.toggleConfirmPostBtn.disabled = false;
+      const isConfirmed = Boolean(activePost.confirmed);
+      els.toggleConfirmPostBtn.textContent = isConfirmed ? "✓ 승인됨 (스케줄 대기)" : "발행 승인";
+      els.toggleConfirmPostBtn.className = isConfirmed
+        ? "btn btn-success btn-sm"
+        : "btn btn-secondary btn-sm";
+    } else {
+      els.toggleConfirmPostBtn.classList.add("hidden");
     }
   }
   syncEditorCardVisibility();
@@ -2310,102 +2437,374 @@ function renderUploadBadges(uploads, container) {
   }
 }
 
+function renderSidebarEmptyState(container, text) {
+  if (!container) return;
+  container.innerHTML = "";
+  const empty = document.createElement("div");
+  empty.className = "posts-empty";
+  empty.textContent = text;
+  container.appendChild(empty);
+}
+
+function createSidebarTagList(tags = []) {
+  const valid = (tags || []).filter((t) => t && String(t.text || "").trim());
+  if (valid.length === 0) return null;
+  const wrap = document.createElement("div");
+  wrap.className = "sidebar-task-tags";
+  for (const tag of valid) {
+    const el = document.createElement("span");
+    el.className = `sidebar-task-tag is-${tag.variant || "mode"}`;
+    el.textContent = tag.text;
+    if (tag.title) el.title = tag.title;
+    wrap.appendChild(el);
+  }
+  return wrap;
+}
+
+function applySidebarProgressBar(wrapEl, info) {
+  if (!wrapEl || !info) return false;
+  const clamped = Math.max(0, Math.min(100, Number(info.pct) || 0));
+  const lbl = wrapEl.querySelector(".sidebar-task-progress-label");
+  const pctEl = wrapEl.querySelector(".sidebar-task-progress-pct");
+  const fill = wrapEl.querySelector(".sidebar-task-progress-fill");
+  if (!lbl || !pctEl || !fill) return false;
+  lbl.textContent = info.shortText || info.stageText || "진행 중...";
+  pctEl.textContent = `${Math.round(clamped)}%`;
+  fill.style.transform = `scaleX(${(clamped / 100).toFixed(4)})`;
+  return true;
+}
+
+function createSidebarProgressBar(info, extraClass = "") {
+  const wrap = document.createElement("div");
+  wrap.className = `sidebar-task-progress${extraClass ? ` ${extraClass}` : ""}`;
+  const head = document.createElement("div");
+  head.className = "sidebar-task-progress-head";
+  const lbl = document.createElement("span");
+  lbl.className = "sidebar-task-progress-label";
+  const pct = document.createElement("span");
+  pct.className = "sidebar-task-progress-pct";
+  head.append(lbl, pct);
+
+  const track = document.createElement("div");
+  track.className = "sidebar-task-progress-track";
+  const fill = document.createElement("div");
+  fill.className = "sidebar-task-progress-fill";
+  track.appendChild(fill);
+
+  wrap.append(head, track);
+  applySidebarProgressBar(wrap, info);
+  return wrap;
+}
+
+function createSidebarTaskItem({
+  title,
+  prefix = "",
+  active = false,
+  extraClasses = [],
+  dataset = {},
+  tags = [],
+  meta = "",
+  bottomRight = null,
+  progress = null,
+  extraActions = [],
+  onSelect,
+  deleteConfig = null,
+}) {
+  const item = document.createElement("div");
+  item.className = [
+    "sidebar-task-item",
+    active ? "active" : "",
+    progress ? "is-generating" : "",
+    ...extraClasses,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  for (const [k, v] of Object.entries(dataset || {})) {
+    if (v !== undefined && v !== null) item.dataset[k] = String(v);
+  }
+  item.tabIndex = 0;
+  item.setAttribute("role", "button");
+  item.onclick = () => onSelect?.();
+  item.onkeydown = (e) => {
+    if (e.target !== item) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onSelect?.();
+    }
+  };
+
+  const top = document.createElement("div");
+  top.className = "sidebar-task-top";
+
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "sidebar-task-title-wrap";
+  if (prefix) {
+    const prefixEl = document.createElement("span");
+    prefixEl.className = "sidebar-task-prefix";
+    prefixEl.textContent = prefix;
+    titleWrap.appendChild(prefixEl);
+  }
+  const titleEl = document.createElement("div");
+  titleEl.className = "sidebar-task-title";
+  titleEl.textContent = title || "제목 없음";
+  titleWrap.appendChild(titleEl);
+
+  const actions = document.createElement("div");
+  actions.className = "sidebar-task-actions";
+  for (const btn of extraActions || []) {
+    if (btn) actions.appendChild(btn);
+  }
+  if (deleteConfig) {
+    if (deleteConfig.isConfirming) {
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "sidebar-task-delete-confirm";
+      confirmBtn.textContent = "삭제 확인";
+      confirmBtn.disabled = Boolean(deleteConfig.disabled);
+      confirmBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (!deleteConfig.disabled) deleteConfig.onConfirmDelete?.();
+      };
+      actions.appendChild(confirmBtn);
+    } else {
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "sidebar-task-delete-btn";
+      delBtn.title = deleteConfig.title || "삭제";
+      delBtn.setAttribute("aria-label", deleteConfig.ariaLabel || delBtn.title);
+      delBtn.disabled = Boolean(deleteConfig.disabled);
+      delBtn.appendChild(createSvgIcon("trash"));
+      delBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (!deleteConfig.disabled) deleteConfig.onRequestConfirm?.();
+      };
+      actions.appendChild(delBtn);
+    }
+  }
+  top.append(titleWrap, actions);
+  item.appendChild(top);
+
+  const tagsEl = createSidebarTagList(tags);
+  if (tagsEl) item.appendChild(tagsEl);
+
+  if (meta || bottomRight) {
+    const bottom = document.createElement("div");
+    bottom.className = "sidebar-task-bottom";
+    const metaEl = document.createElement("span");
+    metaEl.className = "sidebar-task-meta";
+    metaEl.textContent = meta || "";
+    bottom.appendChild(metaEl);
+    if (bottomRight instanceof HTMLElement) {
+      bottom.appendChild(bottomRight);
+    } else if (bottomRight) {
+      const rightEl = document.createElement("span");
+      rightEl.className = "sidebar-task-meta-right";
+      rightEl.textContent = String(bottomRight);
+      bottom.appendChild(rightEl);
+    }
+    item.appendChild(bottom);
+  }
+
+  if (progress) {
+    item.appendChild(createSidebarProgressBar(progress));
+  }
+  return item;
+}
+
+function getPostBusinessName(post) {
+  if (!post?.business_id) return "";
+  return (state.businesses || []).find((b) => b.id === post.business_id)?.name || "";
+}
+
+function getPostTagItems(post) {
+  const tags = [];
+  const uploads = post.uploads || [];
+  let statusText = "작성 중";
+  if (uploads.some((u) => u.mode !== "draft")) {
+    statusText = "발행 완료";
+  } else if (uploads.length > 0) {
+    statusText = "임시저장됨";
+  }
+  tags.push({ text: statusText, variant: "mode", title: `상태: ${statusText}` });
+
+  if (post.confirmed && !uploads.some((u) => u.mode !== "draft")) {
+    tags.push({ text: "승인됨", variant: "ok", title: "스케줄러 순차 업로드 승인 글" });
+  }
+
+  const bizName = getPostBusinessName(post);
+  if (bizName) {
+    tags.push({ text: bizName, variant: "biz", title: `업체: ${bizName}` });
+  }
+  return tags;
+}
+
+function setPostProgress(postId, info) {
+  if (!postId || !info) return;
+  const prev = state.postProgress.get(postId) || { id: postId };
+  const merged = { ...prev, ...info, id: postId };
+  state.postProgress.set(postId, merged);
+
+  if (els.postsList) {
+    const existingRow = els.postsList.querySelector(
+      `.sidebar-task-item[data-post-id="${CSS.escape(postId)}"]`
+    );
+    const bar = existingRow?.querySelector(".sidebar-task-progress");
+    if (bar && applySidebarProgressBar(bar, merged)) {
+      if (merged.title) {
+        const titleEl = existingRow.querySelector(".sidebar-task-title");
+        if (titleEl && titleEl.textContent !== merged.title) {
+          titleEl.textContent = merged.title;
+        }
+      }
+      return;
+    }
+  }
+  renderPostsSidebar();
+}
+
+function migratePostProgress(oldId, newId, patch = {}) {
+  if (!newId) return;
+  const existing = (oldId && state.postProgress.get(oldId)) || {};
+  if (oldId && oldId !== newId) {
+    state.postProgress.delete(oldId);
+  }
+  const merged = { ...existing, ...patch, id: newId };
+  state.postProgress.set(newId, merged);
+  if (state.activeProgressPostId === oldId) {
+    state.activeProgressPostId = newId;
+  }
+  if (state.activePublishPostId === oldId) {
+    state.activePublishPostId = newId;
+  }
+  renderPostsSidebar();
+}
+
+function clearPostProgress(postId) {
+  if (!postId) return;
+  const existed = state.postProgress.delete(postId);
+  if (state.activeProgressPostId === postId) state.activeProgressPostId = null;
+  if (state.activePublishPostId === postId) state.activePublishPostId = null;
+  if (existed) renderPostsSidebar();
+}
+
+function syncSchedulerRunningGlobal(info) {
+  state.runningSchedulerJobId = info?.job_id || null;
+  const isRunning = Boolean(info && info.job_id);
+
+  els.schedulerRunningDot?.classList.toggle("hidden", !isRunning);
+  els.navStudioScheduler?.classList.toggle("is-running", isRunning);
+  if (els.navStudioScheduler) {
+    els.navStudioScheduler.title = isRunning
+      ? `실행 중: ${info.job_name || "워크플로우"} (${info.stage || "진행 중"})`
+      : "백그라운드 자동 스케줄러";
+  }
+
+  if (els.topbarSchedRunningPill && els.topbarSchedRunningText) {
+    els.topbarSchedRunningPill.classList.toggle("hidden", !isRunning);
+    if (isRunning) {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(info.pct) || 0)));
+      const stage = info.stage ? ` · ${info.stage}` : "";
+      els.topbarSchedRunningText.textContent = `${info.job_name || "워크플로우"}${stage} (${pct}%)`;
+      els.topbarSchedRunningPill.title = `${info.job_name || "워크플로우"}${stage} — 클릭하여 보기`;
+    }
+  }
+}
+
 function renderPostsSidebar() {
   const query = state.postSearchQuery.trim().toLowerCase();
   const filtered = query
     ? state.posts.filter(
         (p) =>
           (p.title || "").toLowerCase().includes(query) ||
-          (p.topic || "").toLowerCase().includes(query)
+          (p.topic || "").toLowerCase().includes(query) ||
+          getPostBusinessName(p).toLowerCase().includes(query) ||
+          (p.tags || []).some((t) => String(t).toLowerCase().includes(query))
       )
     : state.posts;
 
-  els.postsCount.textContent = String(state.posts.length);
-  els.postsList.innerHTML = "";
+  const savedIdSet = new Set(state.posts.map((p) => p.id));
+  const pendingEntries = [...state.postProgress.values()]
+    .filter((entry) => entry && !savedIdSet.has(entry.id))
+    .filter((entry) => {
+      if (!query) return true;
+      return (
+        (entry.title || "").toLowerCase().includes(query) ||
+        (entry.topic || "").toLowerCase().includes(query) ||
+        getPostBusinessName(entry).toLowerCase().includes(query)
+      );
+    })
+    .reverse();
 
-  if (filtered.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "posts-empty";
-    empty.textContent =
+  els.postsCount.textContent = String(state.posts.length + pendingEntries.length);
+  if (filtered.length === 0 && pendingEntries.length === 0) {
+    renderSidebarEmptyState(
+      els.postsList,
       state.posts.length === 0
         ? "아직 저장된 글이 없습니다.\n글을 생성하거나 작성하면 여기에 자동으로 보관됩니다."
-        : "검색어와 일치하는 글이 없습니다.";
-    els.postsList.appendChild(empty);
+        : "검색어와 일치하는 글이 없습니다."
+    );
     return;
   }
 
+  els.postsList.innerHTML = "";
+  for (const entry of pendingEntries) {
+    const bizName = getPostBusinessName(entry);
+    const pendingTags = [{ text: entry.isScheduled ? "스케줄러" : "생성 중", variant: "mode" }];
+    if (bizName) pendingTags.push({ text: bizName, variant: "biz" });
+    els.postsList.appendChild(
+      createSidebarTaskItem({
+        title: entry.title || entry.topic || "새 글 생성 중...",
+        active: !entry.isScheduled,
+        dataset: { postId: entry.id },
+        tags: pendingTags,
+        meta: entry.isScheduled
+          ? "자동 스케줄러 작업 중"
+          : entry.targetLabel
+            ? `${entry.targetLabel} · 작성 중`
+            : "작성 중",
+        progress: entry,
+        onSelect: () => {},
+      })
+    );
+  }
+
   for (const post of filtered) {
-    const item = document.createElement("div");
     const isActive =
       post.id === state.activePostId ||
       (state.perBlogGenerate && post.id === state.postIdsByTarget[state.activeDraftKey]);
-    item.className = `post-item${isActive ? " active" : ""}`;
-    item.tabIndex = 0;
-    item.setAttribute("role", "button");
-    item.onclick = () => selectSavedPost(post.id);
-    item.onkeydown = (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        selectSavedPost(post.id);
-      }
-    };
-
-    const top = document.createElement("div");
-    top.className = "post-item-top";
-
-    const title = document.createElement("div");
-    title.className = "post-item-title";
-    title.textContent = post.title || post.topic || "제목 없는 글";
-
-    const actions = document.createElement("div");
-    actions.className = "post-item-actions";
-
-    if (state.confirmDeleteId === post.id) {
-      const confirmBtn = document.createElement("button");
-      confirmBtn.type = "button";
-      confirmBtn.className = "post-delete-confirm";
-      confirmBtn.textContent = "삭제 확인";
-      confirmBtn.onclick = (e) => {
-        e.stopPropagation();
-        deleteSavedPost(post.id);
-      };
-      actions.appendChild(confirmBtn);
-    } else {
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "post-delete-btn";
-      delBtn.title = "이 글 삭제";
-      delBtn.setAttribute("aria-label", `${post.title || "글"} 삭제`);
-      delBtn.appendChild(createSvgIcon("trash"));
-      delBtn.onclick = (e) => {
-        e.stopPropagation();
-        state.confirmDeleteId = post.id;
-        clearTimeout(state.confirmDeleteTimer);
-        state.confirmDeleteTimer = setTimeout(() => {
-          state.confirmDeleteId = null;
-          renderPostsSidebar();
-        }, 3000);
-        renderPostsSidebar();
-      };
-      actions.appendChild(delBtn);
-    }
-
-    top.append(title, actions);
-
-    const bottom = document.createElement("div");
-    bottom.className = "post-item-bottom";
-
-    const date = document.createElement("span");
-    date.className = "post-item-date";
-    date.textContent = formatShortTimestamp(post.updated_at);
-
+    const imgCount = post.images?.length || 0;
+    const meta = `${formatShortTimestamp(post.updated_at)}${imgCount > 0 ? ` · 이미지 ${imgCount}장` : ""}`;
     const badges = document.createElement("div");
     badges.className = "upload-badges";
     renderUploadBadges(post.uploads || [], badges);
 
-    bottom.append(date, badges);
-    item.append(top, bottom);
-    els.postsList.appendChild(item);
+    els.postsList.appendChild(
+      createSidebarTaskItem({
+        title: post.title || post.topic || "제목 없는 글",
+        active: isActive,
+        dataset: { postId: post.id },
+        tags: getPostTagItems(post),
+        meta,
+        bottomRight: badges.childElementCount > 0 ? badges : null,
+        progress: state.postProgress.get(post.id) || null,
+        onSelect: () => selectSavedPost(post.id),
+        deleteConfig: {
+          isConfirming: state.confirmDeleteId === post.id,
+          title: "이 글 삭제",
+          ariaLabel: `${post.title || "글"} 삭제`,
+          onRequestConfirm: () => {
+            state.confirmDeleteId = post.id;
+            clearTimeout(state.confirmDeleteTimer);
+            state.confirmDeleteTimer = setTimeout(() => {
+              state.confirmDeleteId = null;
+              renderPostsSidebar();
+            }, 3000);
+            renderPostsSidebar();
+          },
+          onConfirmDelete: () => deleteSavedPost(post.id),
+        },
+      })
+    );
   }
 }
 
@@ -2445,6 +2844,8 @@ async function persistDraftAsPost({ id, topic, draft, images }) {
     images: Array.isArray(images) ? [...images] : [],
     created_at: existing ? existing.created_at : now,
     updated_at: now,
+    business_id: state.selectedBusinessId || existing?.business_id || null,
+    confirmed: Boolean(existing?.confirmed),
     uploads: existing ? existing.uploads || [] : [],
   };
   const saved = await invoke("upsert_post", { post: payload });
@@ -2541,6 +2942,12 @@ function selectSavedPost(postId) {
   state.perBlogGenerate = false;
 
   state.activePostId = post.id;
+  if ((post.business_id || "") !== (state.selectedBusinessId || "")) {
+    setSelectedBusinessId(post.business_id || "", {
+      applyDefaultPreset: false,
+      autoCheckAuth: true,
+    });
+  }
   els.topicInput.value = post.topic || "";
   state.images = Array.isArray(post.images) ? [...post.images] : [];
   renderImages();
@@ -2558,12 +2965,11 @@ function selectSavedPost(postId) {
   syncActionButtonsState();
   renderPostsSidebar();
 
-  // Progressive Disclosure: unlock all 4 steps, collapse 0..2, focus Execute step
-  state.maxUnlockedStep = 3;
-  state.activeStep = 3;
+  // Switch directly to Editor / Publish tab
+  state.activeStep = 2;
+  setEditorExpanded(true, { animate: false });
   setStepError(0, "");
   setStepError(1, "");
-  setStepError(2, "");
   if (state.logVisible) {
     state.logVisible = false;
     els.progressLog.classList.add("hidden");
@@ -2601,12 +3007,10 @@ function resetForNewPost() {
   syncActionButtonsState();
   renderPostsSidebar();
 
-  // Reset funnel back to Step 0 ("One Thing")
+  // Reset to Step 0
   state.activeStep = 0;
-  state.maxUnlockedStep = 0;
   setStepError(0, "");
   setStepError(1, "");
-  setStepError(2, "");
   renderFunnel({ animate: true, focus: true });
 }
 
@@ -2750,7 +3154,7 @@ function syncBlogImageModeUi() {
         "글 생성 시 관련 외부 이미지를 자동 검색합니다. 출처·저작권을 확인해 주세요.";
     } else {
       els.imageSourceHint.textContent =
-        "4단계에서 글 생성 후 본문 문맥에 맞는 이미지를 자동 생성·삽입합니다.";
+        "3단계에서 글 생성 후 본문 문맥에 맞는 이미지를 자동 생성·삽입합니다.";
     }
   }
   updateFunnelSummaries();
@@ -3205,18 +3609,6 @@ async function loadModelsForProvider(provider, { force = false, updateBlogUi = t
 
 function updateBlogAdvancedSummary() {
   if (!els.blogAdvancedSummary) return;
-  const provTitleMap = {
-    deapi: "deAPI",
-    kie: "Kie.ai",
-    antigravity: "Antigravity CLI",
-    web: "웹 이미지 검색",
-  };
-  const prov = provTitleMap[state.imageProvider] || state.imageProvider;
-  const modelId = isAiImageProvider(state.imageProvider) ? getSelectedImageModel(state.imageProvider) : null;
-  const parts = [`고급 이미지 설정 · ${prov}`];
-  if (modelId && state.imageProvider !== "antigravity") {
-    parts.push(modelId);
-  }
   const biz = getSelectedBusiness();
   if (biz && (biz.images?.length || 0) > 0 && state.imageProvider !== "web") {
     const modeMap = {
@@ -3224,9 +3616,10 @@ function updateBlogAdvancedSummary() {
       always_img2img: "항상 img2img",
       txt2img_only: "텍스트만 참고",
     };
-    parts.push(`${biz.name} (${modeMap[state.imageRefMode] || "자동"})`);
+    els.blogAdvancedSummary.textContent = `업체 참고 이미지 설정 · ${biz.name} (${modeMap[state.imageRefMode] || "자동"})`;
+  } else {
+    els.blogAdvancedSummary.textContent = "업체 참고 이미지 설정";
   }
-  els.blogAdvancedSummary.textContent = parts.join(" · ");
 }
 
 function syncImageProviderUi({ reloadModels = true } = {}) {
@@ -3274,7 +3667,9 @@ function setStageTab(tab) {
         ? "cardnews"
         : tab === "single-image"
           ? "single-image"
-          : "blog";
+          : tab === "scheduler"
+            ? "scheduler"
+            : "blog";
   state.stageTab = normalized;
   if (els.workspaceBody) {
     els.workspaceBody.dataset.studioMode = normalized;
@@ -3284,11 +3679,13 @@ function setStageTab(tab) {
   const isBiz = normalized === "business";
   const isCard = normalized === "cardnews";
   const isSingleImage = normalized === "single-image";
+  const isScheduler = normalized === "scheduler";
 
   els.workspaceMain?.classList.toggle("hidden", !isBlog);
   els.businessView?.classList.toggle("hidden", !isBiz);
   els.cardnewsView?.classList.toggle("hidden", !isCard);
   els.singleImageView?.classList.toggle("hidden", !isSingleImage);
+  els.schedulerView?.classList.toggle("hidden", !isScheduler);
   els.blogSidebarPane?.classList.toggle("hidden", isCard);
   els.cardnewsSidebarPane?.classList.toggle("hidden", !isCard);
 
@@ -3296,6 +3693,7 @@ function setStageTab(tab) {
   els.navStudioCardnews?.classList.toggle("active", isCard);
   els.navStudioSingleImage?.classList.toggle("active", isSingleImage);
   els.businessTabBtn?.classList.toggle("active", isBiz);
+  els.navStudioScheduler?.classList.toggle("active", isScheduler);
 
   if (els.topbarSectionTitle) {
     els.topbarSectionTitle.textContent = isBiz
@@ -3304,17 +3702,24 @@ function setStageTab(tab) {
         ? "카드뉴스 스튜디오"
         : isSingleImage
           ? "단일 이미지 생성"
-          : "블로그 스튜디오";
+          : isScheduler
+            ? "자동 스케줄러"
+            : "블로그 스튜디오";
   }
 
   if (isBiz) {
     renderBusinessList();
+    renderBusinessProfileSection();
+    renderBusinessPresetsSection();
   }
   if (isCard) {
     window.CardNewsStudio?.onActivate();
   }
   if (isSingleImage) {
     window.SingleImageStudio?.onActivate();
+  }
+  if (isScheduler) {
+    window.SchedulerStudio?.onActivate();
   }
   syncTopbarChips();
 }
@@ -3392,15 +3797,54 @@ function syncBusinessSelectors() {
 
     els.postBusinessSelect.value = state.selectedBusinessId || "";
   }
+  syncActiveProfileState(state.selectedBusinessId);
+  void refreshActiveBrowserProfileInfo();
   syncBusinessImageRefUi();
+  renderPresetSelect();
+  renderPlatformList();
   window.CardNewsStudio?.onSharedStateChanged();
+  window.SchedulerStudio?.onSharedStateChanged();
 }
 
-function setSelectedBusinessId(id) {
-  state.selectedBusinessId = id || "";
+function setSelectedBusinessId(id, { applyDefaultPreset = true, autoCheckAuth = true } = {}) {
+  const nextId = id || "";
+  const prevId = state.selectedBusinessId || "";
+  state.selectedBusinessId = nextId;
   localStorage.setItem(STORAGE_KEYS.selectedBusinessId, state.selectedBusinessId);
   if (els.postBusinessSelect) els.postBusinessSelect.value = state.selectedBusinessId;
+
+  syncActiveProfileState(nextId);
+  void refreshActiveBrowserProfileInfo();
   syncBusinessImageRefUi();
+  renderPresetSelect();
+  renderPlatformList();
+  syncSelectionUi();
+
+  const biz = getSelectedBusiness();
+  if (applyDefaultPreset) {
+    const currentPreset = state.presets.find((p) => p.id === state.selectedPresetId);
+    if (biz?.default_preset_id) {
+      const defPreset = state.presets.find((p) => p.id === biz.default_preset_id);
+      if (defPreset) {
+        state.selectedPresetId = defPreset.id;
+        if (els.instructionsInput) els.instructionsInput.value = defPreset.text;
+        renderPresetSelect();
+        appendLog(`업체 기본 프리셋 자동 적용: "${defPreset.name}"`);
+      }
+    } else if (currentPreset?.business_id && currentPreset.business_id !== nextId) {
+      state.selectedPresetId = "";
+      if (els.instructionsInput) els.instructionsInput.value = "";
+      renderPresetSelect();
+    }
+  }
+
+  if (autoCheckAuth && prevId !== nextId && state.env?.chrome?.installed) {
+    const auth = state.auth;
+    const unchecked = PLATFORMS.some((p) => (auth[p.id]?.status || "neutral") === "neutral");
+    if (unchecked && !state.busyLoginCheck) {
+      void checkAllPlatformLogins({ silent: true, businessId: nextId || null });
+    }
+  }
 }
 
 function buildBusinessContextPayload() {
@@ -3525,8 +3969,11 @@ function resetBusinessForm() {
   if (els.bizNameInput) els.bizNameInput.value = "";
   if (els.bizCategoryInput) els.bizCategoryInput.value = "";
   if (els.bizDescriptionInput) els.bizDescriptionInput.value = "";
+  if (els.bizDefaultPresetSelect) els.bizDefaultPresetSelect.value = "";
   renderBusinessList();
   renderEditingBusinessImages();
+  renderBusinessProfileSection();
+  renderBusinessPresetsSection();
 }
 
 function selectBusinessForEdit(id) {
@@ -3550,6 +3997,8 @@ function selectBusinessForEdit(id) {
   if (els.bizDescriptionInput) els.bizDescriptionInput.value = found.description || "";
   renderBusinessList();
   renderEditingBusinessImages();
+  renderBusinessProfileSection();
+  renderBusinessPresetsSection(found.default_preset_id || "");
 
   const paths = state.editingBusinessImages.map((i) => i.path);
   void ensureImageThumbnails(paths).then(() => {
@@ -3559,12 +4008,144 @@ function selectBusinessForEdit(id) {
   });
 }
 
+async function renderBusinessProfileSection() {
+  const bizId = state.editingBusinessId;
+  const hasSavedBiz = Boolean(bizId);
+  if (els.bizOpenNaverLoginBtn) els.bizOpenNaverLoginBtn.disabled = !hasSavedBiz;
+  if (els.bizOpenTistoryLoginBtn) els.bizOpenTistoryLoginBtn.disabled = !hasSavedBiz;
+  if (els.bizCheckLoginBtn) els.bizCheckLoginBtn.disabled = !hasSavedBiz;
+
+  if (!hasSavedBiz) {
+    if (els.bizProfileDirText) {
+      els.bizProfileDirText.textContent = "업체를 먼저 저장하면 전용 Chrome 프로필 폴더가 생성됩니다.";
+    }
+    if (els.bizProfileAuthSummary) els.bizProfileAuthSummary.textContent = "";
+    return;
+  }
+
+  const key = getProfileKey(bizId);
+  const auth = state.authByProfile[key] || emptyAuthPair();
+  if (els.bizProfileAuthSummary) {
+    const parts = PLATFORMS.map((p) => {
+      const a = auth[p.id];
+      if (!a || a.status === "neutral") return `${p.label}: 미확인`;
+      if (a.status === "loading") return `${p.label}: 확인 중...`;
+      if (a.status === "ok") return `${p.label}: ${a.account || "로그인됨"}`;
+      return `${p.label}: 로그인 필요`;
+    });
+    els.bizProfileAuthSummary.textContent = parts.join(" · ");
+  }
+
+  try {
+    const info = await invoke("get_browser_profile_info", { businessId: bizId });
+    if (state.editingBusinessId === bizId && els.bizProfileDirText && info?.profile_dir) {
+      els.bizProfileDirText.textContent = info.profile_dir;
+    }
+  } catch (_) {}
+}
+
+function renderBusinessPresetsSection(selectedDefaultId = undefined) {
+  const bizId = state.editingBusinessId || state.editingBusinessDraftId || "";
+  const currentBiz = state.businesses.find((b) => b.id === state.editingBusinessId);
+  const effectiveDefaultId =
+    selectedDefaultId !== undefined
+      ? selectedDefaultId
+      : els.bizDefaultPresetSelect?.value || currentBiz?.default_preset_id || "";
+
+  if (els.bizDefaultPresetSelect) {
+    els.bizDefaultPresetSelect.innerHTML = "";
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = "설정 안 함 (직접 입력 유지)";
+    els.bizDefaultPresetSelect.appendChild(noneOpt);
+
+    const { businessPresets, sharedPresets } = getVisiblePresetsForBusiness(state.editingBusinessId || "");
+    if (businessPresets.length > 0) {
+      const grp = document.createElement("optgroup");
+      grp.label = "이 업체 전용 프리셋";
+      for (const p of businessPresets) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.name;
+        grp.appendChild(opt);
+      }
+      els.bizDefaultPresetSelect.appendChild(grp);
+    }
+    if (sharedPresets.length > 0) {
+      const grp = document.createElement("optgroup");
+      grp.label = "공용 프리셋";
+      for (const p of sharedPresets) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.name;
+        grp.appendChild(opt);
+      }
+      els.bizDefaultPresetSelect.appendChild(grp);
+    }
+    const valid =
+      businessPresets.some((p) => p.id === effectiveDefaultId) ||
+      sharedPresets.some((p) => p.id === effectiveDefaultId);
+    els.bizDefaultPresetSelect.value = valid ? effectiveDefaultId : "";
+  }
+
+  if (els.bizPresetsList) {
+    els.bizPresetsList.innerHTML = "";
+    const exclusive = state.presets.filter(
+      (p) => p.business_id && (p.business_id === state.editingBusinessId || p.business_id === bizId)
+    );
+    if (exclusive.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "등록된 이 업체 전용 프리셋이 없습니다.";
+      els.bizPresetsList.appendChild(empty);
+    } else {
+      for (const p of exclusive) {
+        const item = document.createElement("div");
+        item.className = "biz-preset-item";
+        const info = document.createElement("div");
+        info.className = "biz-preset-info";
+        const nameEl = document.createElement("strong");
+        nameEl.textContent = p.name;
+        const textEl = document.createElement("span");
+        textEl.className = "hint";
+        textEl.textContent = p.text;
+        info.append(nameEl, textEl);
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-ghost btn-sm";
+        delBtn.textContent = "삭제";
+        delBtn.onclick = async () => {
+          const prev = state.presets.map((x) => ({ ...x }));
+          state.presets = state.presets.filter((x) => x.id !== p.id);
+          if (state.selectedPresetId === p.id) state.selectedPresetId = "";
+          renderPresetSelect();
+          renderBusinessPresetsSection();
+          try {
+            await invoke("save_instruction_presets", { presets: state.presets });
+            showToast(`전용 프리셋 '${p.name}' 삭제됨`);
+          } catch (err) {
+            state.presets = prev;
+            renderPresetSelect();
+            renderBusinessPresetsSection();
+            presentParsedError(err, "전용 프리셋 삭제 실패");
+          }
+        };
+
+        item.append(info, delBtn);
+        els.bizPresetsList.appendChild(item);
+      }
+    }
+  }
+}
+
 async function loadBusinesses() {
   try {
     const list = await invoke("load_businesses");
     state.businesses = Array.isArray(list) ? list : [];
     syncBusinessSelectors();
     renderBusinessList();
+    renderPostsSidebar();
     if (state.editingBusinessId && state.businesses.some((b) => b.id === state.editingBusinessId)) {
       selectBusinessForEdit(state.editingBusinessId);
     } else if (state.businesses.length > 0 && !state.editingBusinessId && !els.bizNameInput?.value.trim()) {
@@ -3603,6 +4184,7 @@ async function saveBusinessForm() {
       path: img.path,
       label: (img.label || "").trim(),
     })),
+    default_preset_id: els.bizDefaultPresetSelect?.value.trim() || null,
     created_at: existing?.created_at || now,
     updated_at: now,
   };
@@ -3650,6 +4232,8 @@ async function handleDeleteBusinessClick() {
     } else {
       syncBusinessSelectors();
     }
+    state.presets = state.presets.filter((p) => p.business_id !== targetId);
+    renderPresetSelect();
     if (state.businesses.length > 0) {
       selectBusinessForEdit(state.businesses[0].id);
     } else {
@@ -4051,92 +4635,143 @@ async function generateForTarget(target, topic, model, idx, total, prevTitles) {
   const selectedBiz = getSelectedBusiness();
   const businessContext = buildBusinessContextPayload();
 
-  const res = await invoke("generate_post", {
-    req: {
-      topic,
-      instructions,
-      image_paths: existingImages,
-      model: model || null,
-      auto_image_count: shouldAutoAiImages ? state.autoImageCount : 0,
-      business_context: businessContext,
-    },
-  });
-
-  const draft = {
-    title: res.title,
-    html: res.html,
-    tags: (res.tags || []).join(", "),
+  let progressKey = `pending_blog_${Date.now()}_${idx}`;
+  let itemElapsed = 0;
+  setPostProgress(progressKey, {
+    id: progressKey,
+    title: topic.trim(),
     topic: topic.trim(),
-  };
+    business_id: state.selectedBusinessId || null,
+    targetLabel: target?.name || "",
+    pct: 12,
+    shortText: "AI 본문 작성 중... (0초)",
+    isScheduled: false,
+  });
+  state.activeProgressPostId = progressKey;
 
-  let targetImages = [...existingImages];
-  let persistedId = null;
-
-  const persistCurrentDraft = async (imagesToSave) => {
-    if (target) {
-      const prevDraft = state.draftsByTarget[target.key];
-      const isSameTopic = prevDraft && (prevDraft.topic || "").trim() === topic.trim();
-      state.draftsByTarget[target.key] = draft;
-      const saved = await persistDraftAsPost({
-        id: persistedId || (isSameTopic ? state.postIdsByTarget[target.key] || null : null),
-        topic,
-        draft,
-        images: imagesToSave,
+  let itemTimer = setInterval(() => {
+    itemElapsed += 1;
+    if (!state.cancelRequested && state.activeProgressPostId === progressKey) {
+      setPostProgress(progressKey, {
+        pct: Math.min(54, Math.round(12 + itemElapsed * 1.1)),
+        shortText: `AI 본문 작성 중... (${itemElapsed}초)`,
       });
-      persistedId = saved.id;
-      state.postIdsByTarget[target.key] = saved.id;
-      if (target.key === state.activeDraftKey) {
+    }
+  }, 1000);
+
+  try {
+    const res = await invoke("generate_post", {
+      req: {
+        topic,
+        instructions,
+        image_paths: existingImages,
+        model: model || null,
+        auto_image_count: shouldAutoAiImages ? state.autoImageCount : 0,
+        business_context: businessContext,
+      },
+    });
+    clearInterval(itemTimer);
+    itemTimer = null;
+
+    const draft = {
+      title: res.title,
+      html: res.html,
+      tags: (res.tags || []).join(", "),
+      topic: topic.trim(),
+    };
+
+    let targetImages = [...existingImages];
+    let persistedId = null;
+
+    const persistCurrentDraft = async (imagesToSave) => {
+      if (target) {
+        const prevDraft = state.draftsByTarget[target.key];
+        const isSameTopic = prevDraft && (prevDraft.topic || "").trim() === topic.trim();
+        state.draftsByTarget[target.key] = draft;
+        const saved = await persistDraftAsPost({
+          id: persistedId || (isSameTopic ? state.postIdsByTarget[target.key] || null : null),
+          topic,
+          draft,
+          images: imagesToSave,
+        });
+        persistedId = saved.id;
+        state.postIdsByTarget[target.key] = saved.id;
+        if (progressKey !== saved.id) {
+          migratePostProgress(progressKey, saved.id, {
+            title: draft.title,
+            pct: shouldAutoAiImages ? 58 : 94,
+            shortText: shouldAutoAiImages ? "본문 완료 · 이미지 생성 중..." : "저장 완료",
+          });
+          progressKey = saved.id;
+        }
+        if (target.key === state.activeDraftKey) {
+          loadDraftIntoEditor(draft);
+          renderImages();
+        }
+        renderDraftTabs();
+      } else {
+        state.sharedDraft = draft;
+        const saved = await persistDraftAsPost({
+          id: persistedId,
+          topic,
+          draft,
+          images: imagesToSave,
+        });
+        persistedId = saved.id;
+        state.activePostId = saved.id;
+        if (progressKey !== saved.id) {
+          migratePostProgress(progressKey, saved.id, {
+            title: draft.title,
+            pct: shouldAutoAiImages ? 58 : 94,
+            shortText: shouldAutoAiImages ? "본문 완료 · 이미지 생성 중..." : "저장 완료",
+          });
+          progressKey = saved.id;
+        }
+        state.editorDirty = false;
         loadDraftIntoEditor(draft);
+      }
+    };
+
+    // Persist text draft immediately so text is preserved even if image generation fails.
+    await persistCurrentDraft(targetImages);
+
+    if (shouldAutoAiImages) {
+      const prompts = normalizeGeneratedImagePrompts(
+        res.image_prompts,
+        draft,
+        topic,
+        state.autoImageCount,
+        selectedBiz
+      );
+      draft.html = ensureImagePlaceholdersInHtml(draft.html, prompts.length);
+      const provLabel = { deapi: "deAPI", kie: "Kie.ai", antigravity: "Antigravity CLI" }[state.imageProvider] || state.imageProvider;
+      const selectedModel = getSelectedImageModel(state.imageProvider);
+      appendLog(`[${provLabel} · ${selectedModel}] 본문 문맥 맞춤 이미지 ${prompts.length}장 생성 시작`);
+      els.progressStage.textContent = `${provLabel}로 문맥 맞춤 이미지 ${prompts.length}장 생성 중...`;
+      setPostProgress(progressKey, {
+        pct: 60,
+        shortText: `${provLabel} 이미지 ${prompts.length}장 생성 중...`,
+      });
+
+      const genPaths = await generateAiImagesForPrompts(prompts);
+      if (target) {
+        state.imagesByTarget[target.key] = genPaths;
+      } else {
+        state.images = genPaths;
+      }
+      targetImages = genPaths;
+      await persistCurrentDraft(targetImages);
+      if (!target || target.key === state.activeDraftKey) {
         renderImages();
       }
-      renderDraftTabs();
-    } else {
-      state.sharedDraft = draft;
-      const saved = await persistDraftAsPost({
-        id: persistedId,
-        topic,
-        draft,
-        images: imagesToSave,
-      });
-      persistedId = saved.id;
-      state.activePostId = saved.id;
-      state.editorDirty = false;
-      loadDraftIntoEditor(draft);
+      appendLog(`[${provLabel}] AI 이미지 ${genPaths.length}장 생성 및 본문 삽입 완료`);
     }
-  };
 
-  // Persist text draft immediately so text is preserved even if image generation fails.
-  await persistCurrentDraft(targetImages);
-
-  if (shouldAutoAiImages) {
-    const prompts = normalizeGeneratedImagePrompts(
-      res.image_prompts,
-      draft,
-      topic,
-      state.autoImageCount,
-      selectedBiz
-    );
-    draft.html = ensureImagePlaceholdersInHtml(draft.html, prompts.length);
-    const provLabel = { deapi: "deAPI", kie: "Kie.ai", antigravity: "Antigravity CLI" }[state.imageProvider] || state.imageProvider;
-    const selectedModel = getSelectedImageModel(state.imageProvider);
-    appendLog(`[${provLabel} · ${selectedModel}] 본문 문맥 맞춤 이미지 ${prompts.length}장 생성 시작`);
-    els.progressStage.textContent = `${provLabel}로 문맥 맞춤 이미지 ${prompts.length}장 생성 중...`;
-
-    const genPaths = await generateAiImagesForPrompts(prompts);
-    if (target) {
-      state.imagesByTarget[target.key] = genPaths;
-    } else {
-      state.images = genPaths;
-    }
-    targetImages = genPaths;
-    await persistCurrentDraft(targetImages);
-    if (!target || target.key === state.activeDraftKey) {
-      renderImages();
-    }
-    appendLog(`[${provLabel}] AI 이미지 ${genPaths.length}장 생성 및 본문 삽입 완료`);
+    return draft;
+  } finally {
+    clearInterval(itemTimer);
+    clearPostProgress(progressKey);
   }
-
-  return draft;
 }
 
 function setExecutionBusy(busy) {
@@ -4657,6 +5292,18 @@ async function runStartPipeline() {
       setInlineStatus(els.publishStatus, `(${i + 1}/${checked.length}) '${target.name}' 포스팅 진행 중...`);
       appendLog(`${state.activePublishPrefix}포스팅 시작`);
 
+      const pubPostId = state.perBlogGenerate
+        ? state.postIdsByTarget[target.key]
+        : state.activePostId;
+      if (pubPostId) {
+        state.activePublishPostId = pubPostId;
+        setPostProgress(pubPostId, {
+          id: pubPostId,
+          pct: 20,
+          shortText: `${target.name} 업로드 중...`,
+        });
+      }
+
       try {
         const result = await invoke("publish_post", {
           platform: target.platform,
@@ -4672,14 +5319,12 @@ async function runStartPipeline() {
             visibility,
             blog_url: target.blogUrl,
           },
+          businessId: state.selectedBusinessId || null,
         });
         results.push({ target, ok: true, result });
         appendLog(`${state.activePublishPrefix}완료: ${result.message}`);
 
-        const postIdForUpload = state.perBlogGenerate
-          ? state.postIdsByTarget[target.key]
-          : state.activePostId;
-        await recordUploadForPost(postIdForUpload, target, mode, result);
+        await recordUploadForPost(pubPostId, target, mode, result);
       } catch (err) {
         const parsed = parseAppError(err);
         if (parsed.code === "CANCELLED" || state.cancelRequested) {
@@ -4692,6 +5337,11 @@ async function runStartPipeline() {
         }
         results.push({ target, ok: false, rawErr: err, parsed });
         appendLog(`${state.activePublishPrefix}실패: ${parsed.friendly}${parsed.detail ? ` (${parsed.detail})` : ""}`);
+      } finally {
+        if (pubPostId) clearPostProgress(pubPostId);
+        if (state.activePublishPostId === pubPostId) {
+          state.activePublishPostId = null;
+        }
       }
     }
 
@@ -4959,30 +5609,85 @@ function clearPresetDeleteConfirm() {
   }
 }
 
+function getVisiblePresetsForBusiness(businessId) {
+  const bizId = String(businessId || "").trim();
+  const businessPresets = bizId
+    ? state.presets.filter((p) => p.business_id === bizId)
+    : [];
+  const sharedPresets = state.presets.filter((p) => !p.business_id);
+  return { businessPresets, sharedPresets };
+}
+
+function getVisiblePresetListForBusiness(businessId) {
+  const { businessPresets, sharedPresets } = getVisiblePresetsForBusiness(businessId);
+  return [...businessPresets, ...sharedPresets];
+}
+
 function renderPresetSelect() {
   clearPresetDeleteConfirm();
+  const biz = getSelectedBusiness();
+  const bizId = biz?.id || "";
+  const { businessPresets, sharedPresets } = getVisiblePresetsForBusiness(bizId);
+  const visibleAll = [...businessPresets, ...sharedPresets];
+
+  if (els.presetScopeSelect) {
+    els.presetScopeSelect.innerHTML = "";
+    const sharedOpt = document.createElement("option");
+    sharedOpt.value = "";
+    sharedOpt.textContent = "공용 프리셋";
+    els.presetScopeSelect.appendChild(sharedOpt);
+    if (biz) {
+      const bizOpt = document.createElement("option");
+      bizOpt.value = biz.id;
+      bizOpt.textContent = `${biz.name} 전용`;
+      els.presetScopeSelect.appendChild(bizOpt);
+    }
+  }
+
   els.presetSelect.innerHTML = "";
   const placeholder = document.createElement("option");
   placeholder.value = "";
   placeholder.textContent =
-    state.presets.length > 0 ? `프리셋 선택... (${state.presets.length}개)` : "저장된 프리셋 없음";
+    visibleAll.length > 0 ? `프리셋 선택... (${visibleAll.length}개)` : "저장된 프리셋 없음";
   els.presetSelect.appendChild(placeholder);
 
-  for (const preset of state.presets) {
+  const appendOption = (parent, preset) => {
     const opt = document.createElement("option");
     opt.value = preset.id;
-    opt.textContent = preset.name;
-    els.presetSelect.appendChild(opt);
+    const isDefault = Boolean(biz?.default_preset_id && biz.default_preset_id === preset.id);
+    opt.textContent = isDefault ? `★ ${preset.name} (기본)` : preset.name;
+    parent.appendChild(opt);
+  };
+
+  if (businessPresets.length > 0 && biz) {
+    const grp = document.createElement("optgroup");
+    grp.label = `${biz.name} 전용 프리셋`;
+    for (const preset of businessPresets) appendOption(grp, preset);
+    els.presetSelect.appendChild(grp);
+  }
+  if (sharedPresets.length > 0) {
+    const grp = document.createElement("optgroup");
+    grp.label = "공용 프리셋";
+    for (const preset of sharedPresets) appendOption(grp, preset);
+    els.presetSelect.appendChild(grp);
   }
 
-  const stillExists = state.presets.some((p) => p.id === state.selectedPresetId);
+  const stillExists = visibleAll.some((p) => p.id === state.selectedPresetId);
   if (!stillExists) {
     state.selectedPresetId = "";
   }
   els.presetSelect.value = state.selectedPresetId;
   els.deletePresetBtn.classList.toggle("hidden", !state.selectedPresetId);
   els.deletePresetBtn.disabled = !state.selectedPresetId;
+  if (els.setDefaultPresetBtn) {
+    const showDefaultBtn = Boolean(biz && state.selectedPresetId);
+    els.setDefaultPresetBtn.classList.toggle("hidden", !showDefaultBtn);
+    const isAlreadyDefault = Boolean(biz && biz.default_preset_id === state.selectedPresetId);
+    els.setDefaultPresetBtn.textContent = isAlreadyDefault ? "★ 기본 해제" : "기본으로";
+  }
   renderPlatformList();
+  renderBusinessPresetsSection();
+  window.SchedulerStudio?.onSharedStateChanged();
 }
 
 async function loadInstructionPresets() {
@@ -4998,6 +5703,7 @@ async function loadInstructionPresets() {
 async function commitSavePreset() {
   const name = els.presetNameInput.value.trim();
   const text = els.instructionsInput.value.trim();
+  const scopeBizId = els.presetScopeSelect?.value.trim() || null;
   if (!name) {
     setInlineStatus(els.publishStatus, "프리셋 이름을 입력해 주세요.", true);
     getMotion().springShake(els.presetNameInput);
@@ -5012,14 +5718,16 @@ async function commitSavePreset() {
   const prevPresets = state.presets.map((p) => ({ ...p }));
   const prevSelectedId = state.selectedPresetId;
 
-  // Optimistic UI: update preset list & close row immediately
-  const existing = state.presets.find((p) => p.name === name);
+  // Optimistic UI: match both name AND scope so business-exclusive and shared presets don't clobber each other
+  const existing = state.presets.find(
+    (p) => p.name === name && (p.business_id || null) === scopeBizId
+  );
   if (existing) {
     existing.text = text;
     state.selectedPresetId = existing.id;
   } else {
     const id = String(Date.now());
-    state.presets.push({ id, name, text });
+    state.presets.push({ id, name, text, business_id: scopeBizId });
     state.selectedPresetId = id;
   }
   renderPresetSelect();
@@ -5028,7 +5736,7 @@ async function commitSavePreset() {
 
   try {
     await invoke("save_instruction_presets", { presets: state.presets });
-    appendLog(`지시사항 프리셋 저장 완료: "${name}"`);
+    appendLog(`지시사항 프리셋 저장 완료: "${name}"${scopeBizId ? " (업체 전용)" : " (공용)"}`);
   } catch (err) {
     state.presets = prevPresets;
     state.selectedPresetId = prevSelectedId;
@@ -5068,7 +5776,7 @@ els.postSearchInput.addEventListener("input", () => {
 });
 
 els.alertCloseBtn.addEventListener("click", clearAlert);
-els.checkAllLoginBtn.addEventListener("click", checkAllPlatformLogins);
+els.checkAllLoginBtn.addEventListener("click", () => checkAllPlatformLogins());
 
 // Funnel Navigation, Collapsed Summary Click & IME-safe Enter Keys
 document.querySelectorAll("[data-open-step]").forEach((btn) => {
@@ -5080,11 +5788,29 @@ document.querySelectorAll("[data-open-step]").forEach((btn) => {
 
 els.nextStepTopicBtn.addEventListener("click", () => advanceFunnelStep(0));
 els.nextStepTargetsBtn.addEventListener("click", () => advanceFunnelStep(1));
-els.nextStepOptionsBtn.addEventListener("click", () => advanceFunnelStep(2));
+els.blogSetupGenerateBtn?.addEventListener("click", () => {
+  const topic = els.topicInput.value.trim();
+  if (!topic) {
+    setStepError(0, "생성할 글 주제를 입력해 주세요.");
+    getMotion().springShake(els.topicInput);
+    els.topicInput.focus();
+    return;
+  }
+  openFunnelStep(2);
+  void runGenerateOnly();
+});
 
 els.topicInput.addEventListener("keydown", (e) => {
   if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Enter") {
+    e.preventDefault();
+    advanceFunnelStep(0);
+  }
+});
+
+els.instructionsInput?.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
     e.preventDefault();
     advanceFunnelStep(0);
   }
@@ -5095,16 +5821,6 @@ els.funnelSteps[1]?.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.target.closest(".manual-blog-row") && e.target.tagName !== "BUTTON") {
     e.preventDefault();
     advanceFunnelStep(1);
-  }
-});
-
-els.funnelSteps[2]?.addEventListener("keydown", (e) => {
-  if (e.isComposing || e.keyCode === 229) return;
-  if (e.key === "Enter") {
-    if (e.target.tagName === "TEXTAREA" && !(e.metaKey || e.ctrlKey)) return;
-    if (e.target.id === "preset-name-input" || e.target.tagName === "BUTTON") return;
-    e.preventDefault();
-    advanceFunnelStep(2);
   }
 });
 
@@ -5121,10 +5837,9 @@ document.querySelectorAll(".quick-topic-chip").forEach((chip) => {
 });
 
 els.skipToManualBtn.addEventListener("click", () => {
-  state.maxUnlockedStep = 3;
-  state.activeStep = 3;
+  state.activeStep = 2;
+  setEditorExpanded(true, { animate: false });
   renderFunnel({ animate: true, focus: false });
-  setEditorExpanded(true, { animate: true });
   getMotion().scrollAndFocus(els.editorCard, els.postTitle);
 });
 
@@ -5302,6 +6017,30 @@ els.savePostBtn.addEventListener("click", async () => {
   }
 });
 
+els.toggleConfirmPostBtn?.addEventListener("click", async () => {
+  try {
+    let post = getCurrentActivePostRecord();
+    if (!post || state.editorDirty) {
+      post = await saveActiveEditorPost({ explicit: false });
+    }
+    if (!post) return;
+    const nextConfirmed = !Boolean(post.confirmed);
+    const updated = await invoke("set_post_confirmed", {
+      postId: post.id,
+      confirmed: nextConfirmed,
+    });
+    mergeUpdatedPostIntoState(updated);
+    window.SchedulerStudio?.onSharedStateChanged();
+    showToast(
+      nextConfirmed
+        ? "이 글을 스케줄러 업로드 대상(승인됨)으로 지정했습니다."
+        : "글의 발행 승인을 해제했습니다."
+    );
+  } catch (err) {
+    presentParsedError(err, "글 승인 상태 변경 실패");
+  }
+});
+
 els.regenActiveDraftBtn.addEventListener("click", async () => {
   const topic = els.topicInput.value.trim();
   if (!topic) {
@@ -5420,12 +6159,47 @@ document.addEventListener("selectionchange", () => {
 els.presetSelect.addEventListener("change", () => {
   state.selectedPresetId = els.presetSelect.value;
   clearPresetDeleteConfirm();
+  const biz = getSelectedBusiness();
   els.deletePresetBtn.classList.toggle("hidden", !state.selectedPresetId);
   els.deletePresetBtn.disabled = !state.selectedPresetId;
+  if (els.setDefaultPresetBtn) {
+    const showDefaultBtn = Boolean(biz && state.selectedPresetId);
+    els.setDefaultPresetBtn.classList.toggle("hidden", !showDefaultBtn);
+    const isAlreadyDefault = Boolean(biz && biz.default_preset_id === state.selectedPresetId);
+    els.setDefaultPresetBtn.textContent = isAlreadyDefault ? "★ 기본 해제" : "기본으로";
+  }
   const found = state.presets.find((p) => p.id === state.selectedPresetId);
   if (found) {
     els.instructionsInput.value = found.text;
     appendLog(`프리셋 적용: "${found.name}"`);
+  }
+});
+
+els.setDefaultPresetBtn?.addEventListener("click", async () => {
+  const biz = getSelectedBusiness();
+  if (!biz || !state.selectedPresetId) return;
+  const isClearing = biz.default_preset_id === state.selectedPresetId;
+  const nextDefaultId = isClearing ? null : state.selectedPresetId;
+  const updatedProfile = {
+    ...biz,
+    default_preset_id: nextDefaultId,
+    updated_at: Date.now(),
+  };
+  try {
+    const saved = await invoke("upsert_business", { profile: updatedProfile });
+    const rest = state.businesses.filter((b) => b.id !== saved.id);
+    state.businesses = [saved, ...rest];
+    renderPresetSelect();
+    if (state.editingBusinessId === saved.id) {
+      renderBusinessPresetsSection(saved.default_preset_id || "");
+    }
+    showToast(
+      nextDefaultId
+        ? `'${saved.name}'의 기본 프리셋으로 설정했습니다.`
+        : `'${saved.name}'의 기본 프리셋을 해제했습니다.`
+    );
+  } catch (err) {
+    presentParsedError(err, "기본 프리셋 지정 실패");
   }
 });
 
@@ -5442,6 +6216,9 @@ els.savePresetBtn.addEventListener("click", () => {
   }
   const current = state.presets.find((p) => p.id === state.selectedPresetId);
   els.presetNameInput.value = current ? current.name : "";
+  if (els.presetScopeSelect) {
+    els.presetScopeSelect.value = current?.business_id || (state.selectedBusinessId || "");
+  }
   els.presetSaveRow.classList.remove("hidden");
   els.presetNameInput.focus();
   els.presetNameInput.select();
@@ -5501,8 +6278,15 @@ els.navStudioBlog?.addEventListener("click", () => setStageTab("blog"));
 els.navStudioCardnews?.addEventListener("click", () => setStageTab("cardnews"));
 els.navStudioSingleImage?.addEventListener("click", () => setStageTab("single-image"));
 els.businessTabBtn?.addEventListener("click", () => setStageTab("business"));
+els.navStudioScheduler?.addEventListener("click", () => setStageTab("scheduler"));
 
-els.topbarModelPill?.addEventListener("click", () => openSettingsModal({ focusModel: true }));
+els.topbarModelSelect?.addEventListener("change", () => {
+  const chosen = els.topbarModelSelect.value.trim();
+  if (els.modelInput) els.modelInput.value = chosen;
+  localStorage.setItem(STORAGE_KEYS.textModel, chosen);
+  syncTopbarChips();
+  updateFunnelSummaries();
+});
 els.topbarImagePill?.addEventListener("click", () => openSettingsModal());
 
 els.bizUseForPostBtn?.addEventListener("click", () => {
@@ -5536,6 +6320,125 @@ els.newBusinessBtn?.addEventListener("click", resetBusinessForm);
 els.bizSaveBtn?.addEventListener("click", saveBusinessForm);
 els.bizDeleteBtn?.addEventListener("click", handleDeleteBusinessClick);
 els.bizPickImagesBtn?.addEventListener("click", pickAndImportBusinessImages);
+els.bizDefaultPresetSelect?.addEventListener("change", () => setBusinessDirty(true));
+els.bizOpenNaverLoginBtn?.addEventListener("click", () => {
+  if (state.editingBusinessId) void triggerPlatformLogin("naver", state.editingBusinessId);
+});
+els.bizOpenTistoryLoginBtn?.addEventListener("click", () => {
+  if (state.editingBusinessId) void triggerPlatformLogin("tistory", state.editingBusinessId);
+});
+els.bizCheckLoginBtn?.addEventListener("click", () => {
+  if (state.editingBusinessId) {
+    void checkAllPlatformLogins({ silent: false, businessId: state.editingBusinessId });
+  }
+});
+els.bizAddPresetBtn?.addEventListener("click", async () => {
+  const bizId = state.editingBusinessId;
+  if (!bizId) {
+    showAlert({
+      level: "warn",
+      title: "업체를 먼저 저장해 주세요",
+      message: "업체 전용 프리셋을 추가하려면 먼저 업체정보를 저장해야 합니다.",
+    });
+    return;
+  }
+  const name = els.bizNewPresetName?.value.trim() || "";
+  const text = els.bizNewPresetText?.value.trim() || "";
+  if (!name || !text) {
+    getMotion().springShake(!name ? els.bizNewPresetName : els.bizNewPresetText);
+    return;
+  }
+  const prev = state.presets.map((p) => ({ ...p }));
+  const existing = state.presets.find((p) => p.name === name && p.business_id === bizId);
+  if (existing) {
+    existing.text = text;
+  } else {
+    state.presets.push({ id: String(Date.now()), name, text, business_id: bizId });
+  }
+  renderPresetSelect();
+  if (els.bizNewPresetName) els.bizNewPresetName.value = "";
+  if (els.bizNewPresetText) els.bizNewPresetText.value = "";
+  try {
+    await invoke("save_instruction_presets", { presets: state.presets });
+    showToast(`'${name}' 전용 프리셋을 추가했습니다.`);
+  } catch (err) {
+    state.presets = prev;
+    renderPresetSelect();
+    presentParsedError(err, "업체 전용 프리셋 저장 실패");
+  }
+});
+
+els.topbarSchedRunningPill?.addEventListener("click", () => {
+  setStageTab("scheduler");
+  if (state.runningSchedulerJobId) {
+    window.SchedulerStudio?.focusJob?.(state.runningSchedulerJobId);
+  }
+});
+
+listen("navigate-tab", (event) => {
+  const tab = String(event.payload || "").trim();
+  if (tab) setStageTab(tab);
+});
+
+listen("scheduler-posts-updated", () => {
+  void loadSavedPosts();
+  window.SchedulerStudio?.onSharedStateChanged();
+});
+
+listen("scheduler-progress", (event) => {
+  const p = event.payload || {};
+  syncSchedulerRunningGlobal(p.finished ? null : p);
+
+  const tempKey = `sched_job_${p.job_id}`;
+  if (p.action === "generate_blog" || p.action === "generate_and_upload_blog") {
+    if (p.finished) {
+      clearPostProgress(tempKey);
+      if (p.post_id) clearPostProgress(p.post_id);
+      return;
+    }
+    if (p.post_id) {
+      if (state.postProgress.has(tempKey)) {
+        migratePostProgress(tempKey, p.post_id, {
+          title: p.title || p.topic || p.job_name,
+          pct: p.pct,
+          shortText: p.stage,
+          isScheduled: true,
+        });
+      } else {
+        setPostProgress(p.post_id, {
+          id: p.post_id,
+          title: p.title || p.topic || p.job_name,
+          topic: p.topic || "",
+          business_id: p.business_id || null,
+          pct: p.pct,
+          shortText: p.stage,
+          isScheduled: true,
+        });
+      }
+    } else {
+      setPostProgress(tempKey, {
+        id: tempKey,
+        title: p.title || p.topic || p.job_name,
+        topic: p.topic || "",
+        business_id: p.business_id || null,
+        pct: p.pct,
+        shortText: p.stage,
+        isScheduled: true,
+      });
+    }
+  } else if (p.action === "upload_confirmed_blog" && p.post_id) {
+    if (p.finished) {
+      clearPostProgress(p.post_id);
+    } else {
+      setPostProgress(p.post_id, {
+        id: p.post_id,
+        pct: p.pct,
+        shortText: p.stage,
+        isScheduled: true,
+      });
+    }
+  }
+});
 
 listen("post-progress", (event) => {
   const msg = String(event.payload || "");
@@ -5546,6 +6449,13 @@ listen("post-progress", (event) => {
     const next = Math.min(cap, Math.max(current + state.progressRange.span * 0.14, state.progressRange.base));
     setProgress(next, `${state.activePublishPrefix}${msg}`, "running");
   }
+  if (state.activePublishPostId && state.postProgress.has(state.activePublishPostId)) {
+    const cur = state.postProgress.get(state.activePublishPostId);
+    setPostProgress(state.activePublishPostId, {
+      pct: Math.min(95, (cur?.pct || 20) + 14),
+      shortText: msg || cur?.shortText || "업로드 중...",
+    });
+  }
 });
 
 listen("image-progress", (event) => {
@@ -5555,6 +6465,13 @@ listen("image-progress", (event) => {
   if (state.busyExecution || state.busyImageFetch) {
     els.progressStage.textContent = msg;
     setInlineStatus(els.publishStatus, msg);
+  }
+  if (state.activeProgressPostId && state.postProgress.has(state.activeProgressPostId)) {
+    const cur = state.postProgress.get(state.activeProgressPostId);
+    setPostProgress(state.activeProgressPostId, {
+      pct: Math.min(92, Math.max(60, (cur?.pct || 60) + 6)),
+      shortText: msg,
+    });
   }
 });
 
@@ -5618,6 +6535,20 @@ window.BlogPosterBridge = {
   getMotion,
   loadModelsForProvider,
   syncImageProviderUi,
+  createSidebarTaskItem,
+  createSidebarTagList,
+  createSidebarProgressBar,
+  applySidebarProgressBar,
+  renderSidebarEmptyState,
+  formatShortTimestamp,
+  loadSavedPosts,
+  loadBusinesses,
+  loadInstructionPresets,
+  getVisiblePresetsForBusiness,
+  triggerPlatformLoginForBusiness: (platformId, businessId) =>
+    triggerPlatformLogin(platformId, businessId || null),
+  getCardNewsConfig: () => window.CardNewsStudio?.getConfig?.() || { modes: [], specs: [] },
+  syncSchedulerRunningGlobal,
 };
 
 // ---------- In-App Auto Updater ----------
