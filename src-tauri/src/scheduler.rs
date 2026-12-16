@@ -31,6 +31,7 @@ pub enum ScheduleActionKind {
     GenerateCardnews,
     GenerateAndUploadBlog,
     UploadConfirmedBlog,
+    AnalyzeTrend,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -97,6 +98,53 @@ fn default_platform() -> String {
 
 fn default_publish_mode() -> PublishMode {
     PublishMode::Draft
+}
+
+fn default_trend_range() -> String {
+    "3m".to_string()
+}
+
+fn default_trend_geo() -> String {
+    "KR".to_string()
+}
+
+fn default_trend_format_filter() -> String {
+    "all".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrendJobConfig {
+    #[serde(default)]
+    pub enabled_before_gen: bool,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub manual_keywords: Vec<String>,
+    #[serde(default = "default_trend_range")]
+    pub range: String,
+    #[serde(default = "default_trend_geo")]
+    pub geo: String,
+    #[serde(default = "default_trend_format_filter")]
+    pub format_filter: String,
+    #[serde(default = "default_true")]
+    pub include_trend_context: bool,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+impl Default for TrendJobConfig {
+    fn default() -> Self {
+        Self {
+            enabled_before_gen: false,
+            prompt: String::new(),
+            manual_keywords: Vec::new(),
+            range: default_trend_range(),
+            geo: default_trend_geo(),
+            format_filter: default_trend_format_filter(),
+            include_trend_context: true,
+            model: None,
+        }
+    }
 }
 
 fn default_visibility() -> Visibility {
@@ -278,9 +326,13 @@ pub struct ScheduleJob {
     #[serde(default)]
     pub upload_config: UploadJobConfig,
     #[serde(default)]
+    pub trend_config: TrendJobConfig,
+    #[serde(default)]
     pub timing: ScheduleTiming,
     #[serde(default)]
     pub graph: Option<serde_json::Value>,
+    #[serde(default)]
+    pub trend_report_id: Option<String>,
     #[serde(default)]
     pub next_run_at: Option<i64>,
     #[serde(default)]
@@ -815,6 +867,22 @@ pub fn normalize_job(mut job: ScheduleJob, now_ms: i64) -> ScheduleJob {
     job.preset_id = clean_opt(job.preset_id.as_deref());
     job.topic = job.topic.trim().to_string();
     job.custom_prompt = job.custom_prompt.trim().to_string();
+    job.trend_report_id = clean_opt(job.trend_report_id.as_deref());
+    job.trend_config.prompt = job.trend_config.prompt.trim().to_string();
+    job.trend_config.manual_keywords = job
+        .trend_config
+        .manual_keywords
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(10)
+        .collect();
+    if job.trend_config.range.trim().is_empty() {
+        job.trend_config.range = default_trend_range();
+    }
+    if job.trend_config.geo.trim().is_empty() {
+        job.trend_config.geo = default_trend_geo();
+    }
     job.timing.interval_days = job.timing.interval_days.max(1);
     job.timing.weekdays.retain(|d| (1..=7).contains(d));
     job.timing.weekdays.sort_unstable();
@@ -1252,6 +1320,123 @@ async fn publish_saved_post_for_job(
     Ok(record)
 }
 
+async fn run_trend_analysis_for_job(
+    app: &tauri::AppHandle,
+    progress_ctx: &mut RunningJobInfo,
+    agy_path: &str,
+    prompt_override: &str,
+    biz: Option<&BusinessProfile>,
+    cfg: &TrendJobConfig,
+    base_pct: u8,
+    span_pct: u8,
+) -> Result<crate::trend::TrendReport, String> {
+    let settings = tokio::task::spawn_blocking(|| {
+        crate::trend::load_trend_settings_from(&env_check::trend_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("트렌드 API 설정 로드 실패: {}", e))??;
+
+    let eff_prompt = if !prompt_override.trim().is_empty() {
+        prompt_override.trim().to_string()
+    } else {
+        cfg.prompt.trim().to_string()
+    };
+    if eff_prompt.is_empty() && cfg.manual_keywords.is_empty() {
+        return Err("트렌드 분석 프롬프트 또는 비교 키워드가 비어 있습니다.".to_string());
+    }
+
+    let req = crate::trend::TrendAnalyzeRequest {
+        prompt: if eff_prompt.is_empty() {
+            format!("{} 트렌드 분석", cfg.manual_keywords.join(", "))
+        } else {
+            eff_prompt
+        },
+        manual_keywords: cfg.manual_keywords.clone(),
+        range: cfg.range.clone(),
+        geo: cfg.geo.clone(),
+        business_id: biz.map(|b| b.id.clone()),
+        business_context: build_business_context(biz, "auto"),
+        model: resolve_scheduler_text_model(cfg.model.as_deref()),
+    };
+
+    let app_cb = app.clone();
+    let base_ctx = progress_ctx.clone();
+    let report = crate::trend::analyze_trend_pipeline(agy_path, &settings, &req, |pct, stage| {
+        let mut next = base_ctx.clone();
+        let scaled = base_pct.saturating_add(((pct as f32 / 100.0) * (span_pct as f32)).round() as u8);
+        next.pct = scaled.min(95);
+        next.stage = stage.to_string();
+        emit_running_progress_sync(&app_cb, &next);
+    })
+    .await?;
+
+    let report_for_save = report.clone();
+    let saved = tokio::task::spawn_blocking(move || {
+        crate::trend::upsert_trend_report_in(&env_check::trend_reports_file_path(), report_for_save)
+    })
+    .await
+    .map_err(|e| format!("트렌드 리포트 저장 실패: {}", e))??;
+
+    let _ = app.emit("trend-reports-updated", &saved.id);
+    Ok(saved)
+}
+
+async fn resolve_topic_with_optional_trend(
+    app: &tauri::AppHandle,
+    progress_ctx: &mut RunningJobInfo,
+    agy_path: &str,
+    effective_topic: &str,
+    instructions: Option<String>,
+    biz: Option<&BusinessProfile>,
+    trend_cfg: &TrendJobConfig,
+    format_filter: &str,
+) -> Result<(String, Option<String>), String> {
+    if !trend_cfg.enabled_before_gen {
+        return Ok((effective_topic.to_string(), instructions));
+    }
+    let prompt_seed = if !trend_cfg.prompt.trim().is_empty() {
+        trend_cfg.prompt.as_str()
+    } else {
+        effective_topic
+    };
+    let report = run_trend_analysis_for_job(
+        app,
+        progress_ctx,
+        agy_path,
+        prompt_seed,
+        biz,
+        trend_cfg,
+        12,
+        28,
+    )
+    .await?;
+
+    let effective_filter = if trend_cfg.format_filter.trim() == "all" {
+        format_filter
+    } else {
+        trend_cfg.format_filter.trim()
+    };
+    let items = crate::trend::build_schedule_queue_from_report(
+        &report,
+        effective_filter,
+        trend_cfg.include_trend_context,
+    );
+    let picked = items.into_iter().next().ok_or_else(|| {
+        format!(
+            "트렌드 리포트 '{}'에서 생성할 추천 주제를 찾지 못했습니다.",
+            report.title
+        )
+    })?;
+    progress_ctx.topic = Some(picked.topic.clone());
+    let merged_inst = match (instructions, picked.custom_prompt.trim()) {
+        (Some(base), extra) if !extra.is_empty() => Some(format!("{}\n\n{}", base, extra)),
+        (Some(base), _) => Some(base),
+        (None, extra) if !extra.is_empty() => Some(extra.to_string()),
+        (None, _) => None,
+    };
+    Ok((picked.topic, merged_inst))
+}
+
 pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (ScheduleRunLog, Option<usize>) {
     let started_at = now_epoch_ms();
 
@@ -1380,6 +1565,7 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
             }
             ScheduleActionKind::GenerateCardnews => "카드뉴스 기획 준비 중...".to_string(),
             ScheduleActionKind::UploadConfirmedBlog => "승인 글 업로드 준비 중...".to_string(),
+            ScheduleActionKind::AnalyzeTrend => "트렌드 데이터 분석 준비 중...".to_string(),
         },
         pct: 12,
         topic: if effective_topic.is_empty() {
@@ -1395,8 +1581,88 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
     emit_running_progress(app, &progress_ctx).await;
 
     match job.action {
+        ScheduleActionKind::AnalyzeTrend => {
+            let prompt_seed = if !job.trend_config.prompt.trim().is_empty() {
+                job.trend_config.prompt.trim()
+            } else {
+                effective_topic.as_str()
+            };
+            if prompt_seed.is_empty() && job.trend_config.manual_keywords.is_empty() {
+                return (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "error".to_string(),
+                        message: "트렌드 분석 프롬프트 또는 키워드가 비어 있습니다.".to_string(),
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                );
+            }
+            let res = async {
+                let agy = require_agy().await?;
+                run_trend_analysis_for_job(
+                    app,
+                    &mut progress_ctx,
+                    &agy,
+                    prompt_seed,
+                    biz,
+                    &job.trend_config,
+                    14,
+                    82,
+                )
+                .await
+            }
+            .await;
+
+            match res {
+                Ok(report) => (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "success".to_string(),
+                        message: format!(
+                            "트렌드 분석 완료: \"{}\" (키워드 {}개 · 주제 {}개 저장)",
+                            report.title,
+                            report.keywords.len(),
+                            report.recommendations.len()
+                        ),
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    queue_item_idx,
+                ),
+                Err(err) => (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "error".to_string(),
+                        message: err,
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                ),
+            }
+        }
         ScheduleActionKind::GenerateBlog => {
-            if effective_topic.is_empty() {
+            if effective_topic.is_empty() && !job.trend_config.enabled_before_gen {
                 return (
                     ScheduleRunLog {
                         id: format!("log_{}", started_at),
@@ -1416,12 +1682,23 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
             }
             let res = async {
                 let agy = require_agy().await?;
-                generate_blog_post_for_job(
+                let (resolved_topic, resolved_inst) = resolve_topic_with_optional_trend(
                     app,
                     &mut progress_ctx,
                     &agy,
                     &effective_topic,
                     instructions,
+                    biz,
+                    &job.trend_config,
+                    "blog",
+                )
+                .await?;
+                generate_blog_post_for_job(
+                    app,
+                    &mut progress_ctx,
+                    &agy,
+                    &resolved_topic,
+                    resolved_inst,
                     biz,
                     &job.blog_config,
                 )
@@ -1468,7 +1745,7 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
             }
         }
         ScheduleActionKind::GenerateCardnews => {
-            if effective_topic.is_empty() {
+            if effective_topic.is_empty() && !job.trend_config.enabled_before_gen {
                 return (
                     ScheduleRunLog {
                         id: format!("log_{}", started_at),
@@ -1488,12 +1765,23 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
             }
             let res = async {
                 let agy = require_agy().await?;
-                generate_cardnews_for_job(
+                let (resolved_topic, resolved_inst) = resolve_topic_with_optional_trend(
                     app,
                     &mut progress_ctx,
                     &agy,
                     &effective_topic,
                     instructions,
+                    biz,
+                    &job.trend_config,
+                    "cardnews",
+                )
+                .await?;
+                generate_cardnews_for_job(
+                    app,
+                    &mut progress_ctx,
+                    &agy,
+                    &resolved_topic,
+                    resolved_inst,
                     biz,
                     &job.cardnews_config,
                 )
@@ -1544,7 +1832,7 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
             }
         }
         ScheduleActionKind::GenerateAndUploadBlog => {
-            if effective_topic.is_empty() {
+            if effective_topic.is_empty() && !job.trend_config.enabled_before_gen {
                 return (
                     ScheduleRunLog {
                         id: format!("log_{}", started_at),
@@ -1564,12 +1852,23 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
             }
             let res = async {
                 let agy = require_agy().await?;
-                let (saved, title) = generate_blog_post_for_job(
+                let (resolved_topic, resolved_inst) = resolve_topic_with_optional_trend(
                     app,
                     &mut progress_ctx,
                     &agy,
                     &effective_topic,
                     instructions,
+                    biz,
+                    &job.trend_config,
+                    "blog",
+                )
+                .await?;
+                let (saved, title) = generate_blog_post_for_job(
+                    app,
+                    &mut progress_ctx,
+                    &agy,
+                    &resolved_topic,
+                    resolved_inst,
                     biz,
                     &job.blog_config,
                 )
@@ -1730,12 +2029,40 @@ pub async fn run_job_and_record(
     let job_snapshot = {
         let _store_guard = state.scheduler_store_lock.lock().await;
         let path = env_check::scheduler_file_path();
-        let store = load_scheduler_store_from(&path)?;
-        store
+        let mut store = load_scheduler_store_from(&path)?;
+        let idx = store
             .jobs
-            .into_iter()
-            .find(|j| j.id == job_id)
-            .ok_or_else(|| format!("스케줄 작업을 찾지 못했습니다: {}", job_id))?
+            .iter()
+            .position(|j| j.id == job_id)
+            .ok_or_else(|| format!("스케줄 작업을 찾지 못했습니다: {}", job_id))?;
+
+        // Fallback: if this job uses a linked trend_report_id and has an empty queue, hydrate from saved trend report
+        if store.jobs[idx].use_queue
+            && store.jobs[idx].queue.is_empty()
+            && store.jobs[idx].action != ScheduleActionKind::UploadConfirmedBlog
+        {
+            if let Some(ref report_id) = store.jobs[idx].trend_report_id {
+                if let Ok(reports) =
+                    crate::trend::load_trend_reports_from(&env_check::trend_reports_file_path())
+                {
+                    if let Some(report) = reports.iter().find(|r| r.id == *report_id) {
+                        let filter = if store.jobs[idx].action == ScheduleActionKind::GenerateCardnews
+                        {
+                            "cardnews"
+                        } else {
+                            "blog"
+                        };
+                        let hydrated =
+                            crate::trend::build_schedule_queue_from_report(report, filter, true);
+                        if !hydrated.is_empty() {
+                            store.jobs[idx].queue = hydrated;
+                            let _ = save_scheduler_store_to(&path, &store);
+                        }
+                    }
+                }
+            }
+        }
+        store.jobs[idx].clone()
     };
 
     let initial_info = RunningJobInfo {
@@ -1800,11 +2127,13 @@ pub async fn run_job_and_record(
     if !crate::is_main_window_focused(app) {
         if log.status == "success" {
             crate::send_desktop_notification(
+                app,
                 "BlogPoster — 자동 작업 완료",
                 &format!("\"{}\" · {}", job_snapshot.name, log.message),
             );
         } else if log.status == "error" {
             crate::send_desktop_notification(
+                app,
                 "BlogPoster — 자동 작업 실패",
                 &format!("\"{}\" · {}", job_snapshot.name, log.message),
             );
@@ -1907,6 +2236,7 @@ pub fn spawn_scheduler_loop(app: tauri::AppHandle) {
 
             for notice in upcoming_notices {
                 crate::send_desktop_notification(
+                    &app,
                     "BlogPoster — 스케줄 실행 임박",
                     &format_upcoming_schedule_body(&notice),
                 );
@@ -2170,8 +2500,10 @@ mod tests {
             blog_config: BlogJobConfig::default(),
             cardnews_config: CardNewsJobConfig::default(),
             upload_config: UploadJobConfig::default(),
+            trend_config: TrendJobConfig::default(),
             timing: ScheduleTiming::default(),
             graph: Some(serde_json::json!({ "nodes": [], "edges": [] })),
+            trend_report_id: None,
             next_run_at: Some(99999),
             last_run_at: None,
             last_status: None,
@@ -2226,8 +2558,10 @@ mod tests {
             blog_config: BlogJobConfig::default(),
             cardnews_config: CardNewsJobConfig::default(),
             upload_config: UploadJobConfig::default(),
+            trend_config: TrendJobConfig::default(),
             timing: ScheduleTiming::default(),
             graph: None,
+            trend_report_id: None,
             next_run_at,
             last_run_at: None,
             last_status: None,

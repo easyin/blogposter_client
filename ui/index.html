@@ -137,6 +137,13 @@
             </svg>
             <span class="rail-label">블로그</span>
           </button>
+          <button id="nav-studio-trend" type="button" class="rail-btn rail-nav-btn" title="구글·네이버 트렌드 분석 및 주제 추천" aria-label="트렌드 분석">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/>
+              <polyline points="16 7 22 7 22 13"/>
+            </svg>
+            <span class="rail-label">트렌드</span>
+          </button>
           <button id="nav-studio-cardnews" type="button" class="rail-btn rail-nav-btn" title="카드뉴스 스튜디오" aria-label="카드뉴스 스튜디오">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="3" y="4" width="14" height="14" rx="2.5"/>
@@ -272,6 +279,7 @@
               <div class="model-chip model-chip-select" id="topbar-model-pill" title="글·기획 AI 모델 (블로그·카드뉴스 공통 적용)">
                 <span class="model-chip-spark" aria-hidden="true">✦</span>
                 <select id="topbar-model-select" class="topbar-model-select" aria-label="글·기획 AI 모델 선택">
+                  <option value="">기본 모델 (자동)</option>
                   <option value="gemini-4-hydrogen-low">gemini-4-hydrogen-low (추천)</option>
                   <option value="gemini-4-carbon-low">gemini-4-carbon-low (균형)</option>
                   <option value="gemini-4-neon-low">gemini-4-neon-low (고품질)</option>
@@ -1140,6 +1148,212 @@
             </section>
           </section>
 
+          <!-- Trend Analysis & Topic Recommendation Studio -->
+          <section id="trend-view" class="trend-view hidden" aria-label="트렌드 분석 스튜디오">
+            <div class="trend-shell">
+              <aside id="trend-sidebar" class="trend-sidebar">
+                <div class="trend-sidebar-head">
+                  <div>
+                    <strong>저장된 트렌드</strong>
+                    <span id="trend-reports-count" class="pill pill-neutral">0</span>
+                  </div>
+                  <button id="trend-new-analysis-btn" type="button" class="btn btn-primary btn-sm">+ 새 분석</button>
+                </div>
+                <input id="trend-report-search" type="text" class="wf-node-search" placeholder="저장 리포트 검색..." aria-label="저장된 트렌드 리포트 검색" />
+                <div id="trend-reports-list" class="trend-reports-list"></div>
+              </aside>
+
+              <div class="trend-main">
+                <!-- Prominent Naver API Status / Missing Warning Banner -->
+                <div id="trend-naver-warning-banner" class="trend-naver-warning hidden" role="status">
+                  <div class="trend-naver-warning-body">
+                    <div class="trend-naver-warning-title">⚠️ 네이버 API가 아직 완전히 연동되지 않았습니다</div>
+                    <p id="trend-naver-warning-desc" class="trend-naver-warning-desc">현재 Google Trends · 자동완성 데이터만 수집됩니다. 네이버 월간 검색량(PC/모바일), 추이, 블로그 포화도까지 분석하려면 API 키를 등록해 주세요.</p>
+                    <div class="trend-naver-warning-chips">
+                      <span id="trend-warn-openapi-chip" class="pill pill-err">✗ NAVER API HUB 미연동 (추이·블로그 문서수)</span>
+                      <span id="trend-warn-ad-chip" class="pill pill-err">✗ 네이버 검색광고 미연동 (월간 검색량)</span>
+                    </div>
+                  </div>
+                  <button id="trend-banner-setup-btn" type="button" class="btn btn-primary btn-sm">네이버 API 지금 설정하기 →</button>
+                </div>
+
+                <!-- Prompt & Query Card -->
+                <div class="cn-card trend-query-card">
+                  <div class="cn-card-head">
+                    <div>
+                      <h2 class="cn-card-title">구글 · 네이버 트렌드 데이터 분석</h2>
+                      <p class="hint">원하는 주제나 질문을 입력하면 실제 검색량·추이·블로그 포화도를 분석하고 생성할 콘텐츠 주제를 추천합니다.</p>
+                    </div>
+                    <div class="row-actions">
+                      <span id="trend-naver-status-chip" class="pill pill-neutral" title="네이버 API 연결 상태">네이버 확인 중</span>
+                      <button id="trend-open-settings-btn" type="button" class="btn btn-secondary btn-sm">API 설정</button>
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <textarea id="trend-prompt-input" rows="3" placeholder="예: 요즘 2030 직장인 점심 식단 관련해서 네이버 블로그 유입 잘 나올 블루오션 주제 찾아줘 (⌘/Ctrl+Enter로 분석 시작)"></textarea>
+                  </div>
+
+                  <div class="trend-preset-chips">
+                    <button type="button" class="trend-chip-btn" data-trend-preset="내 업체 업종 기준으로 지금 검색량이 늘고 있는 블루오션 블로그 주제 찾아줘">🏪 내 업체 업종 트렌드</button>
+                    <button type="button" class="trend-chip-btn" data-trend-preset="구글에서는 최근 급상승 중인데 네이버 블로그 경쟁은 아직 적은 선점형 키워드 찾아줘">🌱 구글 선행 이슈 찾기</button>
+                    <button type="button" class="trend-chip-btn" data-trend-preset="요즘 2030 직장인 자기계발·재테크 관련 검색량 높은 실용 꿀팁 주제 추천해줘">💎 블루오션 키워드 발굴</button>
+                    <button type="button" class="trend-chip-btn" data-trend-preset="다가오는 연말·겨울 시즌에 맞춰 검색 수요가 오르는 선물·여행·라이프스타일 주제 분석해줘">📅 시즌/계절 기획</button>
+                  </div>
+
+                  <div class="cn-controls-grid trend-controls-grid">
+                    <div class="field">
+                      <label for="trend-business-select">업체정보 연동 (선택)</label>
+                      <select id="trend-business-select" aria-label="업체정보 연동"></select>
+                    </div>
+                    <div class="field">
+                      <label for="trend-range-select">분석 기간</label>
+                      <select id="trend-range-select" aria-label="분석 기간">
+                        <option value="1m">최근 1개월</option>
+                        <option value="3m" selected>최근 3개월</option>
+                        <option value="1y">최근 1년</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="trend-geo-select">타겟 지역</label>
+                      <select id="trend-geo-select" aria-label="타겟 지역">
+                        <option value="KR" selected>한국 (KR)</option>
+                        <option value="US">미국/글로벌 (US)</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="trend-manual-keywords">직접 비교 키워드 (선택 · 쉼표 구분)</label>
+                      <input id="trend-manual-keywords" type="text" placeholder="비우면 AI가 자동 추출 (최대 10개)" />
+                    </div>
+                  </div>
+
+                  <div class="cn-action-row">
+                    <button id="trend-analyze-btn" type="button" class="btn btn-primary">트렌드 분석 시작</button>
+                    <button id="trend-cancel-btn" type="button" class="btn btn-danger-soft hidden">중단</button>
+                    <span id="trend-status-text" class="status-inline"></span>
+                  </div>
+
+                  <div id="trend-progress-wrap" class="cn-progress-wrap hidden">
+                    <div class="progress-track">
+                      <div id="trend-progress-fill" class="progress-fill"></div>
+                    </div>
+                    <div id="trend-progress-stage" class="hint"></div>
+                  </div>
+                </div>
+
+                <!-- Report Dashboard (hidden until a report is loaded/analyzed) -->
+                <div id="trend-report-dashboard" class="trend-report-dashboard hidden">
+                  <!-- Saved Report Header & Quick Actions -->
+                  <div class="cn-card trend-report-bar">
+                    <div class="trend-report-title-row">
+                      <input id="trend-report-title-input" type="text" class="trend-report-title-input" aria-label="리포트 제목" />
+                      <span id="trend-report-meta" class="hint"></span>
+                    </div>
+                    <div class="row-actions">
+                      <button id="trend-save-title-btn" type="button" class="btn btn-secondary btn-sm">제목 저장</button>
+                      <button id="trend-reanalyze-btn" type="button" class="btn btn-secondary btn-sm">↻ 최신 재분석</button>
+                      <button id="trend-to-scheduler-blog-btn" type="button" class="btn btn-primary btn-sm">⚡ 스케줄러 서브노드 연결</button>
+                    </div>
+                  </div>
+
+                  <!-- Report-level Missing Naver API Alert -->
+                  <div id="trend-report-naver-alert" class="trend-report-naver-alert hidden">
+                    <span id="trend-report-naver-alert-text">⚠️ 이 리포트는 네이버 API 미연동 상태에서 생성되어 월간 검색량·블로그 문서수가 비어 있습니다.</span>
+                    <button id="trend-report-setup-btn" type="button" class="btn btn-secondary btn-sm">네이버 API 연동하기 →</button>
+                  </div>
+
+                  <!-- Source Status + KPI Row -->
+                  <div id="trend-source-badges" class="trend-source-badges"></div>
+                  <div id="trend-kpi-grid" class="trend-kpi-grid"></div>
+
+                  <!-- AI Executive Summary -->
+                  <div class="cn-card trend-summary-card">
+                    <div class="cn-card-head">
+                      <div>
+                        <h3 class="cn-card-title">AI 데이터 분석 브리핑</h3>
+                        <p id="trend-intent-summary" class="hint"></p>
+                      </div>
+                    </div>
+                    <p id="trend-executive-summary" class="trend-executive-text"></p>
+                  </div>
+
+                  <!-- Trend Chart & Rising Queries -->
+                  <div class="trend-charts-grid">
+                    <div class="cn-card trend-chart-card">
+                      <div class="cn-card-head">
+                        <h3 class="cn-card-title">검색 추이 비교</h3>
+                        <div class="trend-chart-tabs" role="tablist">
+                          <button type="button" class="tab-pill active" data-trend-chart-mode="overlay">구글+네이버</button>
+                          <button type="button" class="tab-pill" data-trend-chart-mode="naver">네이버 추이</button>
+                          <button type="button" class="tab-pill" data-trend-chart-mode="google">구글 추이</button>
+                        </div>
+                      </div>
+                      <div id="trend-chart-legend" class="trend-chart-legend"></div>
+                      <div id="trend-chart-box" class="trend-chart-box"></div>
+                    </div>
+
+                    <div class="cn-card trend-side-insights">
+                      <h3 class="cn-card-title">기기 비중 · 급상승 이슈</h3>
+                      <div id="trend-demographics-box" class="trend-demographics-box"></div>
+                      <div class="trend-subhead">구글 급상승 관련 검색어</div>
+                      <div id="trend-rising-chips" class="trend-chips-wrap"></div>
+                      <div class="trend-subhead">실시간 일간 인기 이슈</div>
+                      <div id="trend-daily-chips" class="trend-chips-wrap"></div>
+                    </div>
+                  </div>
+
+                  <!-- Keyword Quantitative Table -->
+                  <div class="cn-card trend-table-card">
+                    <div class="cn-card-head">
+                      <div>
+                        <h3 class="cn-card-title">키워드별 정량 데이터</h3>
+                        <p class="hint">행을 클릭하면 연관 키워드와 현재 네이버 상위 블로그 글을 확인할 수 있습니다.</p>
+                      </div>
+                      <select id="trend-table-sort" class="wf-template-select" aria-label="키워드 정렬">
+                        <option value="score">기회 점수순</option>
+                        <option value="volume">월간 검색량순</option>
+                        <option value="momentum">상승률순</option>
+                        <option value="saturation">블루오션(저포화)순</option>
+                      </select>
+                    </div>
+                    <div class="trend-table-wrap">
+                      <table class="trend-table">
+                        <thead>
+                          <tr>
+                            <th>키워드</th>
+                            <th>월간 검색량 (PC/MO)</th>
+                            <th>네이버 추세</th>
+                            <th>구글 추세</th>
+                            <th>블로그 문서수</th>
+                            <th>포화도</th>
+                            <th>기회 점수</th>
+                          </tr>
+                        </thead>
+                        <tbody id="trend-keywords-tbody"></tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <!-- AI Content Topic Recommendations -->
+                  <div class="cn-card trend-recs-card">
+                    <div class="cn-card-head">
+                      <div>
+                        <h3 class="cn-card-title">AI 추천 콘텐츠 주제</h3>
+                        <p class="hint">추천 주제를 클릭해 바로 블로그·카드뉴스를 생성하거나 스케줄러에 연결하세요.</p>
+                      </div>
+                      <div class="trend-chart-tabs" role="tablist">
+                        <button type="button" class="tab-pill active" data-trend-rec-filter="all">전체</button>
+                        <button type="button" class="tab-pill" data-trend-rec-filter="blog">블로그</button>
+                        <button type="button" class="tab-pill" data-trend-rec-filter="cardnews">카드뉴스</button>
+                      </div>
+                    </div>
+                    <div id="trend-recommendations-grid" class="trend-recommendations-grid"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
           <!-- Background Automation Scheduler View (ComfyUI-style Node Graph Studio) -->
           <section id="scheduler-view" class="scheduler-view wf-studio-view hidden" aria-label="자동 스케줄러 워크플로우">
             <div class="wf-topbar">
@@ -1157,9 +1371,12 @@
                 <select id="sched-template-select" class="wf-template-select" aria-label="워크플로우 템플릿 불러오기">
                   <option value="">템플릿...</option>
                   <option value="blog_auto">블로그 생성 → 업로드</option>
+                  <option value="trend_blog_auto">트렌드 데이터 기반 자동 블로그</option>
                   <option value="blog_only">블로그 글 생성만</option>
                   <option value="cardnews_auto">카드뉴스 자동 생성</option>
                   <option value="confirmed_upload">승인(Confirm) 글 순차 업로드</option>
+                  <option value="trend_analyze_only">정기 트렌드 분석 · 리포트 저장</option>
+                  <option value="trend_live_auto">실시간 트렌드 분석 → 블로그 자동 발행</option>
                 </select>
                 <button id="sched-new-job-btn" type="button" class="btn btn-secondary btn-sm">+ 새 워크플로우</button>
                 <label class="check-option check-option-sm" title="활성화하면 모든 켜진 스케줄이 백그라운드에서 자동 실행됩니다">
@@ -1328,6 +1545,49 @@
           <button id="kie-balance-btn" type="button" class="btn btn-secondary btn-sm">잔액 조회</button>
         </div>
         <p id="kie-balance-hint" class="hint hidden"></p>
+      </div>
+
+      <div id="settings-naver-trend-card" class="settings-provider-card">
+        <div class="settings-provider-head">
+          <div class="settings-provider-title">
+            <strong>네이버 트렌드 API (NAVER API HUB · 검색광고)</strong>
+            <span id="naver-trend-status-pill" class="pill pill-neutral">미설정</span>
+          </div>
+          <div class="row-actions">
+            <button id="naver-openapi-docs-btn" type="button" class="btn btn-ghost btn-sm">NAVER API HUB ↗</button>
+            <button id="naver-ad-docs-btn" type="button" class="btn btn-ghost btn-sm">검색광고 ↗</button>
+          </div>
+        </div>
+        <p class="hint">NAVER API HUB(네이버 클라우드 플랫폼)에서 'NAVER 검색'과 '검색어 트렌드'를 등록한 Client ID/Secret을 입력하세요. (기존 개발자센터 키 자동 호환 · 검색광고 키 등록 시 월간 검색량 포함)</p>
+        <div class="cn-controls-grid">
+          <div class="field">
+            <label for="naver-client-id-input">NAVER API HUB Client ID</label>
+            <input id="naver-client-id-input" type="text" placeholder="X-NCP-APIGW-API-KEY-ID (인증 정보 > Client ID)" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="naver-client-secret-input">NAVER API HUB Client Secret</label>
+            <input id="naver-client-secret-input" type="password" placeholder="X-NCP-APIGW-API-KEY (인증 정보 > Client Secret)" autocomplete="off" />
+          </div>
+        </div>
+        <div class="cn-controls-grid">
+          <div class="field">
+            <label for="naver-ad-key-input">검색광고 API Key</label>
+            <input id="naver-ad-key-input" type="text" placeholder="액세스라이선스" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="naver-ad-secret-input">검색광고 Secret Key</label>
+            <input id="naver-ad-secret-input" type="password" placeholder="비밀키" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="naver-ad-customer-input">검색광고 Customer ID</label>
+            <input id="naver-ad-customer-input" type="text" placeholder="숫자 ID (예: 1234567)" autocomplete="off" />
+          </div>
+        </div>
+        <div class="settings-balance-row">
+          <span class="settings-balance-label">연결 확인</span>
+          <span id="naver-trend-test-hint" class="hint" style="flex:1"></span>
+          <button id="naver-trend-test-btn" type="button" class="btn btn-secondary btn-sm">연결 테스트</button>
+        </div>
       </div>
 
       <div class="modal-footer-row">
@@ -1557,6 +1817,7 @@
   <script src="app.js"></script>
   <script src="cardnews.js"></script>
   <script src="single-image.js"></script>
+  <script src="trend.js"></script>
   <script src="scheduler-graph.js"></script>
   <script src="scheduler.js"></script>
 </body>

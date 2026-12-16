@@ -1,7 +1,6 @@
-use crate::env_check::{build_agy_tokio_command, strip_ansi};
 use crate::gemini::{
-    classify_cli_failure, extract_json_object, strip_code_fences, BusinessContext,
-    BusinessContextImage,
+    classify_cli_failure, extract_json_object, run_agy_print_command, strip_code_fences,
+    BusinessContext, BusinessContextImage,
 };
 use crate::image_fetch::encode_base64;
 use crate::image_gen::{
@@ -14,10 +13,10 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use futures_util::future::join_all;
 use tokio::sync::Semaphore;
 
@@ -1644,35 +1643,8 @@ async fn run_agy_cli_stdout(
     timeout_secs: u64,
     label: &str,
 ) -> Result<String, String> {
-    let mut cmd = build_agy_tokio_command(agy_path);
-    cmd.args(args)
-        .current_dir(work_dir)
-        .env("CI", "true")
-        .env("NO_BROWSER", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("AI_ERROR|Antigravity CLI 실행 실패.|{}", e))?;
-    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
-        .await
-        .map_err(|_| format!("TIMEOUT|{} 시간이 초과되었습니다 ({}초).", label, timeout_secs))?
-        .map_err(|e| format!("AI_ERROR|{} 오류.|{}", label, e))?;
-
-    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-
-    if !output.status.success() {
-        return Err(classify_cli_failure(
-            output.status.code(),
-            &stdout,
-            &stderr,
-        ));
-    }
-    Ok(stdout)
+    let timeout_msg = format!("TIMEOUT|{} 시간이 초과되었습니다 ({}초).", label, timeout_secs);
+    run_agy_print_command(agy_path, args, work_dir, timeout_secs, &timeout_msg).await
 }
 
 fn apply_shared_style_bible(target: &mut StyleBible, shared: &StyleBible) {

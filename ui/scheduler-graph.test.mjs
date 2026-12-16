@@ -17,11 +17,11 @@ test("getCatalogByCategory returns the 3 Trigger/Serve/Action families with node
   );
   assert.deepEqual(
     catalog[1].nodes.map((n) => n.type),
-    ["business", "prompt_topic", "prompt_queue", "confirmed_source"]
+    ["business", "prompt_topic", "prompt_queue", "trend_source", "confirmed_source"]
   );
   assert.deepEqual(
     catalog[2].nodes.map((n) => n.type),
-    ["gen_blog", "gen_cardnews", "upload_blog"]
+    ["gen_blog", "gen_cardnews", "upload_blog", "analyze_trend"]
   );
 });
 
@@ -191,4 +191,137 @@ test("upload_config.profile_id compiles and round-trips through buildGraphFromSc
   const rebuilt = sg.buildGraphFromScheduleJob(compiled.job);
   const rebuiltUp = rebuilt.nodes.find((n) => n.type === "upload_blog");
   assert.equal(rebuiltUp.data.profile_id, "acc_sub1");
+});
+
+test("trend_source node builds queue from report and compiles in sequential and single modes", () => {
+  const sampleReport = {
+    id: "trend_100",
+    title: "직장인 점심 식단 트렌드",
+    business_id: "biz_lunch",
+    keywords: [
+      {
+        keyword: "직장인 도시락",
+        naver_total_volume: 12400,
+        naver_momentum_pct: 18.5,
+        google_momentum_pct: 42.0,
+        saturation_ratio: 0.45,
+      },
+    ],
+    recommendations: [
+      {
+        id: "r1",
+        title: "5분 완성 고단백 도시락 루틴",
+        main_keyword: "직장인 도시락",
+        sub_keywords: ["저당 식단", "다이어트"],
+        format: "blog",
+        custom_prompt: "2030 직장인 톤으로 작성",
+      },
+      {
+        id: "r2",
+        title: "편의점 점심 조합 TOP 5",
+        main_keyword: "직장인 도시락",
+        sub_keywords: ["편의점 식단"],
+        format: "cardnews",
+        custom_prompt: "짧고 임팩트 있게",
+      },
+    ],
+  };
+
+  const allQueue = sg.buildTrendQueueFromReport(sampleReport, {
+    formatFilter: "all",
+    includeTrendContext: true,
+  });
+  assert.equal(allQueue.length, 2);
+  assert.ok(allQueue[0].custom_prompt.includes("2030 직장인 톤으로 작성"));
+  assert.ok(allQueue[0].custom_prompt.includes("네이버 월간 검색량: 약 12,400회"));
+
+  const blogOnlyQueue = sg.buildTrendQueueFromReport(sampleReport, {
+    formatFilter: "blog",
+    includeTrendContext: false,
+  });
+  assert.equal(blogOnlyQueue.length, 1);
+  assert.equal(blogOnlyQueue[0].id, "r1");
+
+  // Missing report_id returns validation error pointing to trend_source node
+  const emptyGraph = sg.createTemplateGraph("trend_blog_auto", "biz_lunch");
+  const trendNode = emptyGraph.nodes.find((n) => n.type === "trend_source");
+  const missingReport = sg.compileGraphToScheduleJob(emptyGraph, { name: "미선택" });
+  assert.equal(missingReport.ok, false);
+  assert.equal(missingReport.nodeId, trendNode.id);
+
+  // Sequential mode compiles with trend_report_id + queue
+  trendNode.data.report_id = sampleReport.id;
+  trendNode.data.report_title = sampleReport.title;
+  trendNode.data.queue = allQueue;
+  const seqRes = sg.compileGraphToScheduleJob(emptyGraph, { name: "트렌드 자동 블로그" });
+  assert.equal(seqRes.ok, true);
+  assert.equal(seqRes.job.action, "generate_and_upload_blog");
+  assert.equal(seqRes.job.trend_report_id, "trend_100");
+  assert.equal(seqRes.job.use_queue, true);
+  assert.equal(seqRes.job.queue.length, 2);
+
+  // Completion sync via buildGraphFromScheduleJob
+  seqRes.job.queue[0].completed = true;
+  const syncedGraph = sg.buildGraphFromScheduleJob(seqRes.job);
+  const syncedTrend = syncedGraph.nodes.find((n) => n.type === "trend_source");
+  assert.equal(syncedTrend.data.queue[0].completed, true);
+
+  // Single mode compiles with use_queue=false and selected recommendation topic
+  trendNode.data.serve_mode = "single";
+  trendNode.data.selected_rec_id = "r2";
+  const singleRes = sg.compileGraphToScheduleJob(emptyGraph, { name: "트렌드 단일 주제" });
+  assert.equal(singleRes.ok, true);
+  assert.equal(singleRes.job.use_queue, false);
+  assert.equal(singleRes.job.topic, "편의점 점심 조합 TOP 5");
+  assert.ok(singleRes.job.custom_prompt.includes("짧고 임팩트 있게"));
+});
+
+test("analyze_trend action node compiles standalone, chained to gen_blog, and with prompt_queue input", () => {
+  // 1. Standalone template fails when prompt & manual_keywords are empty
+  const gOnly = sg.createTemplateGraph("trend_analyze_only", "biz1");
+  const atNode = gOnly.nodes.find((n) => n.type === "analyze_trend");
+  const emptyErr = sg.compileGraphToScheduleJob(gOnly, { name: "빈 트렌드" });
+  assert.equal(emptyErr.ok, false);
+  assert.equal(emptyErr.nodeId, atNode.id);
+
+  // Valid standalone analyze_trend
+  atNode.data.prompt = "연남동 카페 신메뉴 트렌드 분석";
+  atNode.data.manual_keywords = "연남동 카페, 말차라떼";
+  atNode.data.range = "1m";
+  const okOnly = sg.compileGraphToScheduleJob(gOnly, { name: "주간 트렌드 분석" });
+  assert.equal(okOnly.ok, true);
+  assert.equal(okOnly.job.action, "analyze_trend");
+  assert.equal(okOnly.job.trend_config.enabled_before_gen, false);
+  assert.equal(okOnly.job.trend_config.prompt, "연남동 카페 신메뉴 트렌드 분석");
+  assert.deepEqual(okOnly.job.trend_config.manual_keywords, ["연남동 카페", "말차라떼"]);
+  assert.equal(okOnly.job.trend_config.range, "1m");
+
+  // Legacy/fallback rebuild for analyze_trend job
+  const rebuilt = sg.buildGraphFromScheduleJob({ ...okOnly.job, graph: null });
+  const rebuiltAt = rebuilt.nodes.find((n) => n.type === "analyze_trend");
+  assert.ok(rebuiltAt);
+  assert.equal(rebuiltAt.data.prompt, "연남동 카페 신메뉴 트렌드 분석");
+
+  // 2. Chained trend_live_auto: Trigger -> analyze_trend -> gen_blog -> upload_blog
+  const gLive = sg.createTemplateGraph("trend_live_auto", "biz1");
+  const liveAt = gLive.nodes.find((n) => n.type === "analyze_trend");
+  liveAt.data.prompt = "2030 직장인 식단 트렌드";
+  const okLive = sg.compileGraphToScheduleJob(gLive, { name: "실시간 트렌드 자동발행" });
+  assert.equal(okLive.ok, true);
+  assert.equal(okLive.job.action, "generate_and_upload_blog");
+  assert.equal(okLive.job.trend_config.enabled_before_gen, true);
+  assert.equal(okLive.job.trend_config.prompt, "2030 직장인 식단 트렌드");
+
+  // 3. External prompt_queue feeding analyze_trend without internal prompt
+  const pq = sg.createNode("prompt_queue", 40, 500, {
+    queue: [{ id: "pq1", topic: "강남 피부과 리프팅", custom_prompt: "", completed: false }],
+  });
+  liveAt.data.prompt = "";
+  gLive.nodes.push(pq);
+  sg.addEdge(gLive, pq.id, "prompt_data", liveAt.id, "prompt_data");
+  const okExt = sg.compileGraphToScheduleJob(gLive, { name: "큐 기반 트렌드 발행" });
+  assert.equal(okExt.ok, true);
+  assert.equal(okExt.job.use_queue, true);
+  assert.equal(okExt.job.queue.length, 1);
+  assert.equal(okExt.job.trend_config.enabled_before_gen, true);
 });

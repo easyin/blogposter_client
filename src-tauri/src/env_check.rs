@@ -162,6 +162,16 @@ pub fn cardnews_images_dir() -> PathBuf {
     app_data_dir().join("cardnews-images")
 }
 
+/// Returns the path where trend analysis API settings are persisted.
+pub fn trend_settings_file_path() -> PathBuf {
+    app_data_dir().join("trend_settings.json")
+}
+
+/// Returns the path where saved trend analysis reports are persisted.
+pub fn trend_reports_file_path() -> PathBuf {
+    app_data_dir().join("trend_reports.json")
+}
+
 pub fn check_environment() -> EnvStatus {
     let os = current_os_name();
     let profile = dedicated_profile_dir();

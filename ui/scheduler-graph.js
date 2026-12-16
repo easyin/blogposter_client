@@ -159,6 +159,30 @@
         queue: [],
       }),
     },
+    trend_source: {
+      type: "trend_source",
+      category: "serve",
+      title: "트렌드 분석 데이터",
+      shortLabel: "트렌드 주제",
+      description: "저장된 트렌드 분석 리포트의 추천 주제·수치 근거 공급",
+      icon: "📈",
+      color: "#0ea5e9",
+      width: 284,
+      inputs: [],
+      outputs: [{ id: "prompt_data", label: "트렌드 주제·데이터", type: "prompt_data" }],
+      defaultData: () => ({
+        report_id: "",
+        report_title: "",
+        serve_mode: "sequential",
+        format_filter: "all",
+        selected_rec_id: "",
+        include_trend_context: true,
+        queue_loop: false,
+        topic: "",
+        custom_prompt: "",
+        queue: [],
+      }),
+    },
     confirmed_source: {
       type: "confirmed_source",
       category: "serve",
@@ -245,6 +269,31 @@
         mode: "draft",
         visibility: "public",
         category: "",
+      }),
+    },
+    analyze_trend: {
+      type: "analyze_trend",
+      category: "action",
+      title: "트렌드 분석 실행",
+      shortLabel: "트렌드 분석",
+      description: "실시간 구글·네이버 트렌드 분석·저장 및 다운스트림 주제 공급",
+      icon: "🔍",
+      color: "#0ea5e9",
+      width: 280,
+      inputs: [
+        { id: "exec", label: "실행", type: "exec" },
+        { id: "business", label: "업체·프리셋", type: "business" },
+        { id: "prompt_data", label: "분석 주제(선택)", type: "prompt_data" },
+      ],
+      outputs: [{ id: "prompt_data", label: "분석된 트렌드 주제", type: "prompt_data" }],
+      defaultData: () => ({
+        prompt: "",
+        manual_keywords: "",
+        range: "3m",
+        geo: "KR",
+        format_filter: "all",
+        include_trend_context: true,
+        model: "",
       }),
     },
   };
@@ -383,6 +432,47 @@
       return graph;
     }
 
+    if (templateId === "trend_blog_auto") {
+      const nTrig = createNode("trigger_weekday", 40, 40);
+      const nBiz = createNode("business", 40, 290, bizData);
+      const nTrend = createNode("trend_source", 40, 490);
+      const nGen = createNode("gen_blog", 380, 160);
+      const nUp = createNode("upload_blog", 720, 180);
+      graph.nodes.push(nTrig, nBiz, nTrend, nGen, nUp);
+      addEdge(graph, nTrig.id, "exec", nGen.id, "exec");
+      addEdge(graph, nBiz.id, "business", nGen.id, "business");
+      addEdge(graph, nTrend.id, "prompt_data", nGen.id, "prompt_data");
+      addEdge(graph, nGen.id, "post", nUp.id, "post");
+      addEdge(graph, nBiz.id, "business", nUp.id, "business");
+      return graph;
+    }
+
+    if (templateId === "trend_analyze_only") {
+      const nTrig = createNode("trigger_weekday", 40, 40);
+      const nBiz = createNode("business", 40, 290, bizData);
+      const nAnalyze = createNode("analyze_trend", 390, 140);
+      graph.nodes.push(nTrig, nBiz, nAnalyze);
+      addEdge(graph, nTrig.id, "exec", nAnalyze.id, "exec");
+      addEdge(graph, nBiz.id, "business", nAnalyze.id, "business");
+      return graph;
+    }
+
+    if (templateId === "trend_live_auto") {
+      const nTrig = createNode("trigger_weekday", 40, 40);
+      const nBiz = createNode("business", 40, 290, bizData);
+      const nAnalyze = createNode("analyze_trend", 360, 140);
+      const nGen = createNode("gen_blog", 710, 160);
+      const nUp = createNode("upload_blog", 1040, 180);
+      graph.nodes.push(nTrig, nBiz, nAnalyze, nGen, nUp);
+      addEdge(graph, nTrig.id, "exec", nAnalyze.id, "exec");
+      addEdge(graph, nBiz.id, "business", nAnalyze.id, "business");
+      addEdge(graph, nAnalyze.id, "prompt_data", nGen.id, "prompt_data");
+      addEdge(graph, nBiz.id, "business", nGen.id, "business");
+      addEdge(graph, nGen.id, "post", nUp.id, "post");
+      addEdge(graph, nBiz.id, "business", nUp.id, "business");
+      return graph;
+    }
+
     // Default: "blog_auto" (generate + upload)
     const nTrig = createNode("trigger_weekday", 40, 40);
     const nBiz = createNode("business", 40, 290, bizData);
@@ -403,7 +493,86 @@
   }
 
   function isPromptNode(node) {
-    return node?.type === "prompt_queue" || node?.type === "prompt_topic";
+    return (
+      node?.type === "prompt_queue" ||
+      node?.type === "prompt_topic" ||
+      node?.type === "trend_source"
+    );
+  }
+
+  function buildTrendQueueFromReport(
+    report,
+    { formatFilter = "all", includeTrendContext = true, existingQueue = [] } = {}
+  ) {
+    if (!report || !Array.isArray(report.recommendations)) return [];
+    const filter = String(formatFilter || "all").trim().toLowerCase();
+    const prevById = new Map();
+    for (const prev of existingQueue || []) {
+      if (prev && prev.id) prevById.set(prev.id, prev);
+    }
+
+    const kwLookup = new Map();
+    for (const k of report.keywords || []) {
+      if (k && k.keyword) kwLookup.set(String(k.keyword).trim().toLowerCase(), k);
+    }
+
+    return report.recommendations
+      .filter((rec) => {
+        if (!rec || !String(rec.title || "").trim()) return false;
+        if (filter === "blog") return rec.format === "blog" || rec.format === "both";
+        if (filter === "cardnews") return rec.format === "cardnews" || rec.format === "both";
+        return true;
+      })
+      .map((rec, idx) => {
+        const id = rec.id || `trend_item_${idx + 1}`;
+        const prev = prevById.get(id);
+        const parts = [];
+        const base = String(rec.custom_prompt || "").trim();
+        if (base) {
+          parts.push(base);
+        } else {
+          if (rec.angle) parts.push(`콘텐츠 공략 각도: ${String(rec.angle).trim()}`);
+          if (Array.isArray(rec.outline) && rec.outline.length > 0) {
+            parts.push(`핵심 목차: ${rec.outline.join(" / ")}`);
+          }
+        }
+        if (includeTrendContext) {
+          const ctx = [`메인 키워드: ${rec.main_keyword || rec.title}`];
+          if (Array.isArray(rec.sub_keywords) && rec.sub_keywords.length > 0) {
+            ctx.push(`서브 키워드: ${rec.sub_keywords.join(", ")}`);
+          }
+          const metric = kwLookup.get(String(rec.main_keyword || "").trim().toLowerCase());
+          if (metric) {
+            if (typeof metric.naver_total_volume === "number") {
+              ctx.push(`네이버 월간 검색량: 약 ${metric.naver_total_volume.toLocaleString()}회`);
+            }
+            if (typeof metric.google_momentum_pct === "number") {
+              const sign = metric.google_momentum_pct >= 0 ? "+" : "";
+              ctx.push(`구글 추세 변화: ${sign}${metric.google_momentum_pct}%`);
+            }
+            if (typeof metric.naver_momentum_pct === "number") {
+              const sign = metric.naver_momentum_pct >= 0 ? "+" : "";
+              ctx.push(`네이버 추세 변화: ${sign}${metric.naver_momentum_pct}%`);
+            }
+            if (typeof metric.saturation_ratio === "number") {
+              ctx.push(`블로그 포화도: ${metric.saturation_ratio.toFixed(2)}`);
+            }
+          } else if (Array.isArray(rec.data_badges) && rec.data_badges.length > 0) {
+            ctx.push(`근거 지표: ${rec.data_badges.join(" · ")}`);
+          }
+          parts.push(`[트렌드 분석 근거]\n${ctx.join("\n")}`);
+        }
+        return {
+          id,
+          topic: String(rec.title || "").trim(),
+          custom_prompt: parts.join("\n\n"),
+          business_id: report.business_id || null,
+          preset_id: null,
+          completed: Boolean(prev?.completed),
+          completed_at: prev?.completed_at || null,
+          last_result: prev?.last_result || null,
+        };
+      });
   }
 
   function buildGraphFromScheduleJob(job) {
@@ -417,7 +586,9 @@
       job.graph.nodes.length > 0
     ) {
       const cloned = deepClone(job.graph);
-      const pqNode = cloned.nodes.find((n) => n.type === "prompt_queue");
+      const pqNode = cloned.nodes.find(
+        (n) => n.type === "prompt_queue" || n.type === "trend_source"
+      );
       if (pqNode && Array.isArray(job.queue)) {
         pqNode.data = pqNode.data || {};
         pqNode.data.queue = deepClone(job.queue);
@@ -471,6 +642,24 @@
       addEdge(graph, nBiz.id, "business", nSrc.id, "business");
       addEdge(graph, nBiz.id, "business", nUp.id, "business");
       addEdge(graph, nSrc.id, "post", nUp.id, "post");
+      return graph;
+    }
+
+    if (job.action === "analyze_trend") {
+      const nAnalyze = createNode("analyze_trend", 380, 140, {
+        prompt: job.trend_config?.prompt || job.topic || "",
+        manual_keywords: Array.isArray(job.trend_config?.manual_keywords)
+          ? job.trend_config.manual_keywords.join(", ")
+          : "",
+        range: job.trend_config?.range || "3m",
+        geo: job.trend_config?.geo || "KR",
+        format_filter: job.trend_config?.format_filter || "all",
+        include_trend_context: job.trend_config?.include_trend_context !== false,
+        model: job.trend_config?.model || "",
+      });
+      graph.nodes.push(nAnalyze);
+      addEdge(graph, nTrig.id, "exec", nAnalyze.id, "exec");
+      addEdge(graph, nBiz.id, "business", nAnalyze.id, "business");
       return graph;
     }
 
@@ -602,13 +791,39 @@
     let genCnNode = null;
     let confirmedNode = null;
     let uploadNode = null;
+    let analyzeTrendNode = null;
+    let trendBeforeGen = false;
 
+    const directTrend = execTargets.find((n) => n.type === "analyze_trend");
     const directCn = execTargets.find((n) => n.type === "gen_cardnews");
     const directBlog = execTargets.find((n) => n.type === "gen_blog");
     const directConfirmed = execTargets.find((n) => n.type === "confirmed_source");
     const directUpload = execTargets.find((n) => n.type === "upload_blog");
 
-    if (directCn) {
+    if (directTrend) {
+      analyzeTrendNode = directTrend;
+      const trendOutTargets = findDownstreamNodes(graph, analyzeTrendNode.id, "prompt_data");
+      const linkedBlog = trendOutTargets.find((n) => n.type === "gen_blog");
+      const linkedCn = trendOutTargets.find((n) => n.type === "gen_cardnews");
+      if (linkedBlog) {
+        genBlogNode = linkedBlog;
+        trendBeforeGen = true;
+        const postOutTargets = findDownstreamNodes(graph, genBlogNode.id, "post");
+        const linkedUpload = postOutTargets.find((n) => n.type === "upload_blog");
+        if (linkedUpload) {
+          uploadNode = linkedUpload;
+          action = "generate_and_upload_blog";
+        } else {
+          action = "generate_blog";
+        }
+      } else if (linkedCn) {
+        genCnNode = linkedCn;
+        trendBeforeGen = true;
+        action = "generate_cardnews";
+      } else {
+        action = "analyze_trend";
+      }
+    } else if (directCn) {
       genCnNode = directCn;
       action = "generate_cardnews";
     } else if (directBlog) {
@@ -653,7 +868,7 @@
       }
     } else {
       return fail(
-        "트리거를 '블로그 글 생성', '카드뉴스 생성', '승인(Confirm) 글', 또는 '블로그 업로드' 노드에 연결해 주세요.",
+        "트리거를 '트렌드 분석 실행', '블로그 글 생성', '카드뉴스 생성', '승인(Confirm) 글', 또는 '블로그 업로드' 노드에 연결해 주세요.",
         triggerNode.id
       );
     }
@@ -663,28 +878,54 @@
     if (!bizNode && genBlogNode) bizNode = findInputSourceNode(graph, genBlogNode.id, "business");
     if (!bizNode && genCnNode) bizNode = findInputSourceNode(graph, genCnNode.id, "business");
     if (!bizNode && confirmedNode) bizNode = findInputSourceNode(graph, confirmedNode.id, "business");
+    if (!bizNode && analyzeTrendNode) {
+      bizNode = findInputSourceNode(graph, analyzeTrendNode.id, "business");
+    }
 
     let promptNode = null;
-    if (genBlogNode) promptNode = findInputSourceNode(graph, genBlogNode.id, "prompt_data");
-    if (!promptNode && genCnNode) promptNode = findInputSourceNode(graph, genCnNode.id, "prompt_data");
+    if (!analyzeTrendNode) {
+      let rawPromptSrc = null;
+      if (genBlogNode) rawPromptSrc = findInputSourceNode(graph, genBlogNode.id, "prompt_data");
+      if (!rawPromptSrc && genCnNode) {
+        rawPromptSrc = findInputSourceNode(graph, genCnNode.id, "prompt_data");
+      }
+      if (rawPromptSrc?.type === "analyze_trend") {
+        analyzeTrendNode = rawPromptSrc;
+        trendBeforeGen = true;
+      } else {
+        promptNode = rawPromptSrc;
+      }
+    }
+    if (analyzeTrendNode) {
+      promptNode = findInputSourceNode(graph, analyzeTrendNode.id, "prompt_data");
+    }
 
-    if ((action === "generate_blog" || action === "generate_and_upload_blog") && !promptNode) {
+    if (
+      (action === "generate_blog" || action === "generate_and_upload_blog") &&
+      !promptNode &&
+      !analyzeTrendNode
+    ) {
       return fail(
-        "'블로그 글 생성'의 '주제·큐' 포트에 Serve Node(단일 주제 또는 순차 데이터쌍 큐)를 연결해 주세요.",
+        "'블로그 글 생성'의 '주제·큐' 포트에 Serve Node 또는 '트렌드 분석 실행' 노드를 연결해 주세요.",
         genBlogNode.id
       );
     }
-    if (action === "generate_cardnews" && !promptNode) {
+    if (action === "generate_cardnews" && !promptNode && !analyzeTrendNode) {
       return fail(
-        "'카드뉴스 생성'의 '주제·큐' 포트에 Serve Node(단일 주제 또는 순차 데이터쌍 큐)를 연결해 주세요.",
+        "'카드뉴스 생성'의 '주제·큐' 포트에 Serve Node 또는 '트렌드 분석 실행' 노드를 연결해 주세요.",
         genCnNode.id
       );
     }
 
     const pqData = promptNode?.data || {};
+    const isTrendSource = promptNode?.type === "trend_source";
     const useQueue =
       action !== "upload_confirmed_blog" &&
-      (promptNode?.type === "prompt_queue" ? true : Boolean(pqData.use_queue));
+      (isTrendSource
+        ? pqData.serve_mode !== "single"
+        : promptNode?.type === "prompt_queue"
+          ? true
+          : Boolean(pqData.use_queue));
 
     const queueItems = Array.isArray(pqData.queue)
       ? pqData.queue
@@ -700,17 +941,73 @@
           }))
           .filter((q) => q.topic.length > 0)
       : [];
-    const singleTopic = String(pqData.topic || "").trim();
 
-    if (action !== "upload_confirmed_blog") {
+    let singleTopic = String(pqData.topic || "").trim();
+    let effectiveCustomPrompt = String(pqData.custom_prompt || "").trim();
+
+    if (isTrendSource) {
+      if (!String(pqData.report_id || "").trim()) {
+        return fail(
+          "트렌드 분석 데이터 노드에서 저장된 트렌드 리포트를 선택해 주세요.",
+          promptNode.id
+        );
+      }
+      if (!useQueue) {
+        const picked =
+          queueItems.find((q) => q.id === pqData.selected_rec_id) || queueItems[0] || null;
+        if (picked) {
+          singleTopic = picked.topic;
+          effectiveCustomPrompt = [picked.custom_prompt, effectiveCustomPrompt]
+            .filter(Boolean)
+            .join("\n\n");
+        }
+      }
+    }
+
+    const atData = analyzeTrendNode?.data || {};
+    const atPrompt = String(atData.prompt || "").trim();
+    const atManualKws = String(atData.manual_keywords || "")
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 10);
+
+    if (analyzeTrendNode) {
+      if (promptNode) {
+        if (useQueue && queueItems.length === 0) {
+          return fail(
+            "트렌드 분석에 연결된 순차 큐가 비어 있습니다. 1개 이상의 주제를 추가해 주세요.",
+            promptNode.id
+          );
+        }
+        if (!useQueue && !singleTopic && !atPrompt && atManualKws.length === 0) {
+          return fail(
+            "트렌드 분석에 연결된 주제 노드 또는 트렌드 프롬프트를 입력해 주세요.",
+            analyzeTrendNode.id
+          );
+        }
+      } else if (!atPrompt && atManualKws.length === 0) {
+        return fail(
+          "'트렌드 분석 실행' 노드에서 분석할 프롬프트 또는 비교 키워드를 입력해 주세요.",
+          analyzeTrendNode.id
+        );
+      }
+    } else if (action !== "upload_confirmed_blog") {
       if (useQueue && queueItems.length === 0) {
         return fail(
-          "순차 데이터쌍 큐가 비어 있습니다. '큐 편집'으로 1개 이상의 주제를 추가해 주세요.",
+          isTrendSource
+            ? "선택한 트렌드 리포트에서 조건에 맞는 추천 주제가 없습니다. 포맷 필터를 확인하거나 주제를 추가해 주세요."
+            : "순차 데이터쌍 큐가 비어 있습니다. '큐 편집'으로 1개 이상의 주제를 추가해 주세요.",
           promptNode.id
         );
       }
       if (!useQueue && !singleTopic) {
-        return fail("단일 주제 노드에서 생성할 주제를 입력해 주세요.", promptNode.id);
+        return fail(
+          isTrendSource
+            ? "트렌드 분석 데이터 노드에서 사용할 추천 주제를 선택해 주세요."
+            : "단일 주제 노드에서 생성할 주제를 입력해 주세요.",
+          promptNode.id
+        );
       }
     }
 
@@ -728,10 +1025,11 @@
       business_id: bizNode?.data?.business_id || null,
       preset_id: bizNode?.data?.preset_id || null,
       topic: singleTopic,
-      custom_prompt: String(pqData.custom_prompt || "").trim(),
+      custom_prompt: effectiveCustomPrompt,
       use_queue: useQueue,
       queue_loop: Boolean(pqData.queue_loop),
       queue: queueItems,
+      trend_report_id: isTrendSource ? String(pqData.report_id || "").trim() || null : null,
       blog_config: {
         model: String(gbData.model || "").trim() || fallbackModel,
         auto_image_count: Math.min(5, Math.max(0, parseInt(gbData.auto_image_count ?? 2, 10) || 0)),
@@ -760,6 +1058,16 @@
         visibility: upData.visibility || "public",
         category: String(upData.category || "").trim() || null,
       },
+      trend_config: {
+        enabled_before_gen: Boolean(analyzeTrendNode && trendBeforeGen),
+        prompt: atPrompt,
+        manual_keywords: atManualKws,
+        range: atData.range || "3m",
+        geo: atData.geo || "KR",
+        format_filter: atData.format_filter || "all",
+        include_trend_context: atData.include_trend_context !== false,
+        model: String(atData.model || "").trim() || fallbackModel,
+      },
       timing: {
         cadence,
         weekdays: cadence === "weekdays" ? weekdays : [1, 2, 3, 4, 5],
@@ -779,10 +1087,13 @@
     };
 
     const actionNames = {
-      generate_blog: "블로그 글 생성",
-      generate_cardnews: "카드뉴스 생성",
-      generate_and_upload_blog: "즉석 생성 + 업로드",
+      generate_blog: trendBeforeGen ? "트렌드 분석 → 블로그 생성" : "블로그 글 생성",
+      generate_cardnews: trendBeforeGen ? "트렌드 분석 → 카드뉴스" : "카드뉴스 생성",
+      generate_and_upload_blog: trendBeforeGen
+        ? "트렌드 분석 → 생성 + 업로드"
+        : "즉석 생성 + 업로드",
       upload_confirmed_blog: "승인 글 순차 업로드",
+      analyze_trend: "트렌드 분석 · 저장",
     };
 
     return {
@@ -850,6 +1161,7 @@
     getCatalogByCategory,
     isTriggerNode,
     isPromptNode,
+    buildTrendQueueFromReport,
     createNode,
     canConnectPorts,
     addEdge,

@@ -26,6 +26,7 @@
     generate_cardnews: "카드뉴스 생성",
     generate_and_upload_blog: "즉석 생성 + 업로드",
     upload_confirmed_blog: "승인 글 순차 업로드",
+    analyze_trend: "트렌드 분석 · 저장",
   };
 
   const els = {
@@ -128,7 +129,37 @@
     invalidNodeId: null,
     sidebarHidden: false,
     confirmModalNodeId: null,
+    trendReports: [],
   };
+
+  function syncTrendNodeFromReport(d, report, preserveCompleted = true) {
+    if (!report) {
+      d.report_title = "";
+      return;
+    }
+    d.report_id = report.id;
+    d.report_title = report.title || "트렌드 분석 리포트";
+    const built = sg.buildTrendQueueFromReport(report, {
+      formatFilter: d.format_filter || "all",
+      includeTrendContext: d.include_trend_context !== false,
+      existingQueue: preserveCompleted ? d.queue || [] : [],
+    });
+    d.queue = built;
+    if (!d.selected_rec_id || !built.some((q) => q.id === d.selected_rec_id)) {
+      d.selected_rec_id = built[0]?.id || "";
+    }
+    const picked = built.find((q) => q.id === d.selected_rec_id) || built[0];
+    d.topic = picked?.topic || "";
+  }
+
+  async function loadTrendReports() {
+    try {
+      const list = await invoke("load_trend_reports");
+      wfState.trendReports = Array.isArray(list) ? list : [];
+    } catch (_) {
+      wfState.trendReports = [];
+    }
+  }
 
   function formatTimestampFull(ms) {
     if (!ms) return "-";
@@ -681,6 +712,178 @@
       return;
     }
 
+    if (node.type === "trend_source") {
+      const reports = wfState.trendReports || [];
+      const repOpts = [{ value: "", label: reports.length > 0 ? "저장된 트렌드 리포트 선택..." : "저장된 리포트 없음" }];
+      for (const rep of reports) {
+        const kwCnt = Array.isArray(rep.keywords) ? rep.keywords.length : 0;
+        const recCnt = Array.isArray(rep.recommendations) ? rep.recommendations.length : 0;
+        repOpts.push({
+          value: rep.id,
+          label: `${rep.title} (${kwCnt}키워드·${recCnt}주제)`,
+        });
+      }
+      if (d.report_id && !repOpts.some((o) => o.value === d.report_id)) {
+        repOpts.push({
+          value: d.report_id,
+          label: `${d.report_title || d.report_id} (삭제됨)`,
+        });
+      }
+
+      const repSel = makeCompactSelect(repOpts, d.report_id || "", (val) => {
+        d.report_id = val;
+        const found = reports.find((r) => r.id === val);
+        if (found) {
+          syncTrendNodeFromReport(d, found, false);
+        } else {
+          d.report_title = "";
+          d.queue = [];
+          d.topic = "";
+          d.selected_rec_id = "";
+        }
+        renderGraph();
+      });
+      body.appendChild(makeField("트렌드 리포트", repSel));
+
+      const twoCol = document.createElement("div");
+      twoCol.className = "wf-2col";
+      twoCol.append(
+        makeCompactSelect(
+          [
+            { value: "sequential", label: "추천 순차 공급" },
+            { value: "single", label: "단일 주제 고정" },
+          ],
+          d.serve_mode || "sequential",
+          (val) => {
+            d.serve_mode = val;
+            renderGraph();
+          }
+        ),
+        makeCompactSelect(
+          [
+            { value: "all", label: "전체 추천" },
+            { value: "blog", label: "블로그용만" },
+            { value: "cardnews", label: "카드뉴스용만" },
+          ],
+          d.format_filter || "all",
+          (val) => {
+            d.format_filter = val;
+            const found = reports.find((r) => r.id === d.report_id);
+            if (found) syncTrendNodeFromReport(d, found, true);
+            renderGraph();
+          }
+        )
+      );
+      body.appendChild(makeField("공급 방식 · 필터", twoCol));
+
+      const q = Array.isArray(d.queue) ? d.queue : [];
+      if (d.serve_mode === "single" && q.length > 0) {
+        const recSel = makeCompactSelect(
+          q.map((item, idx) => ({ value: item.id, label: `${idx + 1}. ${item.topic}` })),
+          d.selected_rec_id || q[0].id,
+          (val) => {
+            d.selected_rec_id = val;
+            const found = q.find((item) => item.id === val);
+            if (found) d.topic = found.topic;
+            updateValidationStatus();
+          }
+        );
+        body.appendChild(makeField("사용할 추천 주제", recSel));
+      }
+
+      const activeReport = reports.find((r) => r.id === d.report_id);
+      const remaining = q.filter((x) => !x.completed);
+      const summary = document.createElement("div");
+      summary.className = "wf-summary-box";
+      const topKws = (activeReport?.primary_keywords || []).slice(0, 3).join(", ");
+      const headLine = activeReport
+        ? `대기 ${remaining.length} / 전체 ${q.length}개`
+        : d.report_id
+          ? `연결된 주제 ${q.length}개`
+          : "리포트를 선택하세요";
+      const subLine =
+        d.serve_mode === "single"
+          ? d.topic || remaining[0]?.topic || "추천 주제 없음"
+          : remaining[0]?.topic
+            ? `다음: ${remaining[0].topic}${topKws ? ` (${topKws})` : ""}`
+            : topKws || "트렌드 스튜디오에서 먼저 데이터를 추출·저장하세요";
+      const strongEl = document.createElement("strong");
+      strongEl.textContent = headLine;
+      const spanEl = document.createElement("span");
+      spanEl.textContent = subLine;
+      summary.append(strongEl, spanEl);
+      body.appendChild(summary);
+
+      const ctxChk = document.createElement("label");
+      ctxChk.className = "check-option check-option-sm";
+      stopDragInWidget(ctxChk);
+      const ctxCb = document.createElement("input");
+      ctxCb.type = "checkbox";
+      ctxCb.checked = d.include_trend_context !== false;
+      ctxCb.onchange = () => {
+        d.include_trend_context = ctxCb.checked;
+        if (activeReport) {
+          syncTrendNodeFromReport(d, activeReport, true);
+          renderGraph();
+        }
+      };
+      ctxChk.append(ctxCb, document.createTextNode("검색량·키워드 근거 프롬프트 자동 포함"));
+      body.appendChild(ctxChk);
+
+      const btnRow = document.createElement("div");
+      btnRow.className = "wf-inline-actions";
+      stopDragInWidget(btnRow);
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-secondary btn-sm";
+      editBtn.style.flex = "1";
+      editBtn.textContent = "📋 주제 목록 편집";
+      editBtn.onclick = () => openQueueModal(node.id);
+
+      const syncBtn = document.createElement("button");
+      syncBtn.type = "button";
+      syncBtn.className = "btn btn-ghost btn-sm";
+      syncBtn.title = "저장된 트렌드 리포트에서 최신 추천 목록 다시 불러오기";
+      syncBtn.textContent = "↻ 동기화";
+      syncBtn.onclick = async () => {
+        await loadTrendReports();
+        const found = (wfState.trendReports || []).find((r) => r.id === d.report_id);
+        if (found) {
+          syncTrendNodeFromReport(d, found, true);
+          renderGraph();
+          showToast("트렌드 리포트 주제를 동기화했습니다.");
+        } else {
+          renderGraph();
+          showToast("동기화할 리포트를 찾지 못했습니다.");
+        }
+      };
+      btnRow.append(editBtn, syncBtn);
+      body.appendChild(btnRow);
+
+      if (reports.length === 0) {
+        const goTrendBtn = document.createElement("button");
+        goTrendBtn.type = "button";
+        goTrendBtn.className = "btn btn-ghost btn-sm wf-full-btn";
+        goTrendBtn.textContent = "📈 트렌드 분석 스튜디오에서 추출하기 →";
+        stopDragInWidget(goTrendBtn);
+        goTrendBtn.onclick = () => bridge.setStageTab?.("trend");
+        body.appendChild(goTrendBtn);
+      }
+
+      const cp = document.createElement("textarea");
+      cp.rows = 2;
+      cp.className = "wf-input wf-textarea";
+      cp.placeholder = "추가 공통 지시사항 (선택)";
+      cp.value = d.custom_prompt || "";
+      stopDragInWidget(cp);
+      cp.oninput = () => {
+        d.custom_prompt = cp.value;
+      };
+      body.appendChild(makeField("공통 추가 프롬프트", cp));
+      return;
+    }
+
     if (node.type === "confirmed_source") {
       const eligible = getConfirmedPostsForSourceNode(node.id);
       const box = document.createElement("div");
@@ -980,6 +1183,129 @@
         d.category = catIn.value;
       };
       body.appendChild(makeField("카테고리", catIn));
+      return;
+    }
+
+    if (node.type === "analyze_trend") {
+      const trendCfg = bridge.getTrendSettings?.() || {};
+      const hasNaverOa = Boolean(
+        trendCfg.naver_client_id?.trim() && trendCfg.naver_client_secret?.trim()
+      );
+      const hasNaverAd = Boolean(
+        trendCfg.naver_ad_api_key?.trim() &&
+          trendCfg.naver_ad_secret_key?.trim() &&
+          trendCfg.naver_ad_customer_id?.trim()
+      );
+      if (!hasNaverOa || !hasNaverAd) {
+        const warnRow = document.createElement("div");
+        warnRow.className = "wf-summary-box wf-trend-warn-box";
+        stopDragInWidget(warnRow);
+        const wStrong = document.createElement("strong");
+        wStrong.textContent = "⚠️ 네이버 API 일부/전체 미연동";
+        const wBtn = document.createElement("button");
+        wBtn.type = "button";
+        wBtn.className = "btn btn-secondary btn-sm";
+        wBtn.textContent = "API 설정";
+        wBtn.onclick = () => bridge.openSettingsModal?.({ focusNaverTrend: true });
+        warnRow.append(wStrong, wBtn);
+        body.appendChild(warnRow);
+      }
+
+      const extPromptSrc = sg.findInputSourceNode(wfState.graph, node.id, "prompt_data");
+      if (extPromptSrc) {
+        const linkedHint = document.createElement("div");
+        linkedHint.className = "wf-summary-box";
+        const ls = document.createElement("strong");
+        ls.textContent = "외부 주제/큐 연결됨";
+        const lsp = document.createElement("span");
+        lsp.textContent = "연결된 Serve Node 주제를 분석 프롬프트로 사용합니다 (아래 칸 입력 시 우선 적용).";
+        linkedHint.append(ls, lsp);
+        body.appendChild(linkedHint);
+      }
+
+      const promptIn = document.createElement("textarea");
+      promptIn.rows = 2;
+      promptIn.className = "wf-input wf-textarea";
+      promptIn.placeholder = extPromptSrc
+        ? "추가/덮어쓸 분석 프롬프트 (선택)"
+        : "분석 프롬프트 (예: 우리 매장 업종 블루오션 키워드 추천) *";
+      promptIn.value = d.prompt || "";
+      stopDragInWidget(promptIn);
+      promptIn.oninput = () => {
+        d.prompt = promptIn.value;
+        updateValidationStatus();
+      };
+      body.appendChild(makeField("트렌드 분석 프롬프트", promptIn));
+
+      const kwIn = document.createElement("input");
+      kwIn.type = "text";
+      kwIn.className = "wf-input";
+      kwIn.placeholder = "비교 키워드 (쉼표 구분, 선택)";
+      kwIn.value = d.manual_keywords || "";
+      stopDragInWidget(kwIn);
+      kwIn.oninput = () => {
+        d.manual_keywords = kwIn.value;
+        updateValidationStatus();
+      };
+      body.appendChild(makeField("직접 비교 키워드", kwIn));
+
+      const twoCol = document.createElement("div");
+      twoCol.className = "wf-2col";
+      twoCol.append(
+        makeCompactSelect(
+          [
+            { value: "1m", label: "최근 1개월" },
+            { value: "3m", label: "최근 3개월" },
+            { value: "1y", label: "최근 1년" },
+          ],
+          d.range || "3m",
+          (val) => {
+            d.range = val;
+          }
+        ),
+        makeCompactSelect(
+          [
+            { value: "KR", label: "한국 (KR)" },
+            { value: "US", label: "글로벌 (US)" },
+          ],
+          d.geo || "KR",
+          (val) => {
+            d.geo = val;
+          }
+        )
+      );
+      body.appendChild(makeField("기간 · 지역", twoCol));
+
+      const downstream = sg.findDownstreamNodes(wfState.graph, node.id, "prompt_data");
+      if (downstream.length > 0) {
+        body.appendChild(
+          makeField(
+            "공급 포맷 우선순위",
+            makeCompactSelect(
+              [
+                { value: "all", label: "다운스트림 자동 맞춤" },
+                { value: "blog", label: "블로그 추천 우선" },
+                { value: "cardnews", label: "카드뉴스 추천 우선" },
+              ],
+              d.format_filter || "all",
+              (val) => {
+                d.format_filter = val;
+              }
+            )
+          )
+        );
+        const chkLbl = document.createElement("label");
+        chkLbl.className = "check-option check-option-sm";
+        stopDragInWidget(chkLbl);
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = d.include_trend_context !== false;
+        cb.onchange = () => {
+          d.include_trend_context = cb.checked;
+        };
+        chkLbl.append(cb, document.createTextNode("분석된 검색량·키워드 근거 프롬프트 포함"));
+        body.appendChild(chkLbl);
+      }
     }
   }
 
@@ -1522,7 +1848,9 @@
       const updated = (wfState.store.jobs || []).find((j) => j.id === wfState.editingJobId);
       if (updated) {
         // Sync queue completion state from background runs without discarding unsaved node edits
-        const pqNode = wfState.graph.nodes.find((n) => n.type === "prompt_queue");
+        const pqNode = wfState.graph.nodes.find(
+          (n) => n.type === "prompt_queue" || n.type === "trend_source"
+        );
         if (pqNode && Array.isArray(updated.queue) && !wfState.queueModalNodeId) {
           pqNode.data.queue = JSON.parse(JSON.stringify(updated.queue));
         }
@@ -1540,11 +1868,13 @@
 
   async function loadSchedulerState({ selectFirst = false } = {}) {
     try {
-      const [snap, cnCfg] = await Promise.all([
+      const [snap, cnCfg, trendList] = await Promise.all([
         invoke("load_scheduler_state"),
         invoke("load_cardnews_config").catch(() => null),
+        invoke("load_trend_reports").catch(() => []),
       ]);
       if (cnCfg) wfState.cardnewsConfig = cnCfg;
+      if (Array.isArray(trendList)) wfState.trendReports = trendList;
       applySnapshot(snap);
       if (selectFirst && !wfState.editingJobId) {
         if ((wfState.store.jobs || []).length > 0) {
@@ -2140,6 +2470,14 @@
     void loadSchedulerState();
   });
 
+  listen("trend-reports-updated", async () => {
+    await loadTrendReports();
+    if (wfState.graph?.nodes?.some((n) => n.type === "trend_source")) {
+      renderNodes();
+      scheduleRenderEdges();
+    }
+  });
+
   listen("scheduler-progress", (event) => {
     const p = event.payload || {};
     const prevId = wfState.runningJobId;
@@ -2188,6 +2526,52 @@
       if (!jobId) return;
       const found = (wfState.store.jobs || []).find((j) => j.id === jobId);
       if (found) loadJobIntoWorkspace(found);
+    },
+    async createWorkflowFromTrendReport(reportId, targetAction = "blog_auto") {
+      await loadTrendReports();
+      const report = (wfState.trendReports || []).find((r) => r.id === reportId);
+      wfState.editingJobId = null;
+      clearDeleteConfirm();
+
+      const bizId = report?.business_id || sharedState.selectedBusinessId || "";
+      let graph;
+      if (targetAction === "cardnews_auto") {
+        graph = sg.createTemplateGraph("cardnews_auto", bizId);
+        const oldPq = graph.nodes.find((n) => n.type === "prompt_queue");
+        if (oldPq) {
+          const idx = graph.nodes.indexOf(oldPq);
+          const trendNode = sg.createNode("trend_source", oldPq.x, oldPq.y, {
+            format_filter: "cardnews",
+          });
+          graph.nodes[idx] = trendNode;
+          for (const e of graph.edges) {
+            if (e.fromNodeId === oldPq.id) e.fromNodeId = trendNode.id;
+          }
+        }
+      } else {
+        graph = sg.createTemplateGraph("trend_blog_auto", bizId);
+      }
+
+      const trendNode = graph.nodes.find((n) => n.type === "trend_source");
+      if (trendNode && report) {
+        syncTrendNodeFromReport(trendNode.data, report, false);
+      }
+
+      wfState.graph = graph;
+      if (els.nameInput) {
+        els.nameInput.value = report
+          ? `[트렌드] ${report.title}`
+          : "트렌드 기반 자동 워크플로우";
+      }
+      if (els.jobEnabled) els.jobEnabled.checked = true;
+      if (els.runNowBtn) els.runNowBtn.classList.add("hidden");
+      if (els.deleteBtn) els.deleteBtn.classList.add("hidden");
+      if (els.nextRunPreview) els.nextRunPreview.textContent = "저장 전 초안";
+
+      renderGraph();
+      renderJobList();
+      requestAnimationFrame(() => fitCanvasToNodes());
+      showToast("트렌드 데이터 서브노드를 연결한 새 워크플로우를 준비했습니다. 확인 후 저장하세요.");
     },
   };
 })();

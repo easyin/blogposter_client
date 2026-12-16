@@ -8,6 +8,7 @@ pub mod image_fetch;
 pub mod image_gen;
 pub mod platforms;
 pub mod scheduler;
+pub mod trend;
 
 use cdp::ChromeManager;
 use chrono::Local;
@@ -22,6 +23,7 @@ use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
 use tokio::sync::{Mutex, Notify};
@@ -1715,67 +1717,21 @@ pub fn is_main_window_focused(app: &tauri::AppHandle) -> bool {
         && win.is_focused().unwrap_or(false)
 }
 
-pub fn send_desktop_notification(title: &str, body: &str) {
+pub fn send_desktop_notification(app: &tauri::AppHandle, title: &str, body: &str) {
     let title = sanitize_notification_text(title, 80);
     let body = sanitize_notification_text(body, 200);
     if title.is_empty() && body.is_empty() {
         return;
     }
 
-    std::thread::spawn(move || {
-        #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("osascript")
-                .args([
-                    "-e",
-                    "on run argv",
-                    "-e",
-                    "display notification (item 2 of argv) with title (item 1 of argv) sound name \"Glass\"",
-                    "-e",
-                    "end run",
-                    "--",
-                    &title,
-                    &body,
-                ])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let _ = std::process::Command::new("notify-send")
-                .args(["--", &title, &body])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let script = r#"
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$t = [System.Security.SecurityElement]::Escape($env:BP_NOTIF_TITLE)
-$b = [System.Security.SecurityElement]::Escape($env:BP_NOTIF_BODY)
-$xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
-$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.blogposter.client').Show($toast)
-"#;
-            let _ = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", script])
-                .env("BP_NOTIF_TITLE", &title)
-                .env("BP_NOTIF_BODY", &body)
-                .creation_flags(CREATE_NO_WINDOW)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
-    });
+    let mut builder = app.notification().builder().title(&title).body(&body);
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.sound("Glass");
+    }
+    if let Err(err) = builder.show() {
+        eprintln!("[BlogPoster] desktop notification failed: {}", err);
+    }
 }
 
 pub fn update_tray_progress(
@@ -1811,8 +1767,120 @@ async fn set_tray_progress(
 #[tauri::command]
 async fn notify_if_unfocused(app: tauri::AppHandle, title: String, body: String) {
     if !is_main_window_focused(&app) {
-        send_desktop_notification(&title, &body);
+        send_desktop_notification(&app, &title, &body);
     }
+}
+
+#[tauri::command]
+async fn load_trend_settings() -> Result<trend::TrendApiSettings, String> {
+    tokio::task::spawn_blocking(|| {
+        trend::load_trend_settings_from(&env_check::trend_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("트렌드 API 설정 로드 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn save_trend_settings(
+    settings: trend::TrendApiSettings,
+) -> Result<trend::TrendApiSettings, String> {
+    tokio::task::spawn_blocking(move || {
+        trend::save_trend_settings_to(&env_check::trend_settings_file_path(), &settings)
+    })
+    .await
+    .map_err(|e| format!("트렌드 API 설정 저장 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn test_trend_api_settings(
+    settings: trend::TrendApiSettings,
+) -> Result<trend::TrendCredTestResult, String> {
+    Ok(trend::test_naver_credentials(&settings).await)
+}
+
+#[tauri::command]
+async fn load_trend_reports() -> Result<Vec<trend::TrendReport>, String> {
+    tokio::task::spawn_blocking(|| {
+        trend::load_trend_reports_from(&env_check::trend_reports_file_path())
+    })
+    .await
+    .map_err(|e| format!("트렌드 리포트 목록 로드 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn upsert_trend_report(
+    app: tauri::AppHandle,
+    report: trend::TrendReport,
+) -> Result<trend::TrendReport, String> {
+    let saved = tokio::task::spawn_blocking(move || {
+        trend::upsert_trend_report_in(&env_check::trend_reports_file_path(), report)
+    })
+    .await
+    .map_err(|e| format!("트렌드 리포트 저장 실패: {}", e))??;
+    let _ = app.emit("trend-reports-updated", &saved.id);
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn delete_trend_report(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<Vec<trend::TrendReport>, String> {
+    let remaining = tokio::task::spawn_blocking(move || {
+        trend::delete_trend_report_in(&env_check::trend_reports_file_path(), &id)
+    })
+    .await
+    .map_err(|e| format!("트렌드 리포트 삭제 실패: {}", e))??;
+    let _ = app.emit("trend-reports-updated", "");
+    Ok(remaining)
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TrendProgressPayload {
+    pct: u8,
+    stage: String,
+}
+
+#[tauri::command]
+async fn analyze_trend(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    req: trend::TrendAnalyzeRequest,
+) -> Result<trend::TrendReport, String> {
+    let env = check_env_async().await?;
+    let agy_path = env.ai_cli.path.ok_or_else(|| {
+        "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 먼저 설치해 주세요."
+            .to_string()
+    })?;
+    let settings = tokio::task::spawn_blocking(|| {
+        trend::load_trend_settings_from(&env_check::trend_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("트렌드 API 설정 로드 실패: {}", e))??;
+
+    let app_cb = app.clone();
+    let report = run_cancellable(&state.cancel_gen, async move {
+        trend::analyze_trend_pipeline(&agy_path, &settings, &req, |pct, stage| {
+            let _ = app_cb.emit(
+                "trend-progress",
+                TrendProgressPayload {
+                    pct,
+                    stage: stage.to_string(),
+                },
+            );
+        })
+        .await
+    })
+    .await?;
+
+    let report_for_save = report.clone();
+    let saved = tokio::task::spawn_blocking(move || {
+        trend::upsert_trend_report_in(&env_check::trend_reports_file_path(), report_for_save)
+    })
+    .await
+    .map_err(|e| format!("트렌드 리포트 저장 실패: {}", e))??;
+    let _ = app.emit("trend-reports-updated", &saved.id);
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -1850,6 +1918,7 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .setup(|app| {
@@ -1967,6 +2036,13 @@ pub fn run() {
             toggle_scheduler_job,
             run_scheduler_job_now,
             clear_scheduler_logs,
+            load_trend_settings,
+            save_trend_settings,
+            test_trend_api_settings,
+            load_trend_reports,
+            upsert_trend_report,
+            delete_trend_report,
+            analyze_trend,
             set_tray_progress,
             notify_if_unfocused,
             quit_app
@@ -1976,14 +2052,8 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen {
-            has_visible_windows,
-            ..
-        } = event
-        {
-            if !has_visible_windows {
-                reveal_main_window(app_handle);
-            }
+        if let tauri::RunEvent::Reopen { .. } = event {
+            reveal_main_window(app_handle);
         }
         #[cfg(not(target_os = "macos"))]
         {

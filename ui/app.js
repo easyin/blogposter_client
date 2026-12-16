@@ -241,6 +241,13 @@ const state = {
   imagePriceCache: {},
   activeImagePrice: null,
   balances: { deapi: null, kie: null },
+  trendSettings: {
+    naver_client_id: "",
+    naver_client_secret: "",
+    naver_ad_api_key: "",
+    naver_ad_secret_key: "",
+    naver_ad_customer_id: "",
+  },
   busySettingsSave: false,
   stageTab: "compose",
   businesses: [],
@@ -296,11 +303,13 @@ const els = {
   businessView: document.getElementById("business-view"),
   cardnewsView: document.getElementById("cardnews-view"),
   singleImageView: document.getElementById("single-image-view"),
+  trendView: document.getElementById("trend-view"),
   schedulerView: document.getElementById("scheduler-view"),
   blogSidebarPane: document.getElementById("blog-sidebar-pane"),
   cardnewsSidebarPane: document.getElementById("cardnews-sidebar-pane"),
   sidebarToggleBtn: document.getElementById("sidebar-toggle-btn"),
   navStudioBlog: document.getElementById("nav-studio-blog"),
+  navStudioTrend: document.getElementById("nav-studio-trend"),
   navStudioCardnews: document.getElementById("nav-studio-cardnews"),
   navStudioSingleImage: document.getElementById("nav-studio-single-image"),
   businessTabBtn: document.getElementById("business-tab-btn"),
@@ -445,6 +454,17 @@ const els = {
   kieBalanceText: document.getElementById("kie-balance-text"),
   kieBalanceBtn: document.getElementById("kie-balance-btn"),
   kieBalanceHint: document.getElementById("kie-balance-hint"),
+  naverTrendStatusPill: document.getElementById("naver-trend-status-pill"),
+  naverOpenapiDocsBtn: document.getElementById("naver-openapi-docs-btn"),
+  naverAdDocsBtn: document.getElementById("naver-ad-docs-btn"),
+  naverClientIdInput: document.getElementById("naver-client-id-input"),
+  naverClientSecretInput: document.getElementById("naver-client-secret-input"),
+  naverAdKeyInput: document.getElementById("naver-ad-key-input"),
+  naverAdSecretInput: document.getElementById("naver-ad-secret-input"),
+  naverAdCustomerInput: document.getElementById("naver-ad-customer-input"),
+  naverTrendTestHint: document.getElementById("naver-trend-test-hint"),
+  naverTrendTestBtn: document.getElementById("naver-trend-test-btn"),
+  settingsNaverTrendCard: document.getElementById("settings-naver-trend-card"),
   startBtn: document.getElementById("start-btn"),
   startBtnLabel: document.getElementById("start-btn-label"),
   generateOnlyBtn: document.getElementById("generate-only-btn"),
@@ -604,7 +624,7 @@ function showOnboardingView() {
 
 function syncTopbarModelLabel() {
   if (!els.topbarModelSelect) return;
-  const val = (els.modelInput?.value.trim() || "gemini-4-hydrogen-low").trim();
+  const val = (els.modelInput?.value ?? "").trim();
   const prevCustom = els.topbarModelSelect.querySelector('option[data-custom-model="1"]');
   const hasPreset = Array.from(els.topbarModelSelect.options).some(
     (opt) => opt.dataset.customModel !== "1" && opt.value === val
@@ -624,7 +644,7 @@ function syncTopbarModelLabel() {
 function syncTopbarChips() {
   syncTopbarModelLabel();
   const tab = state.stageTab;
-  const showModel = tab === "blog" || tab === "cardnews";
+  const showModel = tab === "blog" || tab === "cardnews" || tab === "trend";
   const showImage = tab === "blog" || tab === "cardnews" || tab === "single-image";
 
   els.topbarModelPill?.classList.toggle("hidden", !showModel);
@@ -3221,14 +3241,6 @@ function renderPostsSidebar() {
   const savedIdSet = new Set(state.posts.map((p) => p.id));
   const pendingEntries = [...state.postProgress.values()]
     .filter((entry) => entry && !savedIdSet.has(entry.id))
-    .filter((entry) => {
-      if (!query) return true;
-      return (
-        (entry.title || "").toLowerCase().includes(query) ||
-        (entry.topic || "").toLowerCase().includes(query) ||
-        getPostBusinessName(entry).toLowerCase().includes(query)
-      );
-    })
     .reverse();
 
   els.postsCount.textContent = String(state.posts.length + pendingEntries.length);
@@ -4165,25 +4177,29 @@ function setStageTab(tab) {
   const normalized =
     tab === "business"
       ? "business"
-      : tab === "cardnews"
-        ? "cardnews"
-        : tab === "single-image"
-          ? "single-image"
-          : tab === "scheduler"
-            ? "scheduler"
-            : "blog";
+      : tab === "trend"
+        ? "trend"
+        : tab === "cardnews"
+          ? "cardnews"
+          : tab === "single-image"
+            ? "single-image"
+            : tab === "scheduler"
+              ? "scheduler"
+              : "blog";
   state.stageTab = normalized;
   if (els.workspaceBody) {
     els.workspaceBody.dataset.studioMode = normalized;
   }
 
   const isBlog = normalized === "blog";
+  const isTrend = normalized === "trend";
   const isBiz = normalized === "business";
   const isCard = normalized === "cardnews";
   const isSingleImage = normalized === "single-image";
   const isScheduler = normalized === "scheduler";
 
   els.workspaceMain?.classList.toggle("hidden", !isBlog);
+  els.trendView?.classList.toggle("hidden", !isTrend);
   els.businessView?.classList.toggle("hidden", !isBiz);
   els.cardnewsView?.classList.toggle("hidden", !isCard);
   els.singleImageView?.classList.toggle("hidden", !isSingleImage);
@@ -4192,6 +4208,7 @@ function setStageTab(tab) {
   els.cardnewsSidebarPane?.classList.toggle("hidden", !isCard);
 
   els.navStudioBlog?.classList.toggle("active", isBlog);
+  els.navStudioTrend?.classList.toggle("active", isTrend);
   els.navStudioCardnews?.classList.toggle("active", isCard);
   els.navStudioSingleImage?.classList.toggle("active", isSingleImage);
   els.businessTabBtn?.classList.toggle("active", isBiz);
@@ -4200,19 +4217,24 @@ function setStageTab(tab) {
   if (els.topbarSectionTitle) {
     els.topbarSectionTitle.textContent = isBiz
       ? "내 업체정보"
-      : isCard
-        ? "카드뉴스 스튜디오"
-        : isSingleImage
-          ? "단일 이미지 생성"
-          : isScheduler
-            ? "자동 스케줄러"
-            : "블로그 스튜디오";
+      : isTrend
+        ? "트렌드 분석 스튜디오"
+        : isCard
+          ? "카드뉴스 스튜디오"
+          : isSingleImage
+            ? "단일 이미지 생성"
+            : isScheduler
+              ? "자동 스케줄러"
+              : "블로그 스튜디오";
   }
 
   if (isBiz) {
     renderBusinessList();
     renderBusinessProfileSection();
     renderBusinessPresetsSection();
+  }
+  if (isTrend) {
+    window.TrendStudio?.onActivate?.();
   }
   if (isCard) {
     window.CardNewsStudio?.onActivate();
@@ -4306,6 +4328,7 @@ function syncBusinessSelectors() {
   renderPlatformList();
   window.CardNewsStudio?.onSharedStateChanged();
   window.SchedulerStudio?.onSharedStateChanged();
+  window.TrendStudio?.onSharedStateChanged?.();
 }
 
 function setSelectedBusinessId(id, { applyDefaultPreset = true, autoCheckAuth = true } = {}) {
@@ -4847,6 +4870,36 @@ async function loadImageSettings() {
   syncImageProviderUi({ reloadModels: true });
 }
 
+function renderNaverTrendStatusPill(src = state.trendSettings) {
+  if (!els.naverTrendStatusPill) return;
+  const hasOpenApi = Boolean(src?.naver_client_id?.trim() && src?.naver_client_secret?.trim());
+  const hasAd = Boolean(
+    src?.naver_ad_api_key?.trim() &&
+      src?.naver_ad_secret_key?.trim() &&
+      src?.naver_ad_customer_id?.trim()
+  );
+  if (hasOpenApi && hasAd) {
+    setPillState(els.naverTrendStatusPill, "ok", "전체 연결됨");
+  } else if (hasOpenApi || hasAd) {
+    setPillState(els.naverTrendStatusPill, "ok", hasOpenApi ? "오픈API 입력됨" : "검색광고 입력됨");
+  } else {
+    setPillState(els.naverTrendStatusPill, "neutral", "미설정");
+  }
+}
+
+async function loadTrendSettings() {
+  try {
+    const loaded = await invoke("load_trend_settings");
+    if (loaded) {
+      state.trendSettings = loaded;
+    }
+  } catch (err) {
+    appendLog(`트렌드 API 설정 불러오기 실패: ${err}`);
+  }
+  renderNaverTrendStatusPill();
+  window.TrendStudio?.onSharedStateChanged?.();
+}
+
 function renderProviderBalanceUi(provider, bal) {
   const isDeapi = provider === "deapi";
   const textEl = isDeapi ? els.deapiBalanceText : els.kieBalanceText;
@@ -4920,7 +4973,7 @@ function closeSettingsModal() {
   }, { offsetY: 10 });
 }
 
-function openSettingsModal({ focusModel = false } = {}) {
+function openSettingsModal({ focusModel = false, focusNaverTrend = false } = {}) {
   if (!els.settingsModal) return;
   if (els.modelInput) {
     const savedModel = localStorage.getItem(STORAGE_KEYS.textModel);
@@ -4936,6 +4989,14 @@ function openSettingsModal({ focusModel = false } = {}) {
   renderProviderBalanceUi("deapi", state.balances.deapi);
   renderProviderBalanceUi("kie", state.balances.kie);
 
+  if (els.naverClientIdInput) els.naverClientIdInput.value = state.trendSettings.naver_client_id || "";
+  if (els.naverClientSecretInput) els.naverClientSecretInput.value = state.trendSettings.naver_client_secret || "";
+  if (els.naverAdKeyInput) els.naverAdKeyInput.value = state.trendSettings.naver_ad_api_key || "";
+  if (els.naverAdSecretInput) els.naverAdSecretInput.value = state.trendSettings.naver_ad_secret_key || "";
+  if (els.naverAdCustomerInput) els.naverAdCustomerInput.value = state.trendSettings.naver_ad_customer_id || "";
+  if (els.naverTrendTestHint) els.naverTrendTestHint.textContent = "";
+  renderNaverTrendStatusPill(state.trendSettings);
+
   els.settingsModal.classList.remove("hidden");
   const card = els.settingsModal.querySelector(".modal-card");
   getMotion().springAnimate(card, {
@@ -4947,6 +5008,20 @@ function openSettingsModal({ focusModel = false } = {}) {
   });
   if (focusModel && els.modelInput) {
     setTimeout(() => els.modelInput.focus(), 60);
+  } else if (focusNaverTrend && els.settingsNaverTrendCard) {
+    setTimeout(() => {
+      els.settingsNaverTrendCard.scrollIntoView({ behavior: "smooth", block: "center" });
+      els.settingsNaverTrendCard.classList.add("is-highlighted");
+      setTimeout(() => els.settingsNaverTrendCard?.classList.remove("is-highlighted"), 1800);
+      const firstEmpty = [
+        els.naverClientIdInput,
+        els.naverClientSecretInput,
+        els.naverAdKeyInput,
+        els.naverAdSecretInput,
+        els.naverAdCustomerInput,
+      ].find((el) => el && !el.value.trim());
+      (firstEmpty || els.naverClientIdInput)?.focus();
+    }, 90);
   }
 
   if (els.deapiKeyInput.value.trim()) {
@@ -4989,8 +5064,23 @@ async function saveSettingsFromModal() {
   };
 
   try {
-    const saved = await invoke("save_image_settings", { settings: nextSettings });
+    const nextTrendSettings = {
+      naver_client_id: els.naverClientIdInput?.value.trim() || "",
+      naver_client_secret: els.naverClientSecretInput?.value.trim() || "",
+      naver_ad_api_key: els.naverAdKeyInput?.value.trim() || "",
+      naver_ad_secret_key: els.naverAdSecretInput?.value.trim() || "",
+      naver_ad_customer_id: els.naverAdCustomerInput?.value.trim() || "",
+    };
+    const [saved, savedTrend] = await Promise.all([
+      invoke("save_image_settings", { settings: nextSettings }),
+      invoke("save_trend_settings", { settings: nextTrendSettings }),
+    ]);
     state.imageSettings = saved;
+    if (savedTrend) {
+      state.trendSettings = savedTrend;
+      renderNaverTrendStatusPill(savedTrend);
+      window.TrendStudio?.onSharedStateChanged?.();
+    }
     state.imageProvider = resolveEffectiveImageProvider(saved.provider || nextProvider);
     state.imageModelsByProvider.deapi = [];
     for (const k of Object.keys(state.imagePriceCache)) {
@@ -5174,7 +5264,7 @@ function buildTargetInstructions(target, idx, total, prevTitles) {
   return lines.join("\n\n");
 }
 
-async function generateForTarget(target, topic, model, idx, total, prevTitles) {
+async function generateForTarget(target, topic, model, idx, total, prevTitles, existingProgressKey = null) {
   const instructions = buildTargetInstructions(target, idx, total, prevTitles);
   const existingImages = target ? getImagesForTarget(target.key) : state.images;
   const shouldAutoAiImages =
@@ -5182,7 +5272,7 @@ async function generateForTarget(target, topic, model, idx, total, prevTitles) {
   const selectedBiz = getSelectedBusiness();
   const businessContext = buildBusinessContextPayload();
 
-  let progressKey = `pending_blog_${Date.now()}_${idx}`;
+  let progressKey = existingProgressKey || `pending_blog_${Date.now()}_${idx}`;
   let itemElapsed = 0;
   setPostProgress(progressKey, {
     id: progressKey,
@@ -5400,8 +5490,42 @@ async function runGenerateOnly() {
     }
   }, 1000);
 
+  const preCreatedKeys = [];
   try {
     setExecutionBusy(true);
+    const willFetchExt = state.autoImageEnabled && !isAiImageProvider(state.imageProvider);
+    if (!state.perBlogGenerate) {
+      const k = `pending_blog_${Date.now()}_0`;
+      preCreatedKeys.push(k);
+      setPostProgress(k, {
+        id: k,
+        title: topic,
+        topic,
+        business_id: state.selectedBusinessId || null,
+        targetLabel: "",
+        pct: 5,
+        shortText: willFetchExt && state.images.length === 0 ? "관련 이미지 검색 중..." : "생성 준비 중...",
+        isScheduled: false,
+      });
+      state.activeProgressPostId = k;
+    } else {
+      const baseTs = Date.now();
+      for (let i = 0; i < checked.length; i++) {
+        const k = `pending_blog_${baseTs}_${i}`;
+        preCreatedKeys.push(k);
+        setPostProgress(k, {
+          id: k,
+          title: topic,
+          topic,
+          business_id: state.selectedBusinessId || null,
+          targetLabel: checked[i].name || "",
+          pct: 5,
+          shortText: i === 0 ? (willFetchExt ? "관련 이미지 검색 중..." : "생성 준비 중...") : "생성 대기 중...",
+          isScheduled: false,
+        });
+      }
+      state.activeProgressPostId = preCreatedKeys[0] || null;
+    }
     clearAutoFetchedImages("*");
     if (state.autoImageEnabled && !isAiImageProvider(state.imageProvider)) {
       if (state.perBlogGenerate) {
@@ -5432,7 +5556,7 @@ async function runGenerateOnly() {
     }
     if (!state.perBlogGenerate) {
       appendLog(`Antigravity CLI 글 생성 시작: "${topic}"`);
-      const draft = await generateForTarget(null, topic, model, 0, 1, []);
+      const draft = await generateForTarget(null, topic, model, 0, 1, [], preCreatedKeys[0]);
       if (state.cancelRequested) {
         handleCancelledUi();
         return;
@@ -5454,7 +5578,7 @@ async function runGenerateOnly() {
         const pct = Math.round(10 + (i / checked.length) * 85);
         setProgress(pct, `${stageLabel}... (${elapsed}초)`, "running");
         appendLog(`[${i + 1}/${checked.length}] [${target.platformLabel} · ${target.name}] 새 글 생성 시작`);
-        const draft = await generateForTarget(target, topic, model, i, checked.length, prevTitles);
+        const draft = await generateForTarget(target, topic, model, i, checked.length, prevTitles, preCreatedKeys[i]);
         prevTitles.push(draft.title);
         appendLog(`[${target.platformLabel} · ${target.name}] 생성 완료: "${draft.title}"`);
       }
@@ -5481,6 +5605,7 @@ async function runGenerateOnly() {
     }
   } finally {
     clearInterval(timer);
+    for (const k of preCreatedKeys) clearPostProgress(k);
     state.cancelRequested = false;
     setExecutionBusy(false);
   }
@@ -5696,8 +5821,45 @@ async function runStartPipeline() {
   setExecutionBusy(true);
   const results = [];
   let genTimer = null;
+  const preCreatedKeys = [];
 
   try {
+    if (singleNeedsGen || missingTargets.length > 0) {
+      const willFetchExt =
+        state.autoImageEnabled && Boolean(topic) && !isAiImageProvider(state.imageProvider);
+      if (singleNeedsGen) {
+        const k = `pending_blog_${Date.now()}_0`;
+        preCreatedKeys.push(k);
+        setPostProgress(k, {
+          id: k,
+          title: topic,
+          topic,
+          business_id: state.selectedBusinessId || null,
+          targetLabel: "",
+          pct: 5,
+          shortText: willFetchExt && state.images.length === 0 ? "관련 이미지 검색 중..." : "생성 준비 중...",
+          isScheduled: false,
+        });
+        state.activeProgressPostId = k;
+      } else {
+        const baseTs = Date.now();
+        for (let i = 0; i < missingTargets.length; i++) {
+          const k = `pending_blog_${baseTs}_${i}`;
+          preCreatedKeys.push(k);
+          setPostProgress(k, {
+            id: k,
+            title: topic,
+            topic,
+            business_id: state.selectedBusinessId || null,
+            targetLabel: missingTargets[i].name || "",
+            pct: 5,
+            shortText: i === 0 ? (willFetchExt ? "관련 이미지 검색 중..." : "생성 준비 중...") : "생성 대기 중...",
+            isScheduled: false,
+          });
+        }
+        state.activeProgressPostId = preCreatedKeys[0] || null;
+      }
+    }
     const topicChangedForRun = Boolean(
       topic &&
         (!state.perBlogGenerate
@@ -5747,7 +5909,7 @@ async function runStartPipeline() {
         }
       }, 1000);
       appendLog(`Antigravity CLI 글 생성 시작: "${topic}"`);
-      const draft = await generateForTarget(null, topic, model, 0, 1, []);
+      const draft = await generateForTarget(null, topic, model, 0, 1, [], preCreatedKeys[0]);
       clearInterval(genTimer);
       genTimer = null;
       if (state.cancelRequested) {
@@ -5793,7 +5955,7 @@ async function runStartPipeline() {
           const pct = Math.round(10 + (i / missingTargets.length) * 35);
           setProgress(pct, `${stepTxt} (${elapsed}초)`, "running");
           appendLog(`[${target.platformLabel} · ${target.name}] 새 글 생성 시작: "${topic}"`);
-          const draft = await generateForTarget(target, topic, model, idxInAll, checked.length, existingTitles);
+          const draft = await generateForTarget(target, topic, model, idxInAll, checked.length, existingTitles, preCreatedKeys[i]);
           existingTitles.push(draft.title);
           appendLog(`[${target.platformLabel} · ${target.name}] 생성 완료: "${draft.title}"`);
         }
@@ -5932,6 +6094,7 @@ async function runStartPipeline() {
     }
   } finally {
     if (genTimer) clearInterval(genTimer);
+    for (const k of preCreatedKeys) clearPostProgress(k);
     state.cancelRequested = false;
     state.activePublishPrefix = "";
     state.progressRange = { base: 0, span: 0 };
@@ -6504,6 +6667,37 @@ document.addEventListener("keydown", (e) => {
 
 els.deapiDocsBtn?.addEventListener("click", () => openExternalSafe("https://docs.deapi.ai/models"));
 els.kieDocsBtn?.addEventListener("click", () => openExternalSafe("https://docs.kie.ai"));
+els.naverOpenapiDocsBtn?.addEventListener("click", () =>
+  openExternalSafe("https://console.ncloud.com/")
+);
+els.naverAdDocsBtn?.addEventListener("click", () =>
+  openExternalSafe("https://manage.searchad.naver.com/")
+);
+els.naverTrendTestBtn?.addEventListener("click", async () => {
+  if (!els.naverTrendTestBtn) return;
+  const candidate = {
+    naver_client_id: els.naverClientIdInput?.value.trim() || "",
+    naver_client_secret: els.naverClientSecretInput?.value.trim() || "",
+    naver_ad_api_key: els.naverAdKeyInput?.value.trim() || "",
+    naver_ad_secret_key: els.naverAdSecretInput?.value.trim() || "",
+    naver_ad_customer_id: els.naverAdCustomerInput?.value.trim() || "",
+  };
+  els.naverTrendTestBtn.disabled = true;
+  if (els.naverTrendTestHint) els.naverTrendTestHint.textContent = "연결 확인 중...";
+  try {
+    const res = await invoke("test_trend_api_settings", { settings: candidate });
+    renderNaverTrendStatusPill(candidate);
+    if (els.naverTrendTestHint) {
+      els.naverTrendTestHint.textContent = `NAVER API HUB: ${res.naver_openapi_msg} · 검색광고: ${res.naver_searchad_msg}`;
+    }
+  } catch (err) {
+    if (els.naverTrendTestHint) {
+      els.naverTrendTestHint.textContent = `테스트 실패: ${err}`;
+    }
+  } finally {
+    els.naverTrendTestBtn.disabled = false;
+  }
+});
 
 els.deapiKeyToggle?.addEventListener("click", () => {
   const hidden = els.deapiKeyInput.type === "password";
@@ -6836,6 +7030,7 @@ els.deletePresetBtn.addEventListener("click", async () => {
 });
 
 els.navStudioBlog?.addEventListener("click", () => setStageTab("blog"));
+els.navStudioTrend?.addEventListener("click", () => setStageTab("trend"));
 els.navStudioCardnews?.addEventListener("click", () => setStageTab("cardnews"));
 els.navStudioSingleImage?.addEventListener("click", () => setStageTab("single-image"));
 els.businessTabBtn?.addEventListener("click", () => setStageTab("business"));
@@ -7143,6 +7338,30 @@ window.BlogPosterBridge = {
     triggerPlatformLogin(platformId, businessId || null, profileId || null),
   getCardNewsConfig: () => window.CardNewsStudio?.getConfig?.() || { modes: [], specs: [] },
   syncSchedulerRunningGlobal,
+  openExternalSafe,
+  getTrendSettings: () => state.trendSettings,
+  applyTrendToBlog({ topic = "", instructions = "", businessId = null } = {}) {
+    if (businessId) {
+      setSelectedBusinessId(businessId, { applyDefaultPreset: false, autoCheckAuth: false });
+    }
+    resetForNewPost();
+    if (els.topicInput) els.topicInput.value = String(topic || "");
+    if (els.instructionsInput) els.instructionsInput.value = String(instructions || "");
+    state.activeStep = 0;
+    renderFunnel({ animate: false, focus: false });
+    updateFunnelSummaries();
+    els.topicInput?.focus();
+    showToast("추천 주제와 데이터 분석 지시사항을 블로그 스튜디오에 채웠습니다.");
+  },
+  applyTrendToCardNews({ topic = "", modeId = null, businessId = null } = {}) {
+    setStageTab("cardnews");
+    void window.CardNewsStudio?.applyExternalTopic?.({ topic, modeId, businessId });
+    showToast("추천 주제를 카드뉴스 스튜디오에 적용했습니다.");
+  },
+  openSchedulerWithTrendReport(reportId, targetAction = "blog_auto") {
+    setStageTab("scheduler");
+    void window.SchedulerStudio?.createWorkflowFromTrendReport?.(reportId, targetAction);
+  },
 };
 
 // ---------- In-App Auto Updater ----------
@@ -7267,6 +7486,7 @@ syncTopbarChips();
 loadInstructionPresets();
 loadSavedPosts();
 loadImageSettings();
+loadTrendSettings();
 loadBusinesses();
 runEnvironmentCheck({ autoEnter: true });
 setTimeout(() => void checkForAppUpdate({ silent: true }), 1500);

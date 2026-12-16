@@ -2520,6 +2520,7 @@
     const filtered = query
       ? cnState.decks.filter(
           (d) =>
+            cnState.deckProgress.has(d.id) ||
             (d.title || "").toLowerCase().includes(query) ||
             (d.topic || "").toLowerCase().includes(query) ||
             (d.series_title || "").toLowerCase().includes(query) ||
@@ -2556,7 +2557,12 @@
         groups.push({ seriesId: null, sortAt: Number(d.updated_at) || 0, items: [d] });
       }
     }
-    groups.sort((a, b) => b.sortAt - a.sortAt);
+    groups.sort((a, b) => {
+      const aActive = a.items.some((d) => cnState.deckProgress.has(d.id)) ? 1 : 0;
+      const bActive = b.items.some((d) => cnState.deckProgress.has(d.id)) ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      return b.sortAt - a.sortAt;
+    });
 
     for (const g of groups) {
       if (g.items.length > 1) {
@@ -2923,17 +2929,19 @@
     const recParts = Math.min(6, Math.max(2, Number(cnState.deck.story_fit?.recommended_parts) || 2));
     const partCount = Number.isFinite(chosenParts) && chosenParts >= 2 ? chosenParts : recParts;
 
+    const splitStageText = isContinuationSplit
+      ? `긴 후속 스토리를 ${startPartNumber}화~${startPartNumber + partCount - 1}화로 분할 기획 중...`
+      : `긴 스토리를 1화~${partCount}화 연재 시리즈로 분할 기획 중...`;
+    upsertDeckInMemory(cnState.deck);
     cnState.cancelRequested = false;
     cnState.busyDeckId = prevDeckId;
     setBusy(true);
-    setProgress(
-      10,
-      isContinuationSplit
-        ? `긴 후속 스토리를 ${startPartNumber}화~${startPartNumber + partCount - 1}화로 분할 기획 중...`
-        : `긴 스토리를 1화~${partCount}화 연재 시리즈로 분할 기획 중...`,
-      true
-    );
-    setStatus("연재 시리즈 분할 기획 중...");
+    setDeckProgress(prevDeckId, {
+      pct: 10,
+      stageText: splitStageText,
+      shortText: "시리즈 분할 기획 중...",
+      kind: "plan",
+    });
 
     try {
       const { ctx } = buildBusinessPayload(snapshot.business_id);
@@ -4121,6 +4129,22 @@
       void syncProviderAndModels();
     },
     getTopbarImageLabel,
+    async applyExternalTopic({ topic = "", modeId = null, businessId = null } = {}) {
+      await initIfNeeded();
+      startNewDeck();
+      if (modeId && (cnState.config?.modes || []).some((m) => m.id === modeId)) {
+        cnState.deck.mode_id = modeId;
+      }
+      if (businessId) {
+        cnState.deck.business_id = businessId;
+      }
+      cnState.deck.topic = String(topic || "");
+      syncBusinessSelector();
+      syncControlsFromDeck();
+      renderModePills();
+      setCardNewsStep("setup");
+      els.topicInput?.focus();
+    },
     async addExternalRefImage(path, label = "") {
       await initIfNeeded();
       if (!path || !cnState.deck) return false;

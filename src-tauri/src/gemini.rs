@@ -213,6 +213,97 @@ pub(crate) fn build_cli_args(prompt: &str, model: Option<&str>) -> Vec<String> {
     args
 }
 
+pub(crate) fn is_invalid_model_selection(stdout: &str, stderr: &str) -> bool {
+    let lower = format!("{}\n{}", stderr, stdout).to_ascii_lowercase();
+    lower.contains("invalid model selection")
+        || lower.contains("not recognized as a known model")
+}
+
+pub(crate) fn strip_model_arg(args: &[String]) -> Option<Vec<String>> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut removed = false;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--model" {
+            removed = true;
+            i += 2;
+            continue;
+        }
+        if args[i].starts_with("--model=") {
+            removed = true;
+            i += 1;
+            continue;
+        }
+        out.push(args[i].clone());
+        i += 1;
+    }
+    if removed {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+async fn run_agy_once(
+    agy_path: &str,
+    args: &[String],
+    work_dir: &Path,
+    timeout_secs: u64,
+    timeout_err_msg: &str,
+) -> Result<(Option<i32>, bool, String, String), String> {
+    let mut cmd = build_agy_tokio_command(agy_path);
+    cmd.args(args)
+        .current_dir(work_dir)
+        .env("CI", "true")
+        .env("NO_BROWSER", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("AI_ERROR|Antigravity CLI (agy) 실행에 실패했습니다.|{}", e))?;
+    let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+        .await
+        .map_err(|_| timeout_err_msg.to_string())?
+        .map_err(|e| format!("AI_ERROR|Antigravity CLI 실행 중 오류가 발생했습니다.|{}", e))?;
+
+    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    Ok((output.status.code(), output.status.success(), stdout, stderr))
+}
+
+pub(crate) async fn run_agy_print_command(
+    agy_path: &str,
+    args: &[String],
+    work_dir: &Path,
+    timeout_secs: u64,
+    timeout_err_msg: &str,
+) -> Result<String, String> {
+    let (code, ok, stdout, stderr) =
+        run_agy_once(agy_path, args, work_dir, timeout_secs, timeout_err_msg).await?;
+    if ok {
+        return Ok(stdout);
+    }
+    if is_invalid_model_selection(&stdout, &stderr) {
+        if let Some(fallback_args) = strip_model_arg(args) {
+            let (fb_code, fb_ok, fb_stdout, fb_stderr) = run_agy_once(
+                agy_path,
+                &fallback_args,
+                work_dir,
+                timeout_secs,
+                timeout_err_msg,
+            )
+            .await?;
+            if fb_ok {
+                return Ok(fb_stdout);
+            }
+            return Err(classify_cli_failure(fb_code, &fb_stdout, &fb_stderr));
+        }
+    }
+    Err(classify_cli_failure(code, &stdout, &stderr))
+}
+
 pub async fn generate_with_cli(
     agy_path: &str,
     req: &GenerateRequest,
@@ -223,37 +314,14 @@ pub async fn generate_with_cli(
 
     let prompt = build_prompt(req);
     let args = build_cli_args(&prompt, req.model.as_deref());
-    let mut cmd = build_agy_tokio_command(agy_path);
-    cmd.args(&args)
-        .current_dir(std::env::temp_dir())
-        .env("CI", "true")
-        .env("NO_BROWSER", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("AI_ERROR|Antigravity CLI (agy) 실행에 실패했습니다.|{}", e))?;
-
-    let output = tokio::time::timeout(Duration::from_secs(130), child.wait_with_output())
-        .await
-        .map_err(|_| {
-            "TIMEOUT|글 생성 응답 시간이 초과되었습니다 (130초). 모델명을 `gemini-4-hydrogen-low`로 선택하거나 잠시 후 다시 시도해 주세요."
-                .to_string()
-        })?
-        .map_err(|e| format!("AI_ERROR|Antigravity CLI 실행 중 오류가 발생했습니다.|{}", e))?;
-
-    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-
-    if !output.status.success() {
-        return Err(classify_cli_failure(
-            output.status.code(),
-            &stdout,
-            &stderr,
-        ));
-    }
+    let stdout = run_agy_print_command(
+        agy_path,
+        &args,
+        &std::env::temp_dir(),
+        130,
+        "TIMEOUT|글 생성 응답 시간이 초과되었습니다 (130초). 상단 모델을 '기본 모델 (자동)' 또는 빠른 모델로 선택한 뒤 다시 시도해 주세요.",
+    )
+    .await?;
 
     parse_gemini_output(&stdout)
 }
@@ -281,11 +349,9 @@ pub fn classify_cli_failure(code: Option<i32>, stdout: &str, stderr: &str) -> St
         );
     }
 
-    if lower.contains("invalid model selection")
-        || lower.contains("not recognized as a known model")
-    {
+    if is_invalid_model_selection(stdout, stderr) {
         return format!(
-            "INVALID_INPUT|선택한 AI 모델명을 Antigravity CLI에서 인식하지 못했습니다. 모델명을 비우거나 gemini-4-hydrogen-low로 선택해 주세요.|{}",
+            "INVALID_INPUT|선택한 AI 모델명을 Antigravity CLI에서 인식하지 못했습니다. 상단 모델 선택을 '기본 모델 (자동)'으로 바꾸거나 `agy models`에 표시된 모델명을 입력해 주세요.|{}",
             detail
         );
     }
@@ -613,6 +679,34 @@ mod tests {
 
         let args_no_model = build_cli_args("hello", Some("   "));
         assert!(!args_no_model.iter().any(|a| a == "--model"));
+    }
+
+    #[test]
+    fn strip_model_arg_and_invalid_model_detection_work() {
+        let with_flag = vec![
+            "-p".to_string(),
+            "hi".to_string(),
+            "--model".to_string(),
+            "gemini-4-hydrogen-low".to_string(),
+            "--output-format".to_string(),
+            "json".to_string(),
+        ];
+        assert_eq!(
+            strip_model_arg(&with_flag).unwrap(),
+            vec!["-p", "hi", "--output-format", "json"]
+        );
+
+        let with_eq = vec!["-p".to_string(), "hi".to_string(), "--model=foo".to_string()];
+        assert_eq!(strip_model_arg(&with_eq).unwrap(), vec!["-p", "hi"]);
+
+        let without = vec!["-p".to_string(), "hi".to_string()];
+        assert!(strip_model_arg(&without).is_none());
+
+        assert!(is_invalid_model_selection(
+            "",
+            "error: invalid model selection (--model \"gemini-4-hydrogen-low\"): not recognized"
+        ));
+        assert!(!is_invalid_model_selection("ok", ""));
     }
 
     #[tokio::test]
