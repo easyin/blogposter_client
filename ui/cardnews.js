@@ -12,6 +12,8 @@
     getSelectedImageModel,
     resolveEffectiveImageProvider,
     openSettingsModal,
+    reportTrayProgress,
+    notifyCompletionIfUnfocused,
     presentParsedError,
     showAlert,
     clearAlert,
@@ -469,6 +471,9 @@
     if (els.progressStage && stageText !== undefined) {
       els.progressStage.textContent = stageText;
     }
+    if (cnState.busy && visible && clamped < 100) {
+      reportTrayProgress?.("cardnews", clamped, stageText);
+    }
     syncStatusStripVisibility();
   }
 
@@ -602,6 +607,9 @@
       setProgress(next.pct, next.stageText, true);
       setStatus(next.shortText || next.stageText);
     }
+    if (cnState.busy && (!cnState.busyDeckId || cnState.busyDeckId === deckId)) {
+      reportTrayProgress?.("cardnews", next.pct, next.shortText || next.stageText);
+    }
 
     if (!hadPrev || !updateSidebarDeckProgressDom(deckId)) {
       renderDecksSidebar();
@@ -670,6 +678,9 @@
 
   function setBusy(busy) {
     cnState.busy = busy;
+    if (!busy) {
+      reportTrayProgress?.("cardnews", null);
+    }
     const disableExec = Boolean(busy);
     const disableDraft = isViewingBusyDeck();
     if (els.planBtn) els.planBtn.disabled = disableExec;
@@ -2827,6 +2838,10 @@
         showToast?.(`"${plan.title || "카드뉴스"}" 스토리보드 기획이 완료되었습니다.`);
       }
       appendLog(`카드뉴스 스토리보드 기획 완료: "${plan.title}" (${plan.slides.length}장)`);
+      notifyCompletionIfUnfocused(
+        "BlogPoster — 카드뉴스 기획 완료",
+        `"${jobDeck.title || plan.title}" (${plan.slides.length}장)`
+      );
     } catch (err) {
       const msg = String(err);
       if (cnState.deck?.id === jobDeckId) {
@@ -3061,6 +3076,10 @@
         setStatus(`${createdDecks.length}화 시리즈 분할 완료`);
       }
       appendLog(`시리즈 분할 완료: "${res.series_title}" (${createdDecks.length}화)`);
+      notifyCompletionIfUnfocused(
+        "BlogPoster — 시리즈 분할 완료",
+        `"${res.series_title}" (${createdDecks.length}화)`
+      );
     } catch (err) {
       const msg = String(err);
       if (msg.includes("CANCELLED|")) {
@@ -3212,12 +3231,22 @@
         } else {
           showToast?.(`"${jobDeck.title || "카드뉴스"}" 이미지 생성·검수 완료 (종합 ${report.overall_score}점)`);
         }
+        notifyCompletionIfUnfocused(
+          "BlogPoster — 카드뉴스 생성 완료",
+          `"${jobDeck.title || "카드뉴스"}" 이미지·검수 완료 (종합 ${report.overall_score}점)`
+        );
         await saveSpecificDeckQuietly(jobDeck);
-      } else if (cnState.deck?.id === jobDeckId) {
-        setProgress(100, "슬라이드 이미지 생성이 완료되었습니다.", true);
-        setStatus("이미지 생성 완료");
       } else {
-        showToast?.(`"${jobDeck.title || "카드뉴스"}" 슬라이드 이미지 생성이 완료되었습니다.`);
+        if (cnState.deck?.id === jobDeckId) {
+          setProgress(100, "슬라이드 이미지 생성이 완료되었습니다.", true);
+          setStatus("이미지 생성 완료");
+        } else {
+          showToast?.(`"${jobDeck.title || "카드뉴스"}" 슬라이드 이미지 생성이 완료되었습니다.`);
+        }
+        notifyCompletionIfUnfocused(
+          "BlogPoster — 카드뉴스 생성 완료",
+          `"${jobDeck.title || "카드뉴스"}" 슬라이드 이미지 생성이 완료되었습니다.`
+        );
       }
     } catch (err) {
       if ((jobDeck?.slides || []).some((s) => s.image_path)) {

@@ -140,6 +140,8 @@
     isProviderConfigured,
     getSelectedImageModel,
     resolveEffectiveImageProvider,
+    reportTrayProgress,
+    notifyCompletionIfUnfocused,
     presentParsedError,
     showAlert: bridgeShowAlert,
     clearAlert: bridgeClearAlert,
@@ -327,11 +329,19 @@
     if (els.progressStage && stageText !== undefined) {
       els.progressStage.textContent = stageText;
     }
+    reportTrayProgress?.(
+      "single-image",
+      visible && siState.busy && clamped < 100 ? clamped : null,
+      stageText
+    );
   }
 
   function setBusy(busy) {
     siState.busy = Boolean(busy);
-    if (!busy) siState.cancelRequested = false;
+    if (!siState.busy) {
+      siState.cancelRequested = false;
+      reportTrayProgress?.("single-image", null);
+    }
 
     const disable = siState.busy;
     if (els.providerSelect) els.providerSelect.disabled = disable;
@@ -670,6 +680,10 @@
       setProgress(100, `완료 (${newItems.length}장 생성됨)`, true);
       setStatus(`${newItems.length}장 생성 완료`);
       appendLog(`단일 이미지 생성 완료: ${provider} (${newItems.length}장)`);
+      notifyCompletionIfUnfocused(
+        "BlogPoster — 이미지 생성 완료",
+        `${newItems.length}장의 이미지 생성이 완료되었습니다.`
+      );
 
       for (const item of newItems) {
         void hydrateFullPreview(item);

@@ -15,15 +15,82 @@ use env_check::EnvStatus;
 use gemini::{GenerateRequest, GeneratedPost};
 use platforms::{Post, ProgressFn, PublishOptions, PublishResult};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
 use tokio::sync::{Mutex, Notify};
+
+pub const MAIN_TRAY_ID: &str = "main-tray";
+const DEFAULT_TRAY_TOOLTIP: &str = "BlogPoster — 백그라운드 실행 중";
+
+#[derive(Debug, Default)]
+pub struct TrayProgressState {
+    active: HashMap<String, (u8, String)>,
+    last_source: Option<String>,
+}
+
+impl TrayProgressState {
+    pub fn update(
+        &mut self,
+        source: &str,
+        pct: Option<u8>,
+        label: Option<&str>,
+    ) -> (Option<String>, String) {
+        let key = source.trim();
+        if !key.is_empty() {
+            match pct {
+                Some(p) => {
+                    let clean_label = label
+                        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .unwrap_or_default();
+                    self.active
+                        .insert(key.to_string(), (p.min(100), clean_label));
+                    self.last_source = Some(key.to_string());
+                }
+                None => {
+                    self.active.remove(key);
+                    if self.last_source.as_deref() == Some(key) {
+                        self.last_source = None;
+                    }
+                }
+            }
+        }
+        self.render()
+    }
+
+    pub fn render(&self) -> (Option<String>, String) {
+        if self.active.is_empty() {
+            return (None, DEFAULT_TRAY_TOOLTIP.to_string());
+        }
+        let primary_key = self
+            .last_source
+            .as_deref()
+            .filter(|k| self.active.contains_key(*k))
+            .or_else(|| self.active.keys().min().map(String::as_str));
+
+        let Some(key) = primary_key else {
+            return (None, DEFAULT_TRAY_TOOLTIP.to_string());
+        };
+        let (pct, label) = &self.active[key];
+        let title = if self.active.len() > 1 {
+            format!("{}% (+{})", pct, self.active.len() - 1)
+        } else {
+            format!("{}%", pct)
+        };
+        let tooltip = if label.is_empty() {
+            format!("BlogPoster — 생성 진행 중 ({}%)", pct)
+        } else {
+            format!("BlogPoster — {} ({}%)", label, pct)
+        };
+        (Some(title), tooltip)
+    }
+}
 
 pub struct AppState {
     pub chrome: Mutex<ChromeManager>,
@@ -34,6 +101,7 @@ pub struct AppState {
     pub scheduler_notify: Arc<Notify>,
     pub minimize_to_tray: AtomicBool,
     pub allow_exit: AtomicBool,
+    pub tray_progress: std::sync::Mutex<TrayProgressState>,
 }
 
 impl Default for AppState {
@@ -48,6 +116,7 @@ impl Default for AppState {
             scheduler_notify: Arc::new(Notify::new()),
             minimize_to_tray: AtomicBool::new(true),
             allow_exit: AtomicBool::new(false),
+            tray_progress: std::sync::Mutex::new(TrayProgressState::default()),
         }
     }
 }
@@ -137,21 +206,31 @@ pub struct BrowserProfileInfo {
     pub profile_dir: String,
     pub exists: bool,
     pub business_id: Option<String>,
+    pub profile_id: Option<String>,
 }
 
 #[tauri::command]
-async fn get_browser_profile_info(business_id: Option<String>) -> Result<BrowserProfileInfo, String> {
+async fn get_browser_profile_info(
+    business_id: Option<String>,
+    profile_id: Option<String>,
+) -> Result<BrowserProfileInfo, String> {
     tokio::task::spawn_blocking(move || {
-        let cleaned = business_id
+        let cleaned_biz = business_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let dir = env_check::profile_dir_for_business(cleaned.as_deref());
+        let cleaned_prof = profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let dir = env_check::profile_dir_for(cleaned_biz.as_deref(), cleaned_prof.as_deref());
         BrowserProfileInfo {
             profile_dir: dir.to_string_lossy().to_string(),
             exists: dir.exists(),
-            business_id: cleaned,
+            business_id: cleaned_biz,
+            profile_id: cleaned_prof,
         }
     })
     .await
@@ -159,10 +238,31 @@ async fn get_browser_profile_info(business_id: Option<String>) -> Result<Browser
 }
 
 #[tauri::command]
+async fn delete_browser_profile_dir(
+    business_id: Option<String>,
+    profile_id: String,
+) -> Result<(), String> {
+    let clean_prof = profile_id.trim().to_string();
+    if clean_prof.is_empty() {
+        return Err("INVALID_INPUT|삭제할 추가 계정 프로필 ID가 비어 있습니다.".to_string());
+    }
+    tokio::task::spawn_blocking(move || {
+        let dir = env_check::profile_dir_for(business_id.as_deref(), Some(&clean_prof));
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("프로필 폴더 삭제 실패: {}", e))?
+}
+
+#[tauri::command]
 async fn open_login_browser(
     state: State<'_, AppState>,
     platform: String,
     business_id: Option<String>,
+    profile_id: Option<String>,
 ) -> Result<String, String> {
     let plat = platforms::get_platform(&platform)
         .ok_or_else(|| format!("지원하지 않는 플랫폼입니다: {}", platform))?;
@@ -171,7 +271,7 @@ async fn open_login_browser(
         .chrome
         .path
         .ok_or_else(|| "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다. 설치 가이드에 따라 Chrome을 설치해 주세요.".to_string())?;
-    let profile_dir = env_check::profile_dir_for_business(business_id.as_deref());
+    let profile_dir = env_check::profile_dir_for(business_id.as_deref(), profile_id.as_deref());
 
     let mut mgr = state.chrome.lock().await;
     let ensured = mgr
@@ -211,6 +311,7 @@ async fn check_platform_login(
     state: State<'_, AppState>,
     platform: String,
     business_id: Option<String>,
+    profile_id: Option<String>,
 ) -> Result<platforms::PlatformAuthStatus, String> {
     let plat = platforms::get_platform(&platform)
         .ok_or_else(|| format!("지원하지 않는 플랫폼입니다: {}", platform))?;
@@ -219,7 +320,7 @@ async fn check_platform_login(
         .chrome
         .path
         .ok_or_else(|| "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다. 설치 가이드에 따라 Chrome을 설치해 주세요.".to_string())?;
-    let profile_dir = env_check::profile_dir_for_business(business_id.as_deref());
+    let profile_dir = env_check::profile_dir_for(business_id.as_deref(), profile_id.as_deref());
 
     let mut mgr = state.chrome.lock().await;
     if let Some(port) = mgr.existing_port(&profile_dir).await {
@@ -256,6 +357,7 @@ async fn publish_post(
     post: Post,
     options: PublishOptions,
     business_id: Option<String>,
+    profile_id: Option<String>,
 ) -> Result<PublishResult, String> {
     let plat = platforms::get_platform(&platform)
         .ok_or_else(|| format!("지원하지 않는 플랫폼입니다: {}", platform))?;
@@ -264,7 +366,7 @@ async fn publish_post(
         .chrome
         .path
         .ok_or_else(|| "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다. 설치 가이드에 따라 Chrome을 설치해 주세요.".to_string())?;
-    let profile_dir = env_check::profile_dir_for_business(business_id.as_deref());
+    let profile_dir = env_check::profile_dir_for(business_id.as_deref(), profile_id.as_deref());
 
     let port = {
         let mut mgr = state.chrome.lock().await;
@@ -351,6 +453,8 @@ pub struct UploadRecord {
     pub blog_name: String,
     #[serde(default)]
     pub account: Option<String>,
+    #[serde(default)]
+    pub profile_id: Option<String>,
     #[serde(default)]
     pub blog_url: Option<String>,
     #[serde(default)]
@@ -693,6 +797,7 @@ async fn open_in_dedicated_chrome(
     state: State<'_, AppState>,
     url: String,
     business_id: Option<String>,
+    profile_id: Option<String>,
 ) -> Result<(), String> {
     let validated = validate_external_url(&url)?;
     let env = check_env_async().await?;
@@ -700,7 +805,7 @@ async fn open_in_dedicated_chrome(
         .chrome
         .path
         .ok_or_else(|| "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다.".to_string())?;
-    let profile_dir = env_check::profile_dir_for_business(business_id.as_deref());
+    let profile_dir = env_check::profile_dir_for(business_id.as_deref(), profile_id.as_deref());
 
     let mut mgr = state.chrome.lock().await;
     let ensured = mgr
@@ -915,7 +1020,28 @@ async fn upsert_business(
     profile: business::BusinessProfile,
 ) -> Result<business::BusinessProfile, String> {
     tokio::task::spawn_blocking(move || {
-        business::upsert_business_in(&env_check::businesses_file_path(), profile)
+        let path = env_check::businesses_file_path();
+        let prev_profiles = business::load_businesses_from(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|b| b.id == profile.id.trim())
+            .map(|b| b.extra_profiles)
+            .unwrap_or_default();
+        let saved = business::upsert_business_in(&path, profile)?;
+        let kept_ids: std::collections::HashSet<&str> = saved
+            .extra_profiles
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        for old in prev_profiles {
+            if !kept_ids.contains(old.id.as_str()) {
+                let dir = env_check::profile_dir_for(Some(&saved.id), Some(&old.id));
+                if dir.exists() {
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
+            }
+        }
+        Ok(saved)
     })
     .await
     .map_err(|e| format!("업체정보 저장 작업 실패: {}", e))?
@@ -929,11 +1055,7 @@ async fn delete_business(id: String) -> Result<Vec<business::BusinessProfile>, S
             &env_check::business_images_dir(),
             &id,
         )?;
-        let prof_dir = env_check::business_chrome_profiles_dir()
-            .join(business::sanitize_business_id(&id));
-        if prof_dir.exists() {
-            let _ = std::fs::remove_dir_all(&prof_dir);
-        }
+        env_check::remove_business_chrome_profiles(&id);
         let _ = delete_presets_for_business_in(&env_check::presets_file_path(), &id);
         Ok(remaining)
     })
@@ -1302,6 +1424,16 @@ async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
 
 #[tauri::command]
 async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if let Ok(exe) = std::env::current_exe() {
+        if exe.to_string_lossy().contains("/AppTranslocation/") {
+            return Err(
+                "격리 경로(App Translocation)에서 실행 중이라 업데이트를 적용할 수 없습니다. BlogPoster.app을 응용 프로그램(/Applications) 폴더로 옮긴 뒤 터미널에서 `xattr -cr /Applications/BlogPoster.app` 실행 후 다시 시도해 주세요."
+                    .to_string(),
+            );
+        }
+    }
+
     let updater = app
         .updater()
         .map_err(|e| format!("업데이터 초기화 실패: {}", e))?;
@@ -1354,6 +1486,7 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| format!("업데이트 다운로드/설치 실패: {}", e))?;
 
+    app.state::<AppState>().allow_exit.store(true, Ordering::SeqCst);
     app.restart();
 }
 
@@ -1559,6 +1692,129 @@ async fn clear_scheduler_logs(
     Ok(snap)
 }
 
+pub fn sanitize_notification_text(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", head)
+    } else {
+        head
+    }
+}
+
+pub fn is_main_window_focused(app: &tauri::AppHandle) -> bool {
+    let Some(win) = app.get_webview_window("main") else {
+        return false;
+    };
+    win.is_visible().unwrap_or(false)
+        && !win.is_minimized().unwrap_or(false)
+        && win.is_focused().unwrap_or(false)
+}
+
+pub fn send_desktop_notification(title: &str, body: &str) {
+    let title = sanitize_notification_text(title, 80);
+    let body = sanitize_notification_text(body, 200);
+    if title.is_empty() && body.is_empty() {
+        return;
+    }
+
+    std::thread::spawn(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("osascript")
+                .args([
+                    "-e",
+                    "on run argv",
+                    "-e",
+                    "display notification (item 2 of argv) with title (item 1 of argv) sound name \"Glass\"",
+                    "-e",
+                    "end run",
+                    "--",
+                    &title,
+                    &body,
+                ])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = std::process::Command::new("notify-send")
+                .args(["--", &title, &body])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let script = r#"
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$t = [System.Security.SecurityElement]::Escape($env:BP_NOTIF_TITLE)
+$b = [System.Security.SecurityElement]::Escape($env:BP_NOTIF_BODY)
+$xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.blogposter.client').Show($toast)
+"#;
+            let _ = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .env("BP_NOTIF_TITLE", &title)
+                .env("BP_NOTIF_BODY", &body)
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    });
+}
+
+pub fn update_tray_progress(
+    app: &tauri::AppHandle,
+    source: &str,
+    pct: Option<u8>,
+    label: Option<&str>,
+) {
+    let (title, tooltip) = {
+        let state = app.state::<AppState>();
+        let mut guard = state.tray_progress.lock().unwrap_or_else(|e| e.into_inner());
+        guard.update(source, pct, label)
+    };
+    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+        #[cfg(target_os = "macos")]
+        let _ = tray.set_title(Some(title.as_deref().unwrap_or("")));
+        #[cfg(not(target_os = "macos"))]
+        let _ = title;
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+}
+
+#[tauri::command]
+async fn set_tray_progress(
+    app: tauri::AppHandle,
+    source: String,
+    pct: Option<u8>,
+    label: Option<String>,
+) {
+    update_tray_progress(&app, &source, pct, label.as_deref());
+}
+
+#[tauri::command]
+async fn notify_if_unfocused(app: tauri::AppHandle, title: String, body: String) {
+    if !is_main_window_focused(&app) {
+        send_desktop_notification(&title, &body);
+    }
+}
+
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) {
     state.allow_exit.store(true, Ordering::SeqCst);
@@ -1573,8 +1829,25 @@ fn reveal_main_window(app: &tauri::AppHandle) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn harden_macos_signal_handlers() {
+    // XNU strips SA_RESETHAND on SA_SIGINFO handlers, so reset both to SIG_DFL to prevent infinite re-entry in Rust's signal_handler.
+    unsafe {
+        let mut dfl: libc::sigaction = std::mem::zeroed();
+        dfl.sa_sigaction = libc::SIG_DFL;
+        libc::sigemptyset(&mut dfl.sa_mask);
+        dfl.sa_flags = 0;
+        for sig in [libc::SIGBUS, libc::SIGSEGV] {
+            libc::sigaction(sig, &dfl, std::ptr::null_mut());
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    harden_macos_signal_handlers();
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1589,22 +1862,22 @@ pub fn run() {
 
             let show_item =
                 MenuItem::with_id(app, "tray_show", "창 열기", true, None::<&str>)?;
-            let sched_item =
-                MenuItem::with_id(app, "tray_scheduler", "스케줄러 열기", true, None::<&str>)?;
+            let settings_item =
+                MenuItem::with_id(app, "tray_settings", "설정", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item =
-                MenuItem::with_id(app, "tray_quit", "완전 종료", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &sched_item, &sep, &quit_item])?;
+                MenuItem::with_id(app, "tray_quit", "종료", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &settings_item, &sep, &quit_item])?;
 
-            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+            let mut tray_builder = TrayIconBuilder::with_id(MAIN_TRAY_ID)
                 .menu(&menu)
-                .tooltip("BlogPoster — 백그라운드 실행 중")
-                .show_menu_on_left_click(false)
+                .tooltip(DEFAULT_TRAY_TOOLTIP)
+                .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "tray_show" => reveal_main_window(app),
-                    "tray_scheduler" => {
+                    "tray_settings" => {
                         reveal_main_window(app);
-                        let _ = app.emit("navigate-tab", "scheduler");
+                        let _ = app.emit("open-settings", "");
                     }
                     "tray_quit" => {
                         app.state::<AppState>()
@@ -1613,16 +1886,6 @@ pub fn run() {
                         app.exit(0);
                     }
                     _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        reveal_main_window(tray.app_handle());
-                    }
                 });
 
             if let Some(icon) = app.default_window_icon().cloned() {
@@ -1653,6 +1916,7 @@ pub fn run() {
             verify_ai_auth,
             open_ai_login,
             get_browser_profile_info,
+            delete_browser_profile_dir,
             open_login_browser,
             check_platform_login,
             generate_post,
@@ -1703,6 +1967,8 @@ pub fn run() {
             toggle_scheduler_job,
             run_scheduler_job_now,
             clear_scheduler_logs,
+            set_tray_progress,
+            notify_if_unfocused,
             quit_app
         ])
         .build(tauri::generate_context!())
@@ -1811,6 +2077,7 @@ mod tests {
                 platform: "naver".to_string(),
                 blog_name: "내 네이버 블로그".to_string(),
                 account: Some("naver_tester".to_string()),
+                profile_id: None,
                 blog_url: None,
                 post_url: Some("https://blog.naver.com/test/1".to_string()),
                 mode: "publish".to_string(),
@@ -1851,6 +2118,7 @@ mod tests {
                 platform: "tistory".to_string(),
                 blog_name: "devlog".to_string(),
                 account: Some("kakao@example.com".to_string()),
+                profile_id: None,
                 blog_url: Some("https://devlog.tistory.com".to_string()),
                 post_url: Some("https://devlog.tistory.com/12".to_string()),
                 mode: "draft".to_string(),
@@ -2025,5 +2293,50 @@ mod tests {
         assert_eq!(compute_update_percent(512, Some(0)), None);
         assert_eq!(compute_update_percent(50, Some(200)), Some(25));
         assert_eq!(compute_update_percent(300, Some(200)), Some(100));
+    }
+
+    #[test]
+    fn tray_progress_state_updates_switches_and_clears() {
+        let mut tray = TrayProgressState::default();
+        assert_eq!(tray.render(), (None, DEFAULT_TRAY_TOOLTIP.to_string()));
+
+        let (title, tooltip) = tray.update("blog", Some(42), Some("블로그  생성\n중"));
+        assert_eq!(title.as_deref(), Some("42%"));
+        assert_eq!(tooltip, "BlogPoster — 블로그 생성 중 (42%)");
+
+        let (title, tooltip) = tray.update("cardnews", Some(120), Some("카드뉴스"));
+        assert_eq!(title.as_deref(), Some("100% (+1)"));
+        assert_eq!(tooltip, "BlogPoster — 카드뉴스 (100%)");
+
+        let (title, tooltip) = tray.update("cardnews", None, None);
+        assert_eq!(title.as_deref(), Some("42%"));
+        assert_eq!(tooltip, "BlogPoster — 블로그 생성 중 (42%)");
+
+        let (title, tooltip) = tray.update("blog", None, None);
+        assert_eq!(title, None);
+        assert_eq!(tooltip, DEFAULT_TRAY_TOOLTIP);
+    }
+
+    #[test]
+    fn sanitize_notification_text_collapses_whitespace_and_truncates() {
+        assert_eq!(sanitize_notification_text("   \n\t  ", 20), "");
+        assert_eq!(
+            sanitize_notification_text("  첫줄\n\n둘째   줄  ", 30),
+            "첫줄 둘째 줄"
+        );
+        assert_eq!(sanitize_notification_text("abcdef", 4), "abcd…");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn harden_macos_signal_handlers_resets_sigbus_and_sigsegv_to_dfl() {
+        harden_macos_signal_handlers();
+        unsafe {
+            for sig in [libc::SIGBUS, libc::SIGSEGV] {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                assert_eq!(libc::sigaction(sig, std::ptr::null_mut(), &mut sa), 0);
+                assert_eq!(sa.sa_sigaction, libc::SIG_DFL);
+            }
+        }
     }
 }

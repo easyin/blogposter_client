@@ -60,14 +60,50 @@ pub fn business_chrome_profiles_dir() -> PathBuf {
     app_data_dir().join("chrome-profiles")
 }
 
-/// Resolves the Chrome user-data-dir for a given optional business_id.
-/// Unset/empty business_id maps to the default profile (`chrome-profile`),
-/// while a specific business maps to `chrome-profiles/<sanitized_id>`.
+/// Resolves the Chrome user-data-dir for a given optional business_id and optional extra profile_id.
+/// `(None, None)` maps to `chrome-profile`, `(Some(biz), None)` to `chrome-profiles/<biz>`,
+/// `(None, Some(prof))` to `chrome-profiles/_default__<prof>`, and `(Some(biz), Some(prof))` to `chrome-profiles/<biz>__<prof>`.
+pub fn profile_dir_for(business_id: Option<&str>, profile_id: Option<&str>) -> PathBuf {
+    let biz = business_id.map(str::trim).filter(|s| !s.is_empty());
+    let prof = profile_id.map(str::trim).filter(|s| !s.is_empty());
+    match (biz, prof) {
+        (Some(b), Some(p)) => business_chrome_profiles_dir().join(format!(
+            "{}__{}",
+            crate::business::sanitize_business_id(b),
+            crate::business::sanitize_business_id(p)
+        )),
+        (Some(b), None) => {
+            business_chrome_profiles_dir().join(crate::business::sanitize_business_id(b))
+        }
+        (None, Some(p)) => business_chrome_profiles_dir()
+            .join(format!("_default__{}", crate::business::sanitize_business_id(p))),
+        (None, None) => dedicated_profile_dir(),
+    }
+}
+
+/// Resolves the Chrome user-data-dir for a given optional business_id (default account profile).
 pub fn profile_dir_for_business(business_id: Option<&str>) -> PathBuf {
-    if let Some(id) = business_id.map(str::trim).filter(|s| !s.is_empty()) {
-        business_chrome_profiles_dir().join(crate::business::sanitize_business_id(id))
-    } else {
-        dedicated_profile_dir()
+    profile_dir_for(business_id, None)
+}
+
+/// Removes the default and all extra Chrome profile directories belonging to `business_id`.
+pub fn remove_business_chrome_profiles(business_id: &str) {
+    let safe = crate::business::sanitize_business_id(business_id);
+    let root = business_chrome_profiles_dir();
+    let base_dir = root.join(&safe);
+    if base_dir.exists() {
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+    let prefix = format!("{}__", safe);
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if let Some(name_str) = name.to_str() {
+                if name_str.starts_with(&prefix) {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
     }
 }
 
@@ -753,6 +789,16 @@ mod tests {
         assert_eq!(
             sanitized,
             business_chrome_profiles_dir().join("evilbiz_1")
+        );
+
+        assert_eq!(profile_dir_for(None, None), dedicated_profile_dir());
+        assert_eq!(
+            profile_dir_for(None, Some("acc_2")),
+            business_chrome_profiles_dir().join("_default__acc_2")
+        );
+        assert_eq!(
+            profile_dir_for(Some("biz_1"), Some("../acc_2")),
+            business_chrome_profiles_dir().join("biz_1__acc_2")
         );
     }
 

@@ -21,6 +21,7 @@ const STORAGE_KEYS = {
   imageRefMode: "blogposter.imageRefMode",
   textModel: "blogposter.textModel",
   perBlogGenerate: "blogposter.perBlogGenerate",
+  defaultExtraProfiles: "blogposter.defaultExtraProfiles",
 };
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -124,9 +125,10 @@ function loadInitialManualTistoryBlogs() {
   return parsed ? [parsed] : [];
 }
 
-function getProfileKey(businessId) {
-  const trimmed = String(businessId || "").trim();
-  return trimmed || "__default__";
+function getProfileKey(businessId, profileId = null) {
+  const biz = String(businessId || "").trim() || "__default__";
+  const prof = String(profileId || "").trim();
+  return prof ? `${biz}::${prof}` : biz;
 }
 
 function emptyAuthPair() {
@@ -134,6 +136,32 @@ function emptyAuthPair() {
     naver: { status: "neutral", account: null, blogs: [] },
     tistory: { status: "neutral", account: null, blogs: [] },
   };
+}
+
+function ensureAuthForProfile(businessId, profileId = null) {
+  const key = getProfileKey(businessId, profileId);
+  if (!state.authByProfile[key]) {
+    state.authByProfile[key] = emptyAuthPair();
+  }
+  return state.authByProfile[key];
+}
+
+function getAuthForProfile(businessId, profileId, platformId) {
+  const key = getProfileKey(businessId, profileId);
+  return state.authByProfile[key]?.[platformId] || { status: "neutral", account: null, blogs: [] };
+}
+
+function getExtraProfilesFor(businessId, platformId = null) {
+  const cleanBiz = String(businessId || "").trim();
+  const list = cleanBiz
+    ? state.businesses.find((b) => b.id === cleanBiz)?.extra_profiles || []
+    : Array.isArray(state.defaultExtraProfiles)
+      ? state.defaultExtraProfiles
+      : [];
+  const filtered = platformId
+    ? list.filter((p) => (p.platform || "").toLowerCase() === platformId)
+    : list;
+  return filtered.map((p) => ({ ...p }));
 }
 
 function loadInitialProfileMap(perProfileKey, legacyLoader) {
@@ -223,6 +251,10 @@ const state = {
   confirmDeleteBizId: null,
   confirmDeleteBizTimer: null,
   selectedBusinessId: localStorage.getItem(STORAGE_KEYS.selectedBusinessId) || "",
+  defaultExtraProfiles: loadJsonStorage(STORAGE_KEYS.defaultExtraProfiles, []),
+  openAddAccountPlatform: null,
+  confirmDeleteProfileKey: null,
+  confirmDeleteProfileTimer: null,
   imageRefMode: localStorage.getItem(STORAGE_KEYS.imageRefMode) || "auto",
   presets: [],
   selectedPresetId: "",
@@ -312,6 +344,10 @@ const els = {
   bizOpenTistoryLoginBtn: document.getElementById("biz-open-tistory-login-btn"),
   bizCheckLoginBtn: document.getElementById("biz-check-login-btn"),
   bizProfileAuthSummary: document.getElementById("biz-profile-auth-summary"),
+  bizExtraProfilesList: document.getElementById("biz-extra-profiles-list"),
+  bizExtraProfilePlatform: document.getElementById("biz-extra-profile-platform"),
+  bizExtraProfileLabel: document.getElementById("biz-extra-profile-label"),
+  bizAddExtraProfileBtn: document.getElementById("biz-add-extra-profile-btn"),
   bizDefaultPresetSelect: document.getElementById("biz-default-preset-select"),
   bizPresetsList: document.getElementById("biz-presets-list"),
   bizNewPresetName: document.getElementById("biz-new-preset-name"),
@@ -769,6 +805,38 @@ function appendLog(msg) {
   els.progressLog.scrollTop = els.progressLog.scrollHeight;
 }
 
+const trayProgressCache = new Map();
+
+function reportTrayProgress(source, pct, label = "") {
+  const key = String(source || "").trim();
+  if (!key) return;
+  const normalizedPct =
+    pct === null || pct === undefined || !Number.isFinite(Number(pct))
+      ? null
+      : Math.max(0, Math.min(100, Math.round(Number(pct))));
+  const normalizedLabel = normalizedPct === null ? "" : String(label || "").trim();
+  const prev = trayProgressCache.get(key);
+  if (normalizedPct === null) {
+    if (!prev) return;
+    trayProgressCache.delete(key);
+  } else {
+    if (prev && prev.pct === normalizedPct && prev.label === normalizedLabel) return;
+    trayProgressCache.set(key, { pct: normalizedPct, label: normalizedLabel });
+  }
+  invoke("set_tray_progress", {
+    source: key,
+    pct: normalizedPct,
+    label: normalizedLabel || null,
+  }).catch(() => {});
+}
+
+function notifyCompletionIfUnfocused(title, body) {
+  invoke("notify_if_unfocused", {
+    title: String(title || "BlogPoster"),
+    body: String(body || ""),
+  }).catch(() => {});
+}
+
 function setProgress(pct, stageText, stateKind = "idle") {
   const prevPct = state.progressPct || 0;
   const clamped = Math.max(0, Math.min(100, Math.round(pct)));
@@ -781,6 +849,7 @@ function setProgress(pct, stageText, stateKind = "idle") {
   if (typeof stageText === "string") {
     els.progressStage.textContent = stageText;
   }
+  reportTrayProgress("blog", stateKind === "running" ? clamped : null, stageText);
 }
 
 function setPillState(el, kind, label) {
@@ -943,13 +1012,14 @@ function isEditorOrAdminUrl(rawUrl) {
   );
 }
 
-async function openPostUrlSmart(url, mode = "publish") {
+async function openPostUrlSmart(url, mode = "publish", profileId = null) {
   if (!url) return;
   if (mode === "draft" || isEditorOrAdminUrl(url)) {
     try {
       await invoke("open_in_dedicated_chrome", {
         url,
         businessId: state.selectedBusinessId || null,
+        profileId: profileId || null,
       });
       return;
     } catch (_) {
@@ -1461,14 +1531,120 @@ function updateTargetPref(key, patch) {
   return next;
 }
 
+async function addExtraProfile(businessId, platformId, rawLabel = "") {
+  const cleanBiz = String(businessId || "").trim() || null;
+  const platMeta = getPlatformMeta(platformId);
+  const existing = getExtraProfilesFor(cleanBiz, platformId);
+  const label = String(rawLabel || "").trim() || `${platMeta.label.replace(" 블로그", "")} 계정 ${existing.length + 2}`;
+  const newProfile = {
+    id: `acc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    platform: platformId,
+    label,
+    account: null,
+  };
+
+  if (cleanBiz) {
+    const biz = state.businesses.find((b) => b.id === cleanBiz);
+    if (!biz) return null;
+    const nextExtras = [...(biz.extra_profiles || []), newProfile];
+    const saved = await invoke("upsert_business", {
+      profile: {
+        ...biz,
+        extra_profiles: nextExtras,
+        updated_at: Date.now(),
+      },
+    });
+    const idx = state.businesses.findIndex((b) => b.id === saved.id);
+    if (idx >= 0) {
+      state.businesses[idx] = saved;
+    }
+  } else {
+    const list = Array.isArray(state.defaultExtraProfiles) ? state.defaultExtraProfiles : [];
+    state.defaultExtraProfiles = [...list, newProfile];
+    localStorage.setItem(STORAGE_KEYS.defaultExtraProfiles, JSON.stringify(state.defaultExtraProfiles));
+  }
+
+  if ((state.selectedBusinessId || null) === cleanBiz) {
+    const autoKey =
+      platformId === "naver"
+        ? `naver:profile:${newProfile.id}`
+        : `tistory:profile:${newProfile.id}:auto`;
+    updateTargetPref(autoKey, { checked: true });
+  }
+
+  renderPlatformList();
+  syncSelectionUi();
+  if (cleanBiz && state.editingBusinessId === cleanBiz) {
+    void renderBusinessProfileSection();
+  }
+  window.SchedulerStudio?.onSharedStateChanged?.();
+  showToast(`'${label}' 추가 계정 프로필을 만들었습니다. '로그인 창'으로 로그인해 주세요.`);
+  return newProfile;
+}
+
+async function removeExtraProfile(businessId, profileId) {
+  const cleanBiz = String(businessId || "").trim() || null;
+  const cleanProf = String(profileId || "").trim();
+  if (!cleanProf) return;
+
+  if (cleanBiz) {
+    const biz = state.businesses.find((b) => b.id === cleanBiz);
+    if (!biz) return;
+    const nextExtras = (biz.extra_profiles || []).filter((p) => p.id !== cleanProf);
+    const saved = await invoke("upsert_business", {
+      profile: {
+        ...biz,
+        extra_profiles: nextExtras,
+        updated_at: Date.now(),
+      },
+    });
+    const idx = state.businesses.findIndex((b) => b.id === saved.id);
+    if (idx >= 0) {
+      state.businesses[idx] = saved;
+    }
+  } else {
+    state.defaultExtraProfiles = (state.defaultExtraProfiles || []).filter((p) => p.id !== cleanProf);
+    localStorage.setItem(STORAGE_KEYS.defaultExtraProfiles, JSON.stringify(state.defaultExtraProfiles));
+    try {
+      await invoke("delete_browser_profile_dir", { businessId: null, profileId: cleanProf });
+    } catch (_) {}
+  }
+
+  delete state.authByProfile[getProfileKey(cleanBiz, cleanProf)];
+  const prefOwnerKey = getProfileKey(cleanBiz, null);
+  const ownerPrefs = state.targetPrefsByProfile[prefOwnerKey];
+  if (ownerPrefs && typeof ownerPrefs === "object") {
+    const marker = `:profile:${cleanProf}`;
+    for (const k of Object.keys(ownerPrefs)) {
+      if (k === `naver:profile:${cleanProf}` || k.startsWith(`tistory${marker}:`)) {
+        delete ownerPrefs[k];
+      }
+    }
+    localStorage.setItem(STORAGE_KEYS.targetPrefsByProfile, JSON.stringify(state.targetPrefsByProfile));
+    if (!cleanBiz) {
+      localStorage.setItem(STORAGE_KEYS.targetPrefs, JSON.stringify(ownerPrefs));
+    }
+  }
+
+  renderPlatformList();
+  syncSelectionUi();
+  if (cleanBiz && state.editingBusinessId === cleanBiz) {
+    void renderBusinessProfileSection();
+  }
+  window.SchedulerStudio?.onSharedStateChanged?.();
+  showToast("추가 계정 프로필을 삭제했습니다.");
+}
+
 function targetsForPlatform(platformId) {
   const meta = getPlatformMeta(platformId);
   const auth = state.auth[platformId] || { blogs: [] };
+  const bizId = state.selectedBusinessId || null;
+  const extras = getExtraProfilesFor(bizId, platformId);
 
   if (platformId === "naver") {
     const discovered = auth.blogs && auth.blogs.length > 0 ? auth.blogs[0] : null;
     const rawHost = discovered?.url ? discovered.url.replace(/^https?:\/\//, "") : "blog.naver.com";
-    return [
+    const list = [
       {
         key: "naver:default",
         platform: "naver",
@@ -1476,12 +1652,44 @@ function targetsForPlatform(platformId) {
         name:
           discovered?.name && discovered.name !== "내 네이버 블로그"
             ? `내 블로그 (${discovered.name})`
-            : "내 네이버 블로그",
-        shortUrl: rawHost,
+            : extras.length > 0
+              ? "기본 네이버 블로그"
+              : "내 네이버 블로그",
+        shortUrl: extras.length > 0 && !discovered?.url ? `${rawHost} · 기본 프로필` : rawHost,
         blogUrl: null,
+        profileId: null,
+        profileLabel: null,
+        isExtraProfile: false,
         isManual: false,
       },
     ];
+    for (const prof of extras) {
+      const profAuth = getAuthForProfile(bizId, prof.id, "naver");
+      const profBlog = profAuth.blogs && profAuth.blogs.length > 0 ? profAuth.blogs[0] : null;
+      const acctLabel = profAuth.account || prof.account || "";
+      const urlText = profBlog?.url
+        ? profBlog.url.replace(/^https?:\/\//, "")
+        : acctLabel
+          ? `blog.naver.com · ${acctLabel}`
+          : "별도 브라우저 프로필";
+      list.push({
+        key: `naver:profile:${prof.id}`,
+        platform: "naver",
+        platformLabel: meta.label,
+        name:
+          profBlog?.name && profBlog.name !== "내 네이버 블로그"
+            ? `${prof.label} (${profBlog.name})`
+            : prof.label,
+        shortUrl: urlText,
+        blogUrl: null,
+        profileId: prof.id,
+        profileLabel: prof.label,
+        extraProfile: prof,
+        isExtraProfile: true,
+        isManual: false,
+      });
+    }
+    return list;
   }
 
   if (platformId === "tistory") {
@@ -1497,6 +1705,9 @@ function targetsForPlatform(platformId) {
         name: b.name || b.url.replace(/^https?:\/\//, ""),
         shortUrl: b.url.replace(/^https?:\/\//, ""),
         blogUrl: b.url,
+        profileId: null,
+        profileLabel: null,
+        isExtraProfile: false,
         isManual: false,
       });
     }
@@ -1510,6 +1721,9 @@ function targetsForPlatform(platformId) {
         name: b.name || b.url.replace(/^https?:\/\//, ""),
         shortUrl: `${b.url.replace(/^https?:\/\//, "")} (직접추가)`,
         blogUrl: b.url,
+        profileId: null,
+        profileLabel: null,
+        isExtraProfile: false,
         isManual: true,
       });
     }
@@ -1518,11 +1732,50 @@ function targetsForPlatform(platformId) {
         key: "tistory:auto",
         platform: "tistory",
         platformLabel: meta.label,
-        name: "기본 티스토리 블로그",
+        name: extras.length > 0 ? "기본 티스토리 블로그" : "기본 티스토리 블로그",
         shortUrl: "확인 시 자동 감지",
         blogUrl: null,
+        profileId: null,
+        profileLabel: null,
+        isExtraProfile: false,
         isManual: false,
       });
+    }
+    for (const prof of extras) {
+      const profAuth = getAuthForProfile(bizId, prof.id, "tistory");
+      const profBlogs = Array.isArray(profAuth.blogs) ? profAuth.blogs : [];
+      if (profBlogs.length > 0) {
+        for (const b of profBlogs) {
+          if (!b?.url) continue;
+          list.push({
+            key: `tistory:profile:${prof.id}:${b.url}`,
+            platform: "tistory",
+            platformLabel: meta.label,
+            name: b.name || b.url.replace(/^https?:\/\//, ""),
+            shortUrl: b.url.replace(/^https?:\/\//, ""),
+            blogUrl: b.url,
+            profileId: prof.id,
+            profileLabel: prof.label,
+            extraProfile: prof,
+            isExtraProfile: true,
+            isManual: false,
+          });
+        }
+      } else {
+        list.push({
+          key: `tistory:profile:${prof.id}:auto`,
+          platform: "tistory",
+          platformLabel: meta.label,
+          name: `${prof.label} 블로그`,
+          shortUrl: profAuth.account || prof.account || "확인 시 자동 감지",
+          blogUrl: null,
+          profileId: prof.id,
+          profileLabel: prof.label,
+          extraProfile: prof,
+          isExtraProfile: true,
+          isManual: false,
+        });
+      }
     }
     return list;
   }
@@ -1548,9 +1801,171 @@ function formatAuthBadge(auth) {
   return ["neutral", "미확인"];
 }
 
+function clearConfirmDeleteProfile() {
+  state.confirmDeleteProfileKey = null;
+  if (state.confirmDeleteProfileTimer) {
+    clearTimeout(state.confirmDeleteProfileTimer);
+    state.confirmDeleteProfileTimer = null;
+  }
+}
+
+function buildExtraProfileActionControls(bizId, prof, platId, { compact = false } = {}) {
+  const chromeReady = Boolean(state.env?.chrome?.installed);
+  const profAuth = getAuthForProfile(bizId, prof.id, platId);
+  const isOk = profAuth.status === "ok";
+
+  const badge = document.createElement("span");
+  const [kind, label] = formatAuthBadge(profAuth);
+  setPillState(badge, kind, label);
+
+  const loginBtn = document.createElement("button");
+  loginBtn.type = "button";
+  loginBtn.className = isOk
+    ? "btn btn-ghost btn-sm"
+    : profAuth.status === "warn"
+      ? "btn btn-primary btn-sm"
+      : "btn btn-secondary btn-sm";
+  loginBtn.textContent = isOk ? "재로그인" : "로그인 창";
+  loginBtn.disabled = !chromeReady || state.busyLoginCheck;
+  loginBtn.onclick = () => triggerPlatformLogin(platId, bizId, prof.id);
+
+  const checkBtn = document.createElement("button");
+  checkBtn.type = "button";
+  checkBtn.className = isOk ? "btn btn-ghost btn-sm" : "btn btn-secondary btn-sm";
+  checkBtn.textContent = isOk ? "↻" : "확인";
+  checkBtn.title = "이 계정의 로그인 상태 확인";
+  checkBtn.disabled = !chromeReady || state.busyLoginCheck;
+  checkBtn.onclick = () => checkPlatformLoginState(platId, bizId, prof.id);
+
+  const delKey = `${bizId || "__default__"}:${prof.id}`;
+  const delBtn = document.createElement("button");
+  delBtn.type = "button";
+  delBtn.className = "btn btn-ghost btn-sm";
+  delBtn.textContent = state.confirmDeleteProfileKey === delKey ? "삭제?" : compact ? "×" : "삭제";
+  delBtn.title = "이 추가 계정 프로필 삭제";
+  delBtn.onclick = async () => {
+    if (state.confirmDeleteProfileKey !== delKey) {
+      clearConfirmDeleteProfile();
+      state.confirmDeleteProfileKey = delKey;
+      delBtn.textContent = "삭제?";
+      state.confirmDeleteProfileTimer = setTimeout(() => {
+        clearConfirmDeleteProfile();
+        delBtn.textContent = compact ? "×" : "삭제";
+      }, 2800);
+      return;
+    }
+    clearConfirmDeleteProfile();
+    await removeExtraProfile(bizId, prof.id);
+  };
+
+  return { badge, loginBtn, checkBtn, delBtn };
+}
+
+function buildTargetRowEl(target, bizId) {
+  const pref = getTargetPref(target.key);
+  const row = document.createElement("div");
+  row.className = `blog-target-row${target.isExtraProfile ? " is-extra-profile" : ""}`;
+
+  const checkLabel = document.createElement("label");
+  checkLabel.className = "blog-check";
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.checked = pref.checked;
+
+  const blogName = document.createElement("span");
+  blogName.className = "blog-name";
+  blogName.textContent = target.name;
+  const blogUrl = document.createElement("span");
+  blogUrl.className = "blog-url";
+  blogUrl.textContent = `(${target.shortUrl})`;
+  checkLabel.append(cb, blogName, blogUrl);
+
+  const rowMeta = document.createElement("div");
+  rowMeta.className = `blog-meta${pref.checked ? "" : " hidden"}`;
+
+  cb.onchange = () => {
+    saveCurrentEditorToDraft();
+    updateTargetPref(target.key, { checked: cb.checked });
+    rowMeta.classList.toggle("hidden", !cb.checked);
+    syncSelectionUi();
+  };
+
+  const catInput = document.createElement("input");
+  catInput.type = "text";
+  catInput.className = "blog-cat-input";
+  catInput.placeholder = "카테고리 (선택)";
+  catInput.value = pref.category;
+  catInput.title = `${target.name} 카테고리`;
+  catInput.oninput = () => {
+    updateTargetPref(target.key, { category: catInput.value.trim() });
+  };
+  rowMeta.appendChild(catInput);
+
+  const visibleList = getVisiblePresetListForBusiness(state.selectedBusinessId);
+  if (visibleList.length > 0) {
+    const presetSel = document.createElement("select");
+    presetSel.className = "blog-preset-select";
+    presetSel.title = `${target.name} 지시사항 프리셋`;
+    const defaultOpt = document.createElement("option");
+    defaultOpt.value = "";
+    defaultOpt.textContent = "공통 지시사항";
+    presetSel.appendChild(defaultOpt);
+    for (const p of visibleList) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.business_id ? `[업체] ${p.name}` : p.name;
+      presetSel.appendChild(opt);
+    }
+    const presetExists = visibleList.some((p) => p.id === pref.presetId);
+    presetSel.value = presetExists ? pref.presetId : "";
+    if (pref.presetId && !presetExists) {
+      updateTargetPref(target.key, { presetId: "" });
+    }
+    presetSel.onchange = () => {
+      updateTargetPref(target.key, { presetId: presetSel.value });
+    };
+    rowMeta.appendChild(presetSel);
+  }
+
+  if (target.isManual) {
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "btn btn-secondary btn-sm";
+    rmBtn.textContent = "×";
+    rmBtn.title = "직접 추가한 주소 삭제";
+    rmBtn.onclick = () => {
+      state.manualTistoryBlogs = state.manualTistoryBlogs.filter((b) => b.url !== target.blogUrl);
+      persistManualTistoryBlogs();
+      delete state.targetPrefs[target.key];
+      persistTargetPrefs();
+      renderPlatformList();
+      syncSelectionUi();
+    };
+    rowMeta.appendChild(rmBtn);
+  }
+
+  if (target.isExtraProfile && target.platform === "naver" && target.extraProfile) {
+    const { badge, loginBtn, checkBtn, delBtn } = buildExtraProfileActionControls(
+      bizId,
+      target.extraProfile,
+      "naver",
+      { compact: true }
+    );
+    const profActions = document.createElement("div");
+    profActions.className = "blog-row-actions";
+    profActions.append(badge, loginBtn, checkBtn, delBtn);
+    row.append(checkLabel, profActions, rowMeta);
+  } else {
+    row.append(checkLabel, rowMeta);
+  }
+
+  return row;
+}
+
 function renderPlatformList() {
   els.platformAccountsList.innerHTML = "";
   const chromeReady = Boolean(state.env?.chrome?.installed);
+  const bizId = state.selectedBusinessId || null;
 
   for (const plat of PLATFORMS) {
     const auth = state.auth[plat.id] || { status: "neutral", account: null, blogs: [] };
@@ -1605,90 +2020,37 @@ function renderPlatformList() {
 
     const blogList = document.createElement("div");
     blogList.className = "blog-target-list";
+    const allPlatTargets = targetsForPlatform(plat.id);
+    const defaultTargets = allPlatTargets.filter((t) => !t.isExtraProfile);
+    for (const target of defaultTargets) {
+      blogList.appendChild(buildTargetRowEl(target, bizId));
+    }
 
-    for (const target of targetsForPlatform(plat.id)) {
-      const pref = getTargetPref(target.key);
-      const row = document.createElement("div");
-      row.className = "blog-target-row";
-
-      const checkLabel = document.createElement("label");
-      checkLabel.className = "blog-check";
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.checked = pref.checked;
-      cb.onchange = () => {
-        saveCurrentEditorToDraft();
-        updateTargetPref(target.key, { checked: cb.checked });
-        rowMeta.classList.toggle("hidden", !cb.checked);
-        syncSelectionUi();
-      };
-      const blogName = document.createElement("span");
-      blogName.className = "blog-name";
-      blogName.textContent = target.name;
-      const blogUrl = document.createElement("span");
-      blogUrl.className = "blog-url";
-      blogUrl.textContent = `(${target.shortUrl})`;
-      checkLabel.append(cb, blogName, blogUrl);
-
-      const rowMeta = document.createElement("div");
-      rowMeta.className = `blog-meta${pref.checked ? "" : " hidden"}`;
-
-      const catInput = document.createElement("input");
-      catInput.type = "text";
-      catInput.className = "blog-cat-input";
-      catInput.placeholder = "카테고리 (선택)";
-      catInput.value = pref.category;
-      catInput.title = `${target.name} 카테고리`;
-      catInput.oninput = () => {
-        updateTargetPref(target.key, { category: catInput.value.trim() });
-      };
-      rowMeta.appendChild(catInput);
-
-      const visibleList = getVisiblePresetListForBusiness(state.selectedBusinessId);
-      if (visibleList.length > 0) {
-        const presetSel = document.createElement("select");
-        presetSel.className = "blog-preset-select";
-        presetSel.title = `${target.name} 지시사항 프리셋`;
-        const defaultOpt = document.createElement("option");
-        defaultOpt.value = "";
-        defaultOpt.textContent = "공통 지시사항";
-        presetSel.appendChild(defaultOpt);
-        for (const p of visibleList) {
-          const opt = document.createElement("option");
-          opt.value = p.id;
-          opt.textContent = p.business_id ? `[업체] ${p.name}` : p.name;
-          presetSel.appendChild(opt);
-        }
-        const presetExists = visibleList.some((p) => p.id === pref.presetId);
-        presetSel.value = presetExists ? pref.presetId : "";
-        if (pref.presetId && !presetExists) {
-          updateTargetPref(target.key, { presetId: "" });
-        }
-        presetSel.onchange = () => {
-          updateTargetPref(target.key, { presetId: presetSel.value });
-        };
-        rowMeta.appendChild(presetSel);
+    if (plat.id === "naver") {
+      for (const target of allPlatTargets.filter((t) => t.isExtraProfile)) {
+        blogList.appendChild(buildTargetRowEl(target, bizId));
       }
+    } else {
+      const extras = getExtraProfilesFor(bizId, plat.id);
+      for (const prof of extras) {
+        const extraHead = document.createElement("div");
+        extraHead.className = "platform-extra-header";
+        const extraTitle = document.createElement("div");
+        extraTitle.className = "platform-extra-title";
+        const extraName = document.createElement("span");
+        extraName.textContent = prof.label;
+        const controls = buildExtraProfileActionControls(bizId, prof, plat.id, { compact: true });
+        extraTitle.append(extraName, controls.badge);
+        const extraBtns = document.createElement("div");
+        extraBtns.className = "blog-row-actions";
+        extraBtns.append(controls.loginBtn, controls.checkBtn, controls.delBtn);
+        extraHead.append(extraTitle, extraBtns);
+        blogList.appendChild(extraHead);
 
-      if (target.isManual) {
-        const rmBtn = document.createElement("button");
-        rmBtn.type = "button";
-        rmBtn.className = "btn btn-secondary btn-sm";
-        rmBtn.textContent = "×";
-        rmBtn.title = "직접 추가한 주소 삭제";
-        rmBtn.onclick = () => {
-          state.manualTistoryBlogs = state.manualTistoryBlogs.filter((b) => b.url !== target.blogUrl);
-          persistManualTistoryBlogs();
-          delete state.targetPrefs[target.key];
-          persistTargetPrefs();
-          renderPlatformList();
-          syncSelectionUi();
-        };
-        rowMeta.appendChild(rmBtn);
+        for (const target of allPlatTargets.filter((t) => t.profileId === prof.id)) {
+          blogList.appendChild(buildTargetRowEl(target, bizId));
+        }
       }
-
-      row.append(checkLabel, rowMeta);
-      blogList.appendChild(row);
     }
 
     card.appendChild(blogList);
@@ -1718,7 +2080,9 @@ function renderPlatformList() {
         const prevManual = [...state.manualTistoryBlogs];
         const prevPrefs = { ...state.targetPrefs };
         const key = `tistory:${parsed.url}`;
-        const alreadyKnown = targetsForPlatform("tistory").some((t) => t.blogUrl === parsed.url);
+        const alreadyKnown = targetsForPlatform("tistory").some(
+          (t) => !t.isExtraProfile && t.blogUrl === parsed.url
+        );
 
         // Optimistic UI: add & check immediately with FLIP
         if (!alreadyKnown) {
@@ -1778,25 +2142,92 @@ function renderPlatformList() {
       card.appendChild(manualRow);
     }
 
+    const addAccountRow = document.createElement("div");
+    addAccountRow.className = "platform-add-account-row";
+    if (state.openAddAccountPlatform === plat.id) {
+      const form = document.createElement("div");
+      form.className = "platform-add-account-form";
+      const aliasInput = document.createElement("input");
+      aliasInput.type = "text";
+      aliasInput.placeholder = "계정 별칭 (예: 서브계정 1 · 비워두면 자동)";
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "button";
+      submitBtn.className = "btn btn-primary btn-sm";
+      submitBtn.textContent = "추가";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-ghost btn-sm";
+      cancelBtn.textContent = "취소";
+
+      const submitExtra = async () => {
+        submitBtn.disabled = true;
+        try {
+          state.openAddAccountPlatform = null;
+          await addExtraProfile(bizId, plat.id, aliasInput.value);
+        } catch (err) {
+          presentParsedError(err, "추가 계정 프로필 생성 실패");
+          renderPlatformList();
+        }
+      };
+      submitBtn.onclick = submitExtra;
+      cancelBtn.onclick = () => {
+        state.openAddAccountPlatform = null;
+        renderPlatformList();
+      };
+      aliasInput.onkeydown = (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          void submitExtra();
+        } else if (e.key === "Escape") {
+          state.openAddAccountPlatform = null;
+          renderPlatformList();
+        }
+      };
+      form.append(aliasInput, submitBtn, cancelBtn);
+      addAccountRow.appendChild(form);
+      setTimeout(() => aliasInput.focus(), 20);
+    } else {
+      const toggleAddBtn = document.createElement("button");
+      toggleAddBtn.type = "button";
+      toggleAddBtn.className = "btn btn-ghost btn-sm";
+      toggleAddBtn.textContent = `+ 다른 ${plat.label} 계정 추가`;
+      toggleAddBtn.title = `같은 업체에서 다른 ${plat.label} 아이디를 쓰기 위해 별도 Chrome 프로필을 추가합니다`;
+      toggleAddBtn.onclick = () => {
+        state.openAddAccountPlatform = plat.id;
+        renderPlatformList();
+      };
+      addAccountRow.appendChild(toggleAddBtn);
+    }
+    card.appendChild(addAccountRow);
+
     els.platformAccountsList.appendChild(card);
   }
 
   els.checkAllLoginBtn.disabled = !chromeReady || state.busyLoginCheck;
 }
 
-async function triggerPlatformLogin(platformId, overrideBusinessId = undefined) {
+async function triggerPlatformLogin(platformId, overrideBusinessId = undefined, overrideProfileId = null) {
   const meta = getPlatformMeta(platformId);
   const bizId = overrideBusinessId !== undefined ? overrideBusinessId : state.selectedBusinessId || null;
+  const profId = overrideProfileId ? String(overrideProfileId).trim() : null;
   const bizName = bizId ? state.businesses.find((b) => b.id === bizId)?.name : null;
-  const profileLabel = bizName ? `${bizName} 전용` : "미지정 (기본)";
+  const extraProf = profId ? getExtraProfilesFor(bizId, platformId).find((p) => p.id === profId) : null;
+  const baseLabel = bizName ? `${bizName} 전용` : "미지정 (기본)";
+  const profileLabel = extraProf ? `${baseLabel} · ${extraProf.label}` : baseLabel;
   try {
-    const msg = await invoke("open_login_browser", { platform: platformId, businessId: bizId });
+    const msg = await invoke("open_login_browser", {
+      platform: platformId,
+      businessId: bizId,
+      profileId: profId,
+    });
     showAlert({
       level: "info",
       title: `${profileLabel} 프로필에서 ${meta.label} 로그인을 진행해 주세요`,
       message: msg,
       actionLabel: `${meta.label} 로그인 상태 확인`,
-      onAction: () => checkPlatformLoginState(platformId, bizId),
+      onAction: () => checkPlatformLoginState(platformId, bizId, profId),
     });
     appendLog(`[${profileLabel}] ${msg}`);
   } catch (err) {
@@ -1820,24 +2251,50 @@ function migrateAutoTistoryPrefIfNeeded(blogs) {
   }
 }
 
-async function checkSinglePlatformLogin(platformId, showPromptAlert = true, overrideBusinessId = undefined) {
+function migrateExtraTistoryPrefIfNeeded(profileId, blogs) {
+  if (!profileId || !Array.isArray(blogs) || blogs.length === 0) return;
+  const autoKey = `tistory:profile:${profileId}:auto`;
+  const autoPref = state.targetPrefs[autoKey];
+  const firstKey = `tistory:profile:${profileId}:${blogs[0].url}`;
+  if (autoPref && autoPref.checked && !state.targetPrefs[firstKey]) {
+    state.targetPrefs[firstKey] = { ...autoPref };
+    state.targetPrefs[autoKey] = { ...autoPref, checked: false };
+    persistTargetPrefs();
+  }
+  if (state.draftsByTarget[autoKey] && !state.draftsByTarget[firstKey]) {
+    state.draftsByTarget[firstKey] = state.draftsByTarget[autoKey];
+    delete state.draftsByTarget[autoKey];
+  }
+}
+
+async function checkSinglePlatformLogin(
+  platformId,
+  showPromptAlert = true,
+  overrideBusinessId = undefined,
+  overrideProfileId = null
+) {
   const meta = getPlatformMeta(platformId);
   const bizId = overrideBusinessId !== undefined ? overrideBusinessId : state.selectedBusinessId || null;
-  const profileKey = getProfileKey(bizId);
-  if (!state.authByProfile[profileKey]) {
-    state.authByProfile[profileKey] = emptyAuthPair();
-  }
-  const targetAuth = state.authByProfile[profileKey];
-  const isCurrentActive = profileKey === getProfileKey(state.selectedBusinessId);
+  const profId = overrideProfileId ? String(overrideProfileId).trim() : null;
+  const profileKey = getProfileKey(bizId, profId);
+  const targetAuth = ensureAuthForProfile(bizId, profId);
+  const isCurrentBase = profileKey === getProfileKey(state.selectedBusinessId, null);
+  const isSelectedWorkspace = (bizId || null) === (state.selectedBusinessId || null);
 
   targetAuth[platformId] = { ...targetAuth[platformId], status: "loading" };
-  if (isCurrentActive) {
+  if (isCurrentBase) {
     state.auth = targetAuth;
+  }
+  if (isSelectedWorkspace) {
     renderPlatformList();
   }
 
   try {
-    const res = await invoke("check_platform_login", { platform: platformId, businessId: bizId });
+    const res = await invoke("check_platform_login", {
+      platform: platformId,
+      businessId: bizId,
+      profileId: profId,
+    });
     const loggedIn = Boolean(res?.logged_in);
     const account = res?.account || null;
     const blogs = Array.isArray(res?.blogs) ? res.blogs : [];
@@ -1846,10 +2303,34 @@ async function checkSinglePlatformLogin(platformId, showPromptAlert = true, over
       account,
       blogs,
     };
-    if (isCurrentActive) {
+    if (isCurrentBase) {
       state.auth = targetAuth;
       if (platformId === "tistory") {
         migrateAutoTistoryPrefIfNeeded(blogs);
+      }
+    } else if (profId && isSelectedWorkspace && platformId === "tistory") {
+      migrateExtraTistoryPrefIfNeeded(profId, blogs);
+    }
+
+    if (profId && account) {
+      if (bizId) {
+        const biz = state.businesses.find((b) => b.id === bizId);
+        const prof = biz?.extra_profiles?.find((p) => p.id === profId);
+        if (prof && prof.account !== account) {
+          prof.account = account;
+          void invoke("upsert_business", {
+            profile: { ...biz, updated_at: Date.now() },
+          }).catch(() => {});
+        }
+      } else {
+        const prof = (state.defaultExtraProfiles || []).find((p) => p.id === profId);
+        if (prof && prof.account !== account) {
+          prof.account = account;
+          localStorage.setItem(
+            STORAGE_KEYS.defaultExtraProfiles,
+            JSON.stringify(state.defaultExtraProfiles)
+          );
+        }
       }
     }
 
@@ -1865,36 +2346,40 @@ async function checkSinglePlatformLogin(platformId, showPromptAlert = true, over
           title: `${meta.label} 로그인이 필요합니다`,
           message: `전용 Chrome 프로필에 ${meta.label} 로그인 세션이 없습니다. '로그인 창'으로 1회 로그인해 주세요.`,
           actionLabel: `${meta.label} 로그인 창 열기`,
-          onAction: () => triggerPlatformLogin(platformId, bizId),
+          onAction: () => triggerPlatformLogin(platformId, bizId, profId),
         });
       }
     }
     return loggedIn;
   } catch (err) {
     targetAuth[platformId] = { ...targetAuth[platformId], status: "err" };
-    if (isCurrentActive) state.auth = targetAuth;
+    if (isCurrentBase) state.auth = targetAuth;
     if (showPromptAlert) {
       presentParsedError(err, `${meta.label} 로그인 상태 확인 실패`, platformId);
     }
     appendLog(`${meta.label} 로그인 상태 확인 실패: ${err}`);
     return false;
   } finally {
-    if (getProfileKey(state.selectedBusinessId) === profileKey) {
+    if (isSelectedWorkspace) {
       renderPlatformList();
       syncSelectionUi();
     }
     if (bizId && bizId === state.editingBusinessId) {
-      renderBusinessProfileSection();
+      void renderBusinessProfileSection();
     }
   }
 }
 
-async function checkPlatformLoginState(platformId, overrideBusinessId = undefined) {
+async function checkPlatformLoginState(
+  platformId,
+  overrideBusinessId = undefined,
+  overrideProfileId = null
+) {
   if (state.busyLoginCheck) return;
   state.busyLoginCheck = true;
   renderPlatformList();
   try {
-    await checkSinglePlatformLogin(platformId, true, overrideBusinessId);
+    await checkSinglePlatformLogin(platformId, true, overrideBusinessId, overrideProfileId);
   } finally {
     state.busyLoginCheck = false;
     renderPlatformList();
@@ -1911,8 +2396,13 @@ async function checkAllPlatformLogins({ silent = false, businessId = undefined }
   try {
     const missing = [];
     for (const plat of PLATFORMS) {
-      const ok = await checkSinglePlatformLogin(plat.id, false, bizId);
-      if (!ok) missing.push(plat);
+      const ok = await checkSinglePlatformLogin(plat.id, false, bizId, null);
+      if (!ok) missing.push({ plat, profId: null, label: plat.label });
+    }
+    for (const prof of getExtraProfilesFor(bizId)) {
+      const plat = getPlatformMeta(prof.platform);
+      const ok = await checkSinglePlatformLogin(prof.platform, false, bizId, prof.id);
+      if (!ok) missing.push({ plat, profId: prof.id, label: `${plat.label} (${prof.label})` });
     }
     if (!silent) {
       if (missing.length > 0) {
@@ -1921,7 +2411,7 @@ async function checkAllPlatformLogins({ silent = false, businessId = undefined }
           title: `${missing.map((m) => m.label).join(", ")} 로그인이 필요합니다`,
           message: "로그인 창 열기로 세션을 저장한 뒤 다시 확인을 눌러주세요.",
           actionLabel: `${missing[0].label} 로그인 창 열기`,
-          onAction: () => triggerPlatformLogin(missing[0].id, bizId),
+          onAction: () => triggerPlatformLogin(missing[0].plat.id, bizId, missing[0].profId),
         });
       } else {
         clearAlert();
@@ -1932,7 +2422,7 @@ async function checkAllPlatformLogins({ silent = false, businessId = undefined }
     renderPlatformList();
     syncSelectionUi();
     if (bizId && bizId === state.editingBusinessId) {
-      renderBusinessProfileSection();
+      void renderBusinessProfileSection();
     }
   }
 }
@@ -2424,7 +2914,7 @@ function renderUploadBadges(uploads, container) {
       e.stopPropagation();
       hideBadgeTooltip();
       if (openUrl) {
-        openPostUrlSmart(openUrl, u.mode);
+        openPostUrlSmart(openUrl, u.mode, u.profile_id || null);
       } else {
         showAlert({
           level: "info",
@@ -2643,6 +3133,9 @@ function setPostProgress(postId, info) {
   const prev = state.postProgress.get(postId) || { id: postId };
   const merged = { ...prev, ...info, id: postId };
   state.postProgress.set(postId, merged);
+  if (!merged.isScheduled && Number.isFinite(merged.pct)) {
+    reportTrayProgress("blog", merged.pct, merged.shortText || merged.title || "블로그 생성 중");
+  }
 
   if (els.postsList) {
     const existingRow = els.postsList.querySelector(
@@ -2670,6 +3163,9 @@ function migratePostProgress(oldId, newId, patch = {}) {
   }
   const merged = { ...existing, ...patch, id: newId };
   state.postProgress.set(newId, merged);
+  if (!merged.isScheduled && Number.isFinite(merged.pct)) {
+    reportTrayProgress("blog", merged.pct, merged.shortText || merged.title || "블로그 생성 중");
+  }
   if (state.activeProgressPostId === oldId) {
     state.activeProgressPostId = newId;
   }
@@ -3065,7 +3561,12 @@ async function deleteSavedPost(postId) {
 
 async function recordUploadForPost(postId, target, mode, result) {
   if (!postId) return;
-  let account = state.auth[target.platform]?.account || null;
+  const profAuth = getAuthForProfile(
+    state.selectedBusinessId || null,
+    target.profileId || null,
+    target.platform
+  );
+  let account = profAuth?.account || null;
   if (!account && target.platform === "naver") {
     const fromUrl = extractNaverIdFromUrl(result?.url || "");
     if (fromUrl) account = fromUrl;
@@ -3077,6 +3578,7 @@ async function recordUploadForPost(postId, target, mode, result) {
         platform: target.platform,
         blog_name: target.name,
         account,
+        profile_id: target.profileId || null,
         blog_url: target.blogUrl,
         post_url: result?.url || null,
         mode,
@@ -4014,12 +4516,22 @@ async function renderBusinessProfileSection() {
   if (els.bizOpenNaverLoginBtn) els.bizOpenNaverLoginBtn.disabled = !hasSavedBiz;
   if (els.bizOpenTistoryLoginBtn) els.bizOpenTistoryLoginBtn.disabled = !hasSavedBiz;
   if (els.bizCheckLoginBtn) els.bizCheckLoginBtn.disabled = !hasSavedBiz;
+  if (els.bizExtraProfilePlatform) els.bizExtraProfilePlatform.disabled = !hasSavedBiz;
+  if (els.bizExtraProfileLabel) els.bizExtraProfileLabel.disabled = !hasSavedBiz;
+  if (els.bizAddExtraProfileBtn) els.bizAddExtraProfileBtn.disabled = !hasSavedBiz;
 
   if (!hasSavedBiz) {
     if (els.bizProfileDirText) {
       els.bizProfileDirText.textContent = "업체를 먼저 저장하면 전용 Chrome 프로필 폴더가 생성됩니다.";
     }
     if (els.bizProfileAuthSummary) els.bizProfileAuthSummary.textContent = "";
+    if (els.bizExtraProfilesList) {
+      els.bizExtraProfilesList.innerHTML = "";
+      const hint = document.createElement("div");
+      hint.className = "muted";
+      hint.textContent = "업체를 저장한 뒤 추가 계정 프로필을 등록할 수 있습니다.";
+      els.bizExtraProfilesList.appendChild(hint);
+    }
     return;
   }
 
@@ -4036,8 +4548,42 @@ async function renderBusinessProfileSection() {
     els.bizProfileAuthSummary.textContent = parts.join(" · ");
   }
 
+  if (els.bizExtraProfilesList) {
+    els.bizExtraProfilesList.innerHTML = "";
+    const extras = getExtraProfilesFor(bizId);
+    if (extras.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "muted";
+      empty.textContent = "등록된 추가 계정 프로필이 없습니다.";
+      els.bizExtraProfilesList.appendChild(empty);
+    } else {
+      for (const prof of extras) {
+        const meta = getPlatformMeta(prof.platform);
+        const item = document.createElement("div");
+        item.className = "biz-extra-profile-item";
+
+        const info = document.createElement("div");
+        info.className = "biz-extra-profile-info";
+        const mark = document.createElement("span");
+        mark.className = `platform-mark platform-mark-${prof.platform}`;
+        mark.textContent = meta.badge;
+        const nameEl = document.createElement("strong");
+        nameEl.textContent = prof.label;
+        const controls = buildExtraProfileActionControls(bizId, prof, prof.platform);
+        info.append(mark, nameEl, controls.badge);
+
+        const acts = document.createElement("div");
+        acts.className = "biz-extra-profile-actions";
+        acts.append(controls.loginBtn, controls.checkBtn, controls.delBtn);
+
+        item.append(info, acts);
+        els.bizExtraProfilesList.appendChild(item);
+      }
+    }
+  }
+
   try {
-    const info = await invoke("get_browser_profile_info", { businessId: bizId });
+    const info = await invoke("get_browser_profile_info", { businessId: bizId, profileId: null });
     if (state.editingBusinessId === bizId && els.bizProfileDirText && info?.profile_dir) {
       els.bizProfileDirText.textContent = info.profile_dir;
     }
@@ -4185,6 +4731,7 @@ async function saveBusinessForm() {
       label: (img.label || "").trim(),
     })),
     default_preset_id: els.bizDefaultPresetSelect?.value.trim() || null,
+    extra_profiles: existing?.extra_profiles || [],
     created_at: existing?.created_at || now,
     updated_at: now,
   };
@@ -4780,6 +5327,8 @@ function setExecutionBusy(busy) {
   if (busy) {
     els.cancelBtn.disabled = false;
     els.cancelBtnLabel.textContent = "중단";
+  } else {
+    reportTrayProgress("blog", null);
   }
   syncActionButtonsState();
 }
@@ -4892,6 +5441,7 @@ async function runGenerateOnly() {
       setInlineStatus(els.publishStatus, "글 생성 완료! 아래에서 본문·이미지를 확인한 뒤 '시작하기'로 포스팅하세요.");
       setEditorExpanded(true, { animate: true });
       appendLog(`글 생성 완료: "${draft.title}"`);
+      notifyCompletionIfUnfocused("BlogPoster — 글 생성 완료", `"${draft.title}" 생성이 완료되었습니다.`);
     } else {
       const prevTitles = [];
       for (let i = 0; i < checked.length; i++) {
@@ -4917,6 +5467,7 @@ async function runGenerateOnly() {
       setProgress(100, `총 ${checked.length}개 블로그별 새 글 생성 및 저장 완료`, "done");
       setInlineStatus(els.publishStatus, `총 ${checked.length}개 글 생성 완료! 아래에서 확인 후 '시작하기'를 눌러 포스팅하세요.`);
       setEditorExpanded(true, { animate: true });
+      notifyCompletionIfUnfocused("BlogPoster — 글 생성 완료", `총 ${checked.length}개 블로그별 새 글 생성이 완료되었습니다.`);
     }
   } catch (err) {
     const parsed = parseAppError(err);
@@ -4961,7 +5512,7 @@ function renderPublishResults(results, mode = "publish") {
         openBtn.type = "button";
         openBtn.className = "btn btn-primary btn-sm";
         openBtn.textContent = mode === "draft" || isEditorOrAdminUrl(item.result.url) ? "전용 Chrome에서 열기" : "글 열기";
-        openBtn.onclick = () => openPostUrlSmart(item.result.url, mode);
+        openBtn.onclick = () => openPostUrlSmart(item.result.url, mode, item.target?.profileId || null);
 
         const copyBtn = document.createElement("button");
         copyBtn.type = "button";
@@ -5320,6 +5871,7 @@ async function runStartPipeline() {
             blog_url: target.blogUrl,
           },
           businessId: state.selectedBusinessId || null,
+          profileId: target.profileId || null,
         });
         results.push({ target, ok: true, result });
         appendLog(`${state.activePublishPrefix}완료: ${result.message}`);
@@ -5332,7 +5884,7 @@ async function runStartPipeline() {
           return;
         }
         if (parsed.code === "NAVER_LOGIN_REQUIRED" || parsed.code === "PLATFORM_LOGIN_REQUIRED") {
-          state.auth[target.platform].status = "warn";
+          ensureAuthForProfile(state.selectedBusinessId, target.profileId || null)[target.platform].status = "warn";
           renderPlatformList();
         }
         results.push({ target, ok: false, rawErr: err, parsed });
@@ -5351,9 +5903,17 @@ async function runStartPipeline() {
     if (!firstFail) {
       setProgress(100, `모든 작업 완료! (${okCount}/${results.length}개 블로그 성공)`, "done");
       setInlineStatus(els.publishStatus, `완료! (${okCount}/${results.length} 성공)`);
+      notifyCompletionIfUnfocused(
+        "BlogPoster — 포스팅 완료",
+        `${okCount}/${results.length}개 블로그 작업이 완료되었습니다.`
+      );
     } else {
       setProgress(100, `작업 종료: 성공 ${okCount}건 / 실패 ${results.length - okCount}건`, "error");
       setInlineStatus(els.publishStatus, `성공 ${okCount}건 / 실패 ${results.length - okCount}건`, true);
+      notifyCompletionIfUnfocused(
+        "BlogPoster — 포스팅 종료",
+        `성공 ${okCount}건 / 실패 ${results.length - okCount}건`
+      );
       presentParsedError(
         firstFail.rawErr,
         `[${firstFail.target.platformLabel} · ${firstFail.target.name}] 포스팅 오류`,
@@ -6090,6 +6650,7 @@ els.regenActiveDraftBtn.addEventListener("click", async () => {
     setProgress(100, `'${activeTarget.name}' 글 재생성 및 저장 완료`, "done");
     setInlineStatus(els.publishStatus, `'${activeTarget.name}' 글 재생성 완료!`);
     appendLog(`[${activeTarget.platformLabel} · ${activeTarget.name}] 재생성 완료: "${draft.title}"`);
+    notifyCompletionIfUnfocused("BlogPoster — 글 재생성 완료", `${activeTarget.name} · "${draft.title}"`);
   } catch (err) {
     const parsed = parseAppError(err);
     if (parsed.code === "CANCELLED" || state.cancelRequested) {
@@ -6332,6 +6893,28 @@ els.bizCheckLoginBtn?.addEventListener("click", () => {
     void checkAllPlatformLogins({ silent: false, businessId: state.editingBusinessId });
   }
 });
+const handleAddBizExtraProfile = async () => {
+  if (!state.editingBusinessId) return;
+  const platId = els.bizExtraProfilePlatform?.value || "naver";
+  const label = els.bizExtraProfileLabel?.value || "";
+  if (els.bizAddExtraProfileBtn) els.bizAddExtraProfileBtn.disabled = true;
+  try {
+    await addExtraProfile(state.editingBusinessId, platId, label);
+    if (els.bizExtraProfileLabel) els.bizExtraProfileLabel.value = "";
+  } catch (err) {
+    presentParsedError(err, "추가 계정 프로필 생성 실패");
+  } finally {
+    if (els.bizAddExtraProfileBtn) els.bizAddExtraProfileBtn.disabled = !state.editingBusinessId;
+  }
+};
+els.bizAddExtraProfileBtn?.addEventListener("click", handleAddBizExtraProfile);
+els.bizExtraProfileLabel?.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    void handleAddBizExtraProfile();
+  }
+});
 els.bizAddPresetBtn?.addEventListener("click", async () => {
   const bizId = state.editingBusinessId;
   if (!bizId) {
@@ -6378,6 +6961,13 @@ els.topbarSchedRunningPill?.addEventListener("click", () => {
 listen("navigate-tab", (event) => {
   const tab = String(event.payload || "").trim();
   if (tab) setStageTab(tab);
+});
+
+listen("open-settings", () => {
+  if (els.onboardingView && !els.onboardingView.classList.contains("hidden")) {
+    showWorkspaceView();
+  }
+  openSettingsModal();
 });
 
 listen("scheduler-posts-updated", () => {
@@ -6499,6 +7089,8 @@ window.BlogPosterBridge = {
   resolveEffectiveImageProvider,
   openSettingsModal,
   setStageTab,
+  reportTrayProgress,
+  notifyCompletionIfUnfocused,
   presentParsedError,
   showAlert,
   clearAlert,
@@ -6545,8 +7137,10 @@ window.BlogPosterBridge = {
   loadBusinesses,
   loadInstructionPresets,
   getVisiblePresetsForBusiness,
-  triggerPlatformLoginForBusiness: (platformId, businessId) =>
-    triggerPlatformLogin(platformId, businessId || null),
+  getExtraProfilesForBusiness: (businessId, platformId = null) =>
+    getExtraProfilesFor(businessId || null, platformId),
+  triggerPlatformLoginForBusiness: (platformId, businessId, profileId = null) =>
+    triggerPlatformLogin(platformId, businessId || null, profileId || null),
   getCardNewsConfig: () => window.CardNewsStudio?.getConfig?.() || { modes: [], specs: [] },
   syncSchedulerRunningGlobal,
 };

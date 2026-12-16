@@ -12,6 +12,15 @@ pub struct BusinessImage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExtraBrowserProfile {
+    pub id: String,
+    pub platform: String,
+    pub label: String,
+    #[serde(default)]
+    pub account: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BusinessProfile {
     pub id: String,
     pub name: String,
@@ -23,6 +32,8 @@ pub struct BusinessProfile {
     pub images: Vec<BusinessImage>,
     #[serde(default)]
     pub default_preset_id: Option<String>,
+    #[serde(default)]
+    pub extra_profiles: Vec<ExtraBrowserProfile>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -107,6 +118,28 @@ pub fn upsert_business_in(
     }
     incoming.images.retain(|img| !img.path.is_empty());
 
+    let mut seen_prof_ids = std::collections::HashSet::new();
+    let mut cleaned_profiles = Vec::new();
+    for mut prof in incoming.extra_profiles {
+        prof.id = prof.id.trim().to_string();
+        prof.platform = prof.platform.trim().to_ascii_lowercase();
+        prof.label = prof.label.trim().to_string();
+        if prof.label.is_empty() {
+            prof.label = "추가 계정".to_string();
+        }
+        prof.account = prof
+            .account
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty());
+        if prof.id.is_empty() || (prof.platform != "naver" && prof.platform != "tistory") {
+            continue;
+        }
+        if seen_prof_ids.insert(prof.id.clone()) {
+            cleaned_profiles.push(prof);
+        }
+    }
+    incoming.extra_profiles = cleaned_profiles;
+
     let mut items = load_businesses_from(path)?;
     if let Some(existing) = items.iter_mut().find(|b| b.id == incoming.id) {
         existing.name = incoming.name;
@@ -114,6 +147,7 @@ pub fn upsert_business_in(
         existing.description = incoming.description;
         existing.images = incoming.images;
         existing.default_preset_id = incoming.default_preset_id;
+        existing.extra_profiles = incoming.extra_profiles;
         existing.updated_at = incoming.updated_at;
         incoming = existing.clone();
     } else {
@@ -235,6 +269,26 @@ mod tests {
                     label: " 매장 외관 ".to_string(),
                 }],
                 default_preset_id: Some("  preset_cafe  ".to_string()),
+                extra_profiles: vec![
+                    ExtraBrowserProfile {
+                        id: " acc_1 ".to_string(),
+                        platform: " NAVER ".to_string(),
+                        label: "  서브계정 1  ".to_string(),
+                        account: Some(" sub_id ".to_string()),
+                    },
+                    ExtraBrowserProfile {
+                        id: "acc_1".to_string(),
+                        platform: "naver".to_string(),
+                        label: "중복 무시".to_string(),
+                        account: None,
+                    },
+                    ExtraBrowserProfile {
+                        id: "acc_bad".to_string(),
+                        platform: "instagram".to_string(),
+                        label: "미지원".to_string(),
+                        account: None,
+                    },
+                ],
                 created_at: 1000,
                 updated_at: 1000,
             },
@@ -243,6 +297,11 @@ mod tests {
         assert_eq!(created.name, "연남동 로스터리 카페");
         assert_eq!(created.images[0].label, "매장 외관");
         assert_eq!(created.default_preset_id.as_deref(), Some("preset_cafe"));
+        assert_eq!(created.extra_profiles.len(), 1);
+        assert_eq!(created.extra_profiles[0].id, "acc_1");
+        assert_eq!(created.extra_profiles[0].platform, "naver");
+        assert_eq!(created.extra_profiles[0].label, "서브계정 1");
+        assert_eq!(created.extra_profiles[0].account.as_deref(), Some("sub_id"));
 
         let updated = upsert_business_in(
             &file,
@@ -253,6 +312,7 @@ mod tests {
                 description: "수정된 설명".to_string(),
                 images: vec![],
                 default_preset_id: Some("   ".to_string()),
+                extra_profiles: vec![],
                 created_at: 2000,
                 updated_at: 2000,
             },
@@ -261,13 +321,15 @@ mod tests {
         assert_eq!(updated.created_at, 1000);
         assert_eq!(updated.name, "연남동 로스터리");
         assert_eq!(updated.default_preset_id, None);
+        assert!(updated.extra_profiles.is_empty());
 
-        // Legacy JSON without default_preset_id should deserialize cleanly.
+        // Legacy JSON without default_preset_id / extra_profiles should deserialize cleanly.
         let legacy: BusinessProfile = serde_json::from_str(
             r#"{"id":"legacy","name":"구버전","created_at":1,"updated_at":1}"#,
         )
         .unwrap();
         assert_eq!(legacy.default_preset_id, None);
+        assert!(legacy.extra_profiles.is_empty());
 
         let remaining = delete_business_in(&file, &imgs_root, "biz-1").unwrap();
         assert!(remaining.is_empty());

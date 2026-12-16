@@ -1,6 +1,6 @@
 [package]
 name = "blogposter_client"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 
 [lib]
@@ -27,3 +27,6 @@ thiserror = "2"
 url = "2"
 chrono = { version = "0.4", features = ["serde"] }
 rand = "0.8"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

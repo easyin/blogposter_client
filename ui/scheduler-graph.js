@@ -240,6 +240,7 @@
       outputs: [],
       defaultData: () => ({
         platform: "naver",
+        profile_id: "",
         blog_url: "",
         mode: "draft",
         visibility: "public",
@@ -459,6 +460,7 @@
       const nSrc = createNode("confirmed_source", 380, 170);
       const nUp = createNode("upload_blog", 720, 170, {
         platform: job.upload_config?.platform || "naver",
+        profile_id: job.upload_config?.profile_id || "",
         blog_url: job.upload_config?.blog_url || "",
         mode: job.upload_config?.mode || "draft",
         visibility: job.upload_config?.visibility || "public",
@@ -523,6 +525,7 @@
     if (job.action === "generate_and_upload_blog") {
       const nUp = createNode("upload_blog", 720, 180, {
         platform: job.upload_config?.platform || "naver",
+        profile_id: job.upload_config?.profile_id || "",
         blog_url: job.upload_config?.blog_url || "",
         mode: job.upload_config?.mode || "draft",
         visibility: job.upload_config?.visibility || "public",
@@ -750,6 +753,7 @@
       },
       upload_config: {
         platform: upData.platform || "naver",
+        profile_id: String(upData.profile_id || "").trim() || null,
         blog_url: String(upData.blog_url || "").trim() || null,
         blog_name: null,
         mode: upData.mode || "draft",

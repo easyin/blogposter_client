@@ -684,6 +684,21 @@
                     <button id="biz-check-login-btn" type="button" class="btn btn-ghost btn-sm">로그인 상태 확인</button>
                     <span id="biz-profile-auth-summary" class="hint"></span>
                   </div>
+                  <div class="biz-extra-profiles-wrap">
+                    <div class="biz-extra-profiles-head">
+                      <strong>추가 계정 프로필 (같은 플랫폼 멀티 아이디)</strong>
+                      <span class="hint">네이버 등 한 플랫폼에 아이디가 여러 개일 때 계정을 추가하면 독립된 Chrome 프로필로 로그인을 유지합니다.</span>
+                    </div>
+                    <div id="biz-extra-profiles-list" class="biz-extra-profiles-list"></div>
+                    <div class="biz-extra-profile-add-row">
+                      <select id="biz-extra-profile-platform" aria-label="추가 계정 플랫폼">
+                        <option value="naver">네이버 블로그</option>
+                        <option value="tistory">티스토리</option>
+                      </select>
+                      <input id="biz-extra-profile-label" type="text" placeholder="계정 별칭 (예: 서브계정 1)" aria-label="추가 계정 별칭" />
+                      <button id="biz-add-extra-profile-btn" type="button" class="btn btn-secondary btn-sm">+ 계정 추가</button>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="biz-subpanel">

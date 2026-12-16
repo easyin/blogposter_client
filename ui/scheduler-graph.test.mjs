@@ -177,3 +177,18 @@ test("compileGraphToScheduleJob resolves defaultModel when node model is empty a
   assert.equal(rExplicit.ok, true);
   assert.equal(rExplicit.job.blog_config.model, "gemini-4-neon-low");
 });
+
+test("upload_config.profile_id compiles and round-trips through buildGraphFromScheduleJob", () => {
+  const g = sg.createTemplateGraph("confirmed_upload", "biz_cafe");
+  const upNode = g.nodes.find((n) => n.type === "upload_blog");
+  upNode.data.platform = "naver";
+  upNode.data.profile_id = "acc_sub1";
+
+  const compiled = sg.compileGraphToScheduleJob(g, { name: "서브계정 업로드" });
+  assert.equal(compiled.ok, true);
+  assert.equal(compiled.job.upload_config.profile_id, "acc_sub1");
+
+  const rebuilt = sg.buildGraphFromScheduleJob(compiled.job);
+  const rebuiltUp = rebuilt.nodes.find((n) => n.type === "upload_blog");
+  assert.equal(rebuiltUp.data.profile_id, "acc_sub1");
+});

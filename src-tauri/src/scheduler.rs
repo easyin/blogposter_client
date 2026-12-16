@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 
 const OVERDUE_GRACE_MS: i64 = 30 * 60 * 1000;
+const UPCOMING_NOTIFY_WINDOW_MS: i64 = 10 * 60 * 1000;
 const MAX_LOGS: usize = 100;
 pub const DEFAULT_SCHEDULER_TEXT_MODEL: &str = "gemini-4-hydrogen-low";
 
@@ -222,6 +223,8 @@ pub struct UploadJobConfig {
     #[serde(default = "default_platform")]
     pub platform: String,
     #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
     pub blog_url: Option<String>,
     #[serde(default)]
     pub blog_name: Option<String>,
@@ -237,6 +240,7 @@ impl Default for UploadJobConfig {
     fn default() -> Self {
         Self {
             platform: default_platform(),
+            profile_id: None,
             blog_url: None,
             blog_name: None,
             mode: default_publish_mode(),
@@ -392,12 +396,75 @@ fn build_progress_event(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpcomingScheduleNotice {
+    pub job_id: String,
+    pub job_name: String,
+    pub due_ms: i64,
+    pub remaining_minutes: i64,
+}
+
+pub fn collect_upcoming_notifications(
+    store: &SchedulerStore,
+    now_ms: i64,
+    notified: &mut HashMap<String, i64>,
+) -> Vec<UpcomingScheduleNotice> {
+    if !store.enabled {
+        notified.clear();
+        return Vec::new();
+    }
+
+    notified.retain(|job_id, &mut due_ms| {
+        due_ms > now_ms && store.jobs.iter().any(|j| j.enabled && j.id == *job_id)
+    });
+
+    let mut notices = Vec::new();
+    for job in &store.jobs {
+        if !job.enabled {
+            continue;
+        }
+        let Some(due_ms) = job.next_run_at else {
+            continue;
+        };
+        let delta = due_ms - now_ms;
+        if delta > 0 && delta <= UPCOMING_NOTIFY_WINDOW_MS {
+            if notified.get(&job.id) != Some(&due_ms) {
+                notified.insert(job.id.clone(), due_ms);
+                notices.push(UpcomingScheduleNotice {
+                    job_id: job.id.clone(),
+                    job_name: job.name.clone(),
+                    due_ms,
+                    remaining_minutes: ((delta + 59_999) / 60_000).max(1),
+                });
+            }
+        }
+    }
+    notices
+}
+
+fn format_upcoming_schedule_body(notice: &UpcomingScheduleNotice) -> String {
+    if let Some(dt) = Local.timestamp_millis_opt(notice.due_ms).single() {
+        format!(
+            "\"{}\" 작업이 약 {}분 후({}) 실행됩니다.",
+            notice.job_name,
+            notice.remaining_minutes,
+            dt.format("%H:%M")
+        )
+    } else {
+        format!(
+            "\"{}\" 작업이 약 {}분 후 실행됩니다.",
+            notice.job_name, notice.remaining_minutes
+        )
+    }
+}
+
 async fn emit_running_progress(app: &tauri::AppHandle, info: &RunningJobInfo) {
     let state = app.state::<AppState>();
     {
         let mut running = state.running_job.lock().await;
         *running = Some(info.clone());
     }
+    crate::update_tray_progress(app, "scheduler", Some(info.pct), Some(&info.stage));
     let _ = app.emit("scheduler-progress", build_progress_event(info, false, None));
 }
 
@@ -407,6 +474,7 @@ async fn clear_running_progress(app: &tauri::AppHandle, info: &RunningJobInfo, s
         let mut running = state.running_job.lock().await;
         *running = None;
     }
+    crate::update_tray_progress(app, "scheduler", None, None);
     let mut done_info = info.clone();
     done_info.pct = 100;
     let _ = app.emit(
@@ -420,6 +488,7 @@ fn emit_running_progress_sync(app: &tauri::AppHandle, info: &RunningJobInfo) {
     if let Ok(mut running) = state.running_job.try_lock() {
         *running = Some(info.clone());
     }
+    crate::update_tray_progress(app, "scheduler", Some(info.pct), Some(&info.stage));
     let _ = app.emit("scheduler-progress", build_progress_event(info, false, None));
 }
 
@@ -640,13 +709,22 @@ pub fn resolve_scheduler_text_model(model: Option<&str>) -> Option<String> {
     clean_opt(model).or_else(|| Some(DEFAULT_SCHEDULER_TEXT_MODEL.to_string()))
 }
 
-fn is_already_uploaded_to(post: &SavedPost, platform: &str, blog_url: Option<&str>) -> bool {
+fn is_already_uploaded_to(
+    post: &SavedPost,
+    platform: &str,
+    blog_url: Option<&str>,
+    profile_id: Option<&str>,
+) -> bool {
     let norm_target_url = blog_url
         .map(|u| u.trim().trim_end_matches('/').to_ascii_lowercase())
         .filter(|s| !s.is_empty());
+    let target_prof = clean_opt(profile_id);
 
     post.uploads.iter().any(|u| {
         if !u.platform.eq_ignore_ascii_case(platform) {
+            return false;
+        }
+        if clean_opt(u.profile_id.as_deref()) != target_prof {
             return false;
         }
         match (&norm_target_url, &u.blog_url) {
@@ -664,6 +742,7 @@ pub fn pick_next_confirmed_unuploaded_post(
     business_id: Option<&str>,
     platform: &str,
     blog_url: Option<&str>,
+    profile_id: Option<&str>,
 ) -> Option<SavedPost> {
     let biz_filter = clean_opt(business_id);
     let mut eligible: Vec<&SavedPost> = posts
@@ -678,7 +757,7 @@ pub fn pick_next_confirmed_unuploaded_post(
                 .filter(|s| !s.is_empty())
                 .is_none(),
         })
-        .filter(|p| !is_already_uploaded_to(p, platform, blog_url))
+        .filter(|p| !is_already_uploaded_to(p, platform, blog_url, profile_id))
         .collect();
 
     eligible.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
@@ -1100,7 +1179,8 @@ async fn publish_saved_post_for_job(
         .chrome
         .path
         .ok_or_else(|| "Google Chrome이 설치되어 있지 않습니다.".to_string())?;
-    let profile_dir = env_check::profile_dir_for_business(business_id);
+    let prof_id = clean_opt(upload_cfg.profile_id.as_deref());
+    let profile_dir = env_check::profile_dir_for(business_id, prof_id.as_deref());
 
     let state = app.state::<AppState>();
     let port = {
@@ -1112,10 +1192,16 @@ async fn publish_saved_post_for_job(
 
     let auth = plat.check_login(port).await?;
     if !auth.logged_in {
+        let prof_desc = match (business_id, prof_id.as_deref()) {
+            (Some(b), Some(p)) => format!("{} / {}", b, p),
+            (Some(b), None) => b.to_string(),
+            (None, Some(p)) => format!("기본 / {}", p),
+            (None, None) => "미지정/기본".to_string(),
+        };
         return Err(format!(
             "{} 로그인이 필요합니다 (프로필: {}).",
             plat.display_name(),
-            business_id.unwrap_or("미지정/기본")
+            prof_desc
         ));
     }
 
@@ -1149,6 +1235,7 @@ async fn publish_saved_post_for_job(
             .or_else(|| auth.blogs.first().map(|b| b.name.clone()))
             .unwrap_or_else(|| plat.display_name().to_string()),
         account: auth.account,
+        profile_id: prof_id,
         blog_url: clean_opt(upload_cfg.blog_url.as_deref()),
         post_url: result.url.clone(),
         mode: mode_str,
@@ -1554,6 +1641,7 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
                 effective_biz_id.as_deref(),
                 &job.upload_config.platform,
                 job.upload_config.blog_url.as_deref(),
+                job.upload_config.profile_id.as_deref(),
             );
             let Some(post) = next_post else {
                 return (
@@ -1709,6 +1797,19 @@ pub async fn run_job_and_record(
         running.clone().unwrap_or(initial_info)
     };
     clear_running_progress(app, &final_info, log.status.clone()).await;
+    if !crate::is_main_window_focused(app) {
+        if log.status == "success" {
+            crate::send_desktop_notification(
+                "BlogPoster — 자동 작업 완료",
+                &format!("\"{}\" · {}", job_snapshot.name, log.message),
+            );
+        } else if log.status == "error" {
+            crate::send_desktop_notification(
+                "BlogPoster — 자동 작업 실패",
+                &format!("\"{}\" · {}", job_snapshot.name, log.message),
+            );
+        }
+    }
     let _ = app.emit("scheduler-state-changed", "");
     Ok(log)
 }
@@ -1717,9 +1818,11 @@ pub fn spawn_scheduler_loop(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         // Brief startup delay so main window / updater finish initializing first
         tokio::time::sleep(Duration::from_secs(3)).await;
+        let mut notified_upcoming: HashMap<String, i64> = HashMap::new();
 
         loop {
             let mut due_job_ids: Vec<String> = Vec::new();
+            let mut upcoming_notices: Vec<UpcomingScheduleNotice> = Vec::new();
             let mut changed_store = false;
             let now_dt = Local::now();
             let now_ms = now_dt.timestamp_millis();
@@ -1794,10 +1897,19 @@ pub fn spawn_scheduler_loop(app: tauri::AppHandle) {
                             push_run_log(&mut store, log);
                         }
                     }
+                    upcoming_notices =
+                        collect_upcoming_notifications(&store, now_ms, &mut notified_upcoming);
                     if changed_store {
                         let _ = save_scheduler_store_to(&path, &store);
                     }
                 }
+            }
+
+            for notice in upcoming_notices {
+                crate::send_desktop_notification(
+                    "BlogPoster — 스케줄 실행 임박",
+                    &format_upcoming_schedule_body(&notice),
+                );
             }
 
             if changed_store {
@@ -1950,6 +2062,7 @@ mod tests {
                     platform: "naver".into(),
                     blog_name: "nb".into(),
                     account: None,
+                    profile_id: None,
                     blog_url: None,
                     post_url: None,
                     mode: "publish".into(),
@@ -1985,8 +2098,19 @@ mod tests {
         ];
 
         let picked_naver =
-            pick_next_confirmed_unuploaded_post(&posts, Some("biz1"), "naver", None).unwrap();
+            pick_next_confirmed_unuploaded_post(&posts, Some("biz1"), "naver", None, None).unwrap();
         assert_eq!(picked_naver.id, "p_oldest");
+
+        // On an extra Naver profile ("acc_sub1"), p_already_naver has not been uploaded yet.
+        let picked_naver_sub = pick_next_confirmed_unuploaded_post(
+            &posts,
+            Some("biz1"),
+            "naver",
+            None,
+            Some("acc_sub1"),
+        )
+        .unwrap();
+        assert_eq!(picked_naver_sub.id, "p_already_naver");
 
         // On tistory, p_already_naver has not been uploaded yet and is older than p_oldest.
         let picked_tistory = pick_next_confirmed_unuploaded_post(
@@ -1994,13 +2118,14 @@ mod tests {
             Some("biz1"),
             "tistory",
             Some("https://my.tistory.com"),
+            None,
         )
         .unwrap();
         assert_eq!(picked_tistory.id, "p_already_naver");
 
         // Different business has none
-        assert!(pick_next_confirmed_unuploaded_post(&posts, Some("other"), "naver", None).is_none());
-        assert!(pick_next_confirmed_unuploaded_post(&posts, None, "naver", None).is_none());
+        assert!(pick_next_confirmed_unuploaded_post(&posts, Some("other"), "naver", None, None).is_none());
+        assert!(pick_next_confirmed_unuploaded_post(&posts, None, "naver", None, None).is_none());
     }
 
     #[test]
@@ -2081,5 +2206,69 @@ mod tests {
             resolve_scheduler_text_model(Some(" gemini-4-carbon-low ")).as_deref(),
             Some("gemini-4-carbon-low")
         );
+    }
+
+    #[test]
+    fn collect_upcoming_notifications_dedups_and_prunes() {
+        let now_ms = 1_700_000_000_000i64;
+        let make_job = |id: &str, name: &str, enabled: bool, next_run_at: Option<i64>| ScheduleJob {
+            id: id.into(),
+            name: name.into(),
+            enabled,
+            action: ScheduleActionKind::GenerateBlog,
+            business_id: None,
+            preset_id: None,
+            topic: String::new(),
+            custom_prompt: String::new(),
+            use_queue: false,
+            queue_loop: false,
+            queue: vec![],
+            blog_config: BlogJobConfig::default(),
+            cardnews_config: CardNewsJobConfig::default(),
+            upload_config: UploadJobConfig::default(),
+            timing: ScheduleTiming::default(),
+            graph: None,
+            next_run_at,
+            last_run_at: None,
+            last_status: None,
+            last_message: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+
+        let mut store = SchedulerStore {
+            enabled: true,
+            minimize_to_tray: true,
+            jobs: vec![
+                make_job("j_soon", "임박 작업", true, Some(now_ms + 5 * 60 * 1000)),
+                make_job("j_later", "나중 작업", true, Some(now_ms + 15 * 60 * 1000)),
+                make_job("j_off", "꺼진 작업", false, Some(now_ms + 3 * 60 * 1000)),
+            ],
+            logs: vec![],
+        };
+        let mut notified = HashMap::new();
+        notified.insert("j_stale".into(), now_ms - 1000);
+
+        let first = collect_upcoming_notifications(&store, now_ms, &mut notified);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].job_id, "j_soon");
+        assert_eq!(first[0].remaining_minutes, 5);
+        assert!(!notified.contains_key("j_stale"));
+
+        // Repeat tick at same due_ms must not duplicate
+        let repeat = collect_upcoming_notifications(&store, now_ms + 15_000, &mut notified);
+        assert!(repeat.is_empty());
+
+        // Rescheduled due_ms within 10 minutes fires again
+        store.jobs[0].next_run_at = Some(now_ms + 9 * 60 * 1000);
+        let rescheduled = collect_upcoming_notifications(&store, now_ms + 20_000, &mut notified);
+        assert_eq!(rescheduled.len(), 1);
+        assert_eq!(rescheduled[0].remaining_minutes, 9);
+
+        // Disabled store suppresses and clears notified state
+        store.enabled = false;
+        let disabled = collect_upcoming_notifications(&store, now_ms + 30_000, &mut notified);
+        assert!(disabled.is_empty());
+        assert!(notified.is_empty());
     }
 }

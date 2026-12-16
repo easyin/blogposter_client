@@ -14,6 +14,7 @@
     showToast,
     appendLog,
     getVisiblePresetsForBusiness,
+    getExtraProfilesForBusiness,
     triggerPlatformLoginForBusiness,
     formatShortTimestamp,
   } = bridge;
@@ -413,6 +414,7 @@
       .trim()
       .replace(/\/+$/, "")
       .toLowerCase();
+    const profId = (uploadNode?.data?.profile_id || "").trim();
 
     return (sharedState.posts || [])
       .filter((p) => Boolean(p.confirmed))
@@ -421,6 +423,7 @@
         const uploads = p.uploads || [];
         return !uploads.some((u) => {
           if ((u.platform || "").toLowerCase() !== platform) return false;
+          if ((u.profile_id || "").trim() !== profId) return false;
           if (!normUrl) return true;
           return (u.blog_url || "").trim().replace(/\/+$/, "").toLowerCase() === normUrl;
         });
@@ -567,6 +570,16 @@
       const bizSel = makeCompactSelect(bizOpts, d.business_id || "", (val) => {
         d.business_id = val;
         d.preset_id = "";
+        for (const n of wfState.graph?.nodes || []) {
+          if (n.type === "upload_blog" && n.data?.profile_id) {
+            const validIds = (getExtraProfilesForBusiness?.(val || null, n.data.platform || "naver") || []).map(
+              (p) => p.id
+            );
+            if (!validIds.includes(n.data.profile_id)) {
+              n.data.profile_id = "";
+            }
+          }
+        }
         renderGraph();
       });
       body.appendChild(makeField("대상 업체 (브라우저 프로필)", bizSel));
@@ -860,6 +873,13 @@
     }
 
     if (node.type === "upload_blog") {
+      const platform = d.platform || "naver";
+      const bizNode =
+        sg.findInputSourceNode(wfState.graph, node.id, "business") ||
+        (wfState.graph?.nodes || []).find((n) => n.type === "business");
+      const activeBizId = (bizNode?.data?.business_id || "").trim() || null;
+      const extraProfiles = getExtraProfilesForBusiness?.(activeBizId, platform) || [];
+
       body.appendChild(
         makeField(
           "플랫폼",
@@ -868,16 +888,47 @@
               { value: "naver", label: "네이버 블로그" },
               { value: "tistory", label: "티스토리" },
             ],
-            d.platform || "naver",
+            platform,
             (val) => {
               d.platform = val;
+              d.profile_id = "";
               renderGraph();
             }
           )
         )
       );
 
-      if ((d.platform || "naver") === "tistory") {
+      if (extraProfiles.length > 0 || d.profile_id) {
+        const profOpts = [
+          { value: "", label: "기본 프로필" },
+          ...extraProfiles.map((p) => ({
+            value: p.id,
+            label: p.account ? `${p.label} (${p.account})` : p.label,
+          })),
+        ];
+        if (d.profile_id && !profOpts.some((o) => o.value === d.profile_id)) {
+          profOpts.push({ value: d.profile_id, label: `알 수 없는 프로필 (${d.profile_id})` });
+        }
+        const profRow = document.createElement("div");
+        profRow.className = "wf-inline-actions";
+        const profSel = makeCompactSelect(profOpts, d.profile_id || "", (val) => {
+          d.profile_id = val;
+          refreshConfirmedSourceNodes();
+        });
+        profSel.style.flex = "1";
+        const loginBtn = document.createElement("button");
+        loginBtn.type = "button";
+        loginBtn.className = "btn btn-ghost btn-sm";
+        loginBtn.textContent = "로그인";
+        loginBtn.title = "선택한 계정 프로필의 Chrome 로그인 창 열기";
+        stopDragInWidget(loginBtn);
+        loginBtn.onclick = () =>
+          void triggerPlatformLoginForBusiness?.(platform, activeBizId, d.profile_id || null);
+        profRow.append(profSel, loginBtn);
+        body.appendChild(makeField("계정 프로필", profRow));
+      }
+
+      if (platform === "tistory") {
         const urlIn = document.createElement("input");
         urlIn.type = "text";
         urlIn.className = "wf-input";
