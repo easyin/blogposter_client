@@ -1541,6 +1541,63 @@
     return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
   }
 
+  function getRenderedNodeBoxes() {
+    const boxes = new Map();
+    if (!els.nodesLayer) return boxes;
+    for (const el of els.nodesLayer.querySelectorAll(".wf-node")) {
+      const id = el.dataset.nodeId;
+      if (!id) continue;
+      boxes.set(id, {
+        x: parseFloat(el.style.left) || 0,
+        y: parseFloat(el.style.top) || 0,
+        w: el.offsetWidth || 260,
+        h: el.offsetHeight || 220,
+      });
+    }
+    return boxes;
+  }
+
+  function buildRoutedEdgeGeometry(p1, p2, edge, nodeBoxes) {
+    const minX = Math.min(p1.x, p2.x);
+    const maxX = Math.max(p1.x, p2.x);
+    const minY = Math.min(p1.y, p2.y);
+    const maxY = Math.max(p1.y, p2.y);
+    let maxObstacleBottom = null;
+
+    if (p2.x - p1.x > 160) {
+      for (const [nodeId, box] of nodeBoxes.entries()) {
+        if (nodeId === edge.fromNodeId || nodeId === edge.toNodeId) continue;
+        const pad = 12;
+        const xOverlaps = box.x + box.w > minX + 24 && box.x < maxX - 24;
+        const yOverlaps = box.y + box.h + pad > minY && box.y - pad < maxY;
+        if (xOverlaps && yOverlaps) {
+          const bottom = box.y + box.h;
+          if (maxObstacleBottom === null || bottom > maxObstacleBottom) {
+            maxObstacleBottom = bottom;
+          }
+        }
+      }
+    }
+
+    if (maxObstacleBottom !== null) {
+      const detourY = maxObstacleBottom + 32;
+      const midX = (p1.x + p2.x) / 2;
+      const dx1 = Math.max(48, (midX - p1.x) * 0.55);
+      const dx2 = Math.max(48, (p2.x - midX) * 0.55);
+      const d =
+        `M ${p1.x} ${p1.y} ` +
+        `C ${p1.x + dx1} ${p1.y}, ${midX - dx1 * 0.6} ${detourY}, ${midX} ${detourY} ` +
+        `C ${midX + dx2 * 0.6} ${detourY}, ${p2.x - dx2} ${p2.y}, ${p2.x} ${p2.y}`;
+      return { d, midX, midY: detourY };
+    }
+
+    return {
+      d: buildBezierPath(p1.x, p1.y, p2.x, p2.y),
+      midX: (p1.x + p2.x) / 2,
+      midY: (p1.y + p2.y) / 2,
+    };
+  }
+
   function scheduleRenderEdges() {
     if (wfState.edgeRaf) return;
     wfState.edgeRaf = requestAnimationFrame(() => {
@@ -1555,6 +1612,7 @@
     const isRunning = Boolean(
       wfState.runningJobId && wfState.runningJobId === wfState.editingJobId
     );
+    const nodeBoxes = getRenderedNodeBoxes();
 
     for (const edge of wfState.graph.edges || []) {
       const fromNode = wfState.graph.nodes.find((n) => n.id === edge.fromNodeId);
@@ -1566,7 +1624,7 @@
 
       const p1 = getPortWorldCenter(edge.fromNodeId, edge.fromPortId, "out");
       const p2 = getPortWorldCenter(edge.toNodeId, edge.toPortId, "in");
-      const d = buildBezierPath(p1.x, p1.y, p2.x, p2.y);
+      const { d, midX, midY } = buildRoutedEdgeGeometry(p1, p2, edge, nodeBoxes);
 
       const g = document.createElementNS(SVG_NS, "g");
       g.classList.add("wf-edge-group");
@@ -1586,8 +1644,6 @@
       path.setAttribute("class", "wf-edge-path");
 
       // Midpoint delete pill
-      const midX = (p1.x + p2.x) / 2;
-      const midY = (p1.y + p2.y) / 2;
       const delGrp = document.createElementNS(SVG_NS, "g");
       delGrp.setAttribute("class", "wf-edge-del");
       delGrp.setAttribute("transform", `translate(${midX}, ${midY})`);
@@ -2300,7 +2356,11 @@
   els.zoomOutBtn?.addEventListener("click", () => setZoom(wfState.zoom - 0.12));
   els.fitBtn?.addEventListener("click", fitCanvasToNodes);
   els.autolayoutBtn?.addEventListener("click", () => {
-    sg.autoLayoutGraph(wfState.graph);
+    const heightMap = new Map();
+    for (const [id, box] of getRenderedNodeBoxes().entries()) {
+      heightMap.set(id, box.h);
+    }
+    sg.autoLayoutGraph(wfState.graph, heightMap);
     renderGraph();
     fitCanvasToNodes();
   });

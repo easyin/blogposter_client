@@ -179,6 +179,7 @@
     progressStage: document.getElementById("si-progress-stage"),
     resultsSection: document.getElementById("si-results-section"),
     resultsCount: document.getElementById("si-results-count"),
+    emptyState: document.getElementById("si-empty-state"),
     exportAllBtn: document.getElementById("si-export-all-btn"),
     clearResultsBtn: document.getElementById("si-clear-results-btn"),
     resultsGrid: document.getElementById("si-results-grid"),
@@ -565,7 +566,11 @@
   function renderResults() {
     if (!els.resultsSection || !els.resultsGrid || !els.resultsCount) return;
     const count = siState.items.length;
-    els.resultsSection.classList.toggle("hidden", count === 0);
+    els.resultsSection.classList.remove("hidden");
+    els.emptyState?.classList.toggle("hidden", count > 0);
+    els.resultsGrid.classList.toggle("hidden", count === 0);
+    els.exportAllBtn?.classList.toggle("hidden", count === 0);
+    els.clearResultsBtn?.classList.toggle("hidden", count === 0);
     els.resultsCount.textContent = `${count}장`;
     els.resultsGrid.innerHTML = "";
 

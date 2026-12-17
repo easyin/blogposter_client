@@ -759,6 +759,8 @@ function openFunnelStep(idx) {
   if (idx === 2) {
     setEditorExpanded(true, { animate: false });
   }
+  const sc = document.querySelector(".stage-content");
+  if (sc && idx === 0) sc.scrollTop = 0;
   renderFunnel({ animate: true, focus: true });
 }
 
@@ -1144,12 +1146,13 @@ function renderStepGuide(guideEl, guide, extraAction = null) {
     return;
   }
 
+  const normalized = typeof guide === "string" ? { summary: guide } : guide;
   const summary = document.createElement("p");
   summary.className = "guide-summary";
-  summary.textContent = guide.summary;
+  summary.textContent = normalized.summary || "";
   guideEl.appendChild(summary);
 
-  for (const cmd of guide.commands || []) {
+  for (const cmd of normalized.commands || []) {
     const row = document.createElement("div");
     row.className = "cmd-row";
     const code = document.createElement("code");
@@ -1167,10 +1170,10 @@ function renderStepGuide(guideEl, guide, extraAction = null) {
     guideEl.appendChild(row);
   }
 
-  if (Array.isArray(guide.steps) && guide.steps.length > 0) {
+  if (Array.isArray(normalized.steps) && normalized.steps.length > 0) {
     const ol = document.createElement("ol");
     ol.className = "guide-steps";
-    for (const s of guide.steps) {
+    for (const s of normalized.steps) {
       const li = document.createElement("li");
       li.textContent = s;
       ol.appendChild(li);
@@ -1188,12 +1191,12 @@ function renderStepGuide(guideEl, guide, extraAction = null) {
     btn.onclick = extraAction.onClick;
     actions.appendChild(btn);
   }
-  if (guide.download_url) {
+  if (normalized.download_url) {
     const dlBtn = document.createElement("button");
     dlBtn.type = "button";
     dlBtn.className = "btn btn-secondary btn-sm";
     dlBtn.textContent = "공식 페이지 열기";
-    dlBtn.onclick = () => openExternalSafe(guide.download_url);
+    dlBtn.onclick = () => openExternalSafe(normalized.download_url);
     actions.appendChild(dlBtn);
   }
   if (actions.children.length > 0) {
@@ -1215,6 +1218,11 @@ function syncOnboardingConnectorsAndGuides() {
   if (!drawer) return;
 
   const activeEntry = Array.from(onboardingGuides.values()).find((entry) => entry && entry.guide);
+  if (els.onboardingRecheckBtn) {
+    const hasGuidePrimary = Boolean(activeEntry?.extraAction);
+    els.onboardingRecheckBtn.classList.toggle("btn-primary", !hasGuidePrimary);
+    els.onboardingRecheckBtn.classList.toggle("btn-secondary", hasGuidePrimary);
+  }
   const applyDrawer = () => {
     if (!activeEntry) {
       drawer.innerHTML = "";
@@ -3655,7 +3663,7 @@ function syncBlogImageModeUi() {
   els.pickImagesBtn?.classList.toggle("hidden", mode !== "manual");
 
   const hasImgs = getActiveImages().length > 0;
-  els.imageList?.classList.toggle("hidden", mode !== "manual" && !hasImgs);
+  els.imageList?.classList.toggle("hidden", mode === "none" || (mode !== "manual" && !hasImgs));
 
   if (els.imageSourceHint) {
     if (mode === "none") {
@@ -4213,6 +4221,9 @@ function setStageTab(tab) {
   els.navStudioSingleImage?.classList.toggle("active", isSingleImage);
   els.businessTabBtn?.classList.toggle("active", isBiz);
   els.navStudioScheduler?.classList.toggle("active", isScheduler);
+
+  const sc = document.querySelector(".stage-content");
+  if (sc) sc.scrollTop = 0;
 
   if (els.topbarSectionTitle) {
     els.topbarSectionTitle.textContent = isBiz

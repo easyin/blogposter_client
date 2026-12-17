@@ -269,39 +269,40 @@
 
       <!-- Rounded Luminous Main Stage -->
       <div class="app-stage">
+        <header class="topbar" data-tauri-drag-region>
+          <div class="topbar-left" data-tauri-drag-region>
+            <span id="topbar-section-title" class="topbar-section-title" data-tauri-drag-region>블로그 스튜디오</span>
+          </div>
+          <div class="topbar-center" data-tauri-drag-region>
+            <div class="model-chip model-chip-select" id="topbar-model-pill" title="글·기획 AI 모델 (블로그·카드뉴스 공통 적용)">
+              <span class="model-chip-spark" aria-hidden="true">✦</span>
+              <select id="topbar-model-select" class="topbar-model-select" aria-label="글·기획 AI 모델 선택">
+                <option value="">기본 모델 (자동)</option>
+                <option value="gemini-4-hydrogen-low">gemini-4-hydrogen-low (추천)</option>
+                <option value="gemini-4-carbon-low">gemini-4-carbon-low (균형)</option>
+                <option value="gemini-4-neon-low">gemini-4-neon-low (고품질)</option>
+                <option value="claude-sonnet-5-5-low">claude-sonnet-5-5-low</option>
+              </select>
+            </div>
+            <button type="button" class="model-chip model-chip-btn" id="topbar-image-pill" title="이미지 생성 플랫폼 및 API 설정">
+              <span class="model-chip-spark" aria-hidden="true">🖼</span>
+              <span id="topbar-image-label">Antigravity CLI</span>
+            </button>
+          </div>
+          <div class="topbar-right" data-tauri-drag-region>
+            <button id="topbar-sched-running-pill" type="button" class="pill pill-btn pill-sched-running hidden" title="클릭하여 실행 중인 워크플로우 보기">
+              <span class="sched-live-dot" aria-hidden="true"></span>
+              <span id="topbar-sched-running-text">워크플로우 실행 중</span>
+            </button>
+            <button id="update-pill-btn" type="button" class="pill pill-btn pill-accent hidden" title="새 버전 업데이트 확인 및 설치">업데이트 가능</button>
+            <button id="env-status-btn" type="button" class="pill pill-btn pill-ok" title="클릭하여 설치·로그인 환경 점검 열기">
+              환경 정상
+            </button>
+          </div>
+        </header>
+
         <!-- Stage Content Area -->
         <div class="stage-content">
-          <header class="topbar" data-tauri-drag-region>
-            <div class="topbar-left" data-tauri-drag-region>
-              <span id="topbar-section-title" class="topbar-section-title" data-tauri-drag-region>블로그 스튜디오</span>
-            </div>
-            <div class="topbar-center" data-tauri-drag-region>
-              <div class="model-chip model-chip-select" id="topbar-model-pill" title="글·기획 AI 모델 (블로그·카드뉴스 공통 적용)">
-                <span class="model-chip-spark" aria-hidden="true">✦</span>
-                <select id="topbar-model-select" class="topbar-model-select" aria-label="글·기획 AI 모델 선택">
-                  <option value="">기본 모델 (자동)</option>
-                  <option value="gemini-4-hydrogen-low">gemini-4-hydrogen-low (추천)</option>
-                  <option value="gemini-4-carbon-low">gemini-4-carbon-low (균형)</option>
-                  <option value="gemini-4-neon-low">gemini-4-neon-low (고품질)</option>
-                  <option value="claude-sonnet-5-5-low">claude-sonnet-5-5-low</option>
-                </select>
-              </div>
-              <button type="button" class="model-chip model-chip-btn" id="topbar-image-pill" title="이미지 생성 플랫폼 및 API 설정">
-                <span class="model-chip-spark" aria-hidden="true">🖼</span>
-                <span id="topbar-image-label">Antigravity CLI</span>
-              </button>
-            </div>
-            <div class="topbar-right" data-tauri-drag-region>
-              <button id="topbar-sched-running-pill" type="button" class="pill pill-btn pill-sched-running hidden" title="클릭하여 실행 중인 워크플로우 보기">
-                <span class="sched-live-dot" aria-hidden="true"></span>
-                <span id="topbar-sched-running-text">워크플로우 실행 중</span>
-              </button>
-              <button id="update-pill-btn" type="button" class="pill pill-btn pill-accent hidden" title="새 버전 업데이트 확인 및 설치">업데이트 가능</button>
-              <button id="env-status-btn" type="button" class="pill pill-btn pill-ok" title="클릭하여 설치·로그인 환경 점검 열기">
-                환경 정상
-              </button>
-            </div>
-          </header>
 
           <!-- Blog Studio (CardNews-style 3-Step Tabs + Engine Bar + Clean Cards) -->
           <main id="workspace-main" class="workspace-main cardnews-view">
@@ -634,13 +635,14 @@
                 <h2 class="business-title">내 업체정보 관리</h2>
                 <p class="subtitle">사업장별 소개 텍스트와 참고 이미지를 등록하면 글·이미지(img2img 포함) 생성의 기초자료로 자동 활용됩니다.</p>
               </div>
-              <button id="new-business-btn" type="button" class="btn btn-primary btn-sm">+ 새 업체 등록</button>
             </div>
 
             <div class="business-layout">
               <div class="business-list-pane">
                 <div class="business-pane-title">등록된 사업장</div>
+                <button id="new-business-btn" type="button" class="btn btn-primary sidebar-new-post-btn">+ 새 업체 등록</button>
                 <div id="business-list" class="business-list"></div>
+                <p class="biz-list-tip">선택한 업체 정보와 참고 사진은 블로그·카드뉴스·트렌드·스케줄러에서 자동으로 연동됩니다.</p>
               </div>
 
               <div class="business-editor-pane">
@@ -653,19 +655,21 @@
                   </div>
                 </div>
 
-                <div class="field">
-                  <label for="biz-name-input">업체명 *</label>
-                  <input id="biz-name-input" type="text" placeholder="예: 연남동 스페셜티 로스터리" />
-                </div>
+                <div class="cn-controls-grid biz-meta-grid">
+                  <div class="field">
+                    <label for="biz-name-input">업체명 *</label>
+                    <input id="biz-name-input" type="text" placeholder="예: 연남동 스페셜티 로스터리" />
+                  </div>
 
-                <div class="field">
-                  <label for="biz-category-input">업종 / 한 줄 소개</label>
-                  <input id="biz-category-input" type="text" placeholder="예: 직접 로스팅 원두와 말차 디저트를 파는 카페" />
+                  <div class="field">
+                    <label for="biz-category-input">업종 / 한 줄 소개</label>
+                    <input id="biz-category-input" type="text" placeholder="예: 직접 로스팅 원두와 말차 디저트를 파는 카페" />
+                  </div>
                 </div>
 
                 <div class="field">
                   <label for="biz-description-input">상세 정보 (메뉴, 특징, 위치, 운영 포인트 등 기초자료)</label>
-                  <textarea id="biz-description-input" rows="7" placeholder="글 생성 시 참고할 사실 정보(대표 메뉴, 강점, 분위기, 추천 타겟, 위치, 주차 여부 등)를 자유롭게 적어주세요."></textarea>
+                  <textarea id="biz-description-input" rows="4" placeholder="글 생성 시 참고할 사실 정보(대표 메뉴, 강점, 분위기, 추천 타겟, 위치, 주차 여부 등)를 자유롭게 적어주세요."></textarea>
                 </div>
 
                 <div class="field">
@@ -1064,7 +1068,7 @@
               <div class="cn-card-head">
                 <div>
                   <h2 class="cn-card-title">단일 이미지 생성</h2>
-                  <p class="hint">플랫폼, 모델, 비율, 갯수를 선택하고 프롬프트를 입력하면 이미지를 생성합니다.</p>
+                  <p class="hint">플랫폼, 모델, 비율, 개수를 선택하고 프롬프트를 입력하면 이미지를 생성합니다.</p>
                 </div>
               </div>
 
@@ -1092,8 +1096,8 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label for="si-count-select">생성 갯수</label>
-                  <select id="si-count-select" aria-label="생성 이미지 갯수 선택">
+                  <label for="si-count-select">생성 개수</label>
+                  <select id="si-count-select" aria-label="생성 이미지 개수 선택">
                     <option value="1" selected>1장</option>
                     <option value="2">2장</option>
                     <option value="3">3장</option>
@@ -1133,18 +1137,27 @@
               </div>
             </div>
 
-            <section id="si-results-section" class="cn-card hidden" aria-label="생성된 이미지">
+            <section id="si-results-section" class="cn-card" aria-label="생성된 이미지">
               <div class="cn-card-head">
                 <div class="cn-ref-title-wrap">
                   <h2 class="cn-card-title">생성된 이미지</h2>
                   <span id="si-results-count" class="pill pill-neutral">0장</span>
                 </div>
                 <div class="row-actions">
-                  <button id="si-export-all-btn" type="button" class="btn btn-primary btn-sm">전체 저장</button>
-                  <button id="si-clear-results-btn" type="button" class="btn btn-secondary btn-sm">비우기</button>
+                  <button id="si-export-all-btn" type="button" class="btn btn-primary btn-sm hidden">전체 저장</button>
+                  <button id="si-clear-results-btn" type="button" class="btn btn-secondary btn-sm hidden">비우기</button>
                 </div>
               </div>
-              <div id="si-results-grid" class="si-results-grid"></div>
+              <div id="si-empty-state" class="si-empty-state">
+                <svg class="si-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="3"/>
+                  <circle cx="8.5" cy="8.5" r="1.5"/>
+                  <polyline points="21 15 16 10 5 21"/>
+                </svg>
+                <strong>생성된 이미지가 여기에 표시됩니다</strong>
+                <p class="hint">프롬프트를 입력하고 이미지 생성을 누르면 최대 8장까지 한 번에 비교·저장할 수 있습니다.</p>
+              </div>
+              <div id="si-results-grid" class="si-results-grid hidden"></div>
             </section>
           </section>
 
@@ -1152,14 +1165,26 @@
           <section id="trend-view" class="trend-view hidden" aria-label="트렌드 분석 스튜디오">
             <div class="trend-shell">
               <aside id="trend-sidebar" class="trend-sidebar">
-                <div class="trend-sidebar-head">
-                  <div>
-                    <strong>저장된 트렌드</strong>
-                    <span id="trend-reports-count" class="pill pill-neutral">0</span>
+                <div class="sidebar-head">
+                  <div class="sidebar-title-wrap">
+                    <h2>저장된 트렌드</h2>
+                    <span id="trend-reports-count" class="count-badge">0</span>
                   </div>
-                  <button id="trend-new-analysis-btn" type="button" class="btn btn-primary btn-sm">+ 새 분석</button>
                 </div>
-                <input id="trend-report-search" type="text" class="wf-node-search" placeholder="저장 리포트 검색..." aria-label="저장된 트렌드 리포트 검색" />
+                <button id="trend-new-analysis-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 트렌드 분석 시작" aria-label="새 트렌드 분석">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"/>
+                    <line x1="5" y1="12" x2="19" y2="12"/>
+                  </svg>
+                  <span>새 트렌드 분석</span>
+                </button>
+                <div class="sidebar-search">
+                  <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"/>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  </svg>
+                  <input id="trend-report-search" type="text" placeholder="저장 리포트 검색..." aria-label="저장된 트렌드 리포트 검색" />
+                </div>
                 <div id="trend-reports-list" class="trend-reports-list"></div>
               </aside>
 
@@ -1223,7 +1248,7 @@
                     </div>
                     <div class="field">
                       <label for="trend-manual-keywords">직접 비교 키워드 (선택 · 쉼표 구분)</label>
-                      <input id="trend-manual-keywords" type="text" placeholder="비우면 AI가 자동 추출 (최대 10개)" />
+                      <input id="trend-manual-keywords" type="text" placeholder="직접 비교 (최대 10개, 쉼표 구분)" />
                     </div>
                   </div>
 
@@ -1387,7 +1412,7 @@
                   <input id="sched-minimize-tray" type="checkbox" checked />
                   <span>트레이</span>
                 </label>
-                <button id="sched-quit-app-btn" type="button" class="btn btn-ghost btn-sm" title="백그라운드 스케줄러 포함 앱 완전 종료">종료</button>
+                <button id="sched-quit-app-btn" type="button" class="btn btn-secondary btn-sm" title="백그라운드 스케줄러 포함 앱 완전 종료">종료</button>
                 <button id="sched-run-now-btn" type="button" class="btn btn-secondary btn-sm hidden">▶ 실행</button>
                 <button id="sched-delete-btn" type="button" class="btn btn-danger-soft btn-sm hidden">삭제</button>
                 <button id="sched-save-btn" type="button" class="btn btn-primary btn-sm">저장</button>
@@ -1489,6 +1514,7 @@
       </div>
       <p class="modal-desc">글 작성·카드뉴스 기획에 사용할 AI 모델과 이미지 생성 API 키를 설정합니다. (키가 없으면 Antigravity CLI만 사용)</p>
 
+      <div class="modal-scroll-body">
       <div class="settings-provider-card">
         <div class="settings-provider-head">
           <div class="settings-provider-title">
@@ -1588,6 +1614,7 @@
           <span id="naver-trend-test-hint" class="hint" style="flex:1"></span>
           <button id="naver-trend-test-btn" type="button" class="btn btn-secondary btn-sm">연결 테스트</button>
         </div>
+      </div>
       </div>
 
       <div class="modal-footer-row">

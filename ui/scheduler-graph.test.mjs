@@ -91,6 +91,18 @@ test("all 4 workflow templates compile cleanly to expected ScheduleJob actions",
   assert.equal(r4.job.timing.cadence, "interval_days");
 });
 
+test("template graphs leave vertical clearance below business nodes to avoid overlap", () => {
+  for (const tpl of ["blog_auto", "blog_only", "cardnews_auto", "trend_blog_auto"]) {
+    const g = sg.createTemplateGraph(tpl);
+    const biz = g.nodes.find((n) => n.type === "business");
+    const below = g.nodes.filter((n) => n.x === biz.x && n.y > biz.y);
+    assert.ok(below.length > 0, `${tpl} should have a node stacked below business`);
+    for (const n of below) {
+      assert.ok(n.y - biz.y >= 320, `${tpl} clearance below business (${n.y - biz.y}) should be >= 320`);
+    }
+  }
+});
+
 test("compileGraphToScheduleJob catches disconnected nodes and reports nodeId", () => {
   const g = {
     nodes: [sg.createNode("trigger_weekday", 0, 0), sg.createNode("upload_blog", 300, 0)],

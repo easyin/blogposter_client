@@ -397,8 +397,8 @@
 
     if (templateId === "blog_only") {
       const nTrig = createNode("trigger_weekday", 40, 40);
-      const nBiz = createNode("business", 40, 290, bizData);
-      const nPrompt = createNode("prompt_topic", 40, 490);
+      const nBiz = createNode("business", 40, 330, bizData);
+      const nPrompt = createNode("prompt_topic", 40, 670);
       const nGen = createNode("gen_blog", 390, 170);
       graph.nodes.push(nTrig, nBiz, nPrompt, nGen);
       addEdge(graph, nTrig.id, "exec", nGen.id, "exec");
@@ -409,8 +409,8 @@
 
     if (templateId === "cardnews_auto") {
       const nTrig = createNode("trigger_weekday", 40, 40);
-      const nBiz = createNode("business", 40, 290, bizData);
-      const nPrompt = createNode("prompt_queue", 40, 490);
+      const nBiz = createNode("business", 40, 330, bizData);
+      const nPrompt = createNode("prompt_queue", 40, 670);
       const nCn = createNode("gen_cardnews", 390, 170);
       graph.nodes.push(nTrig, nBiz, nPrompt, nCn);
       addEdge(graph, nTrig.id, "exec", nCn.id, "exec");
@@ -421,7 +421,7 @@
 
     if (templateId === "confirmed_upload") {
       const nTrig = createNode("trigger_interval", 40, 40, { interval_days: 1 });
-      const nBiz = createNode("business", 40, 280, bizData);
+      const nBiz = createNode("business", 40, 330, bizData);
       const nSrc = createNode("confirmed_source", 380, 170);
       const nUp = createNode("upload_blog", 720, 170);
       graph.nodes.push(nTrig, nBiz, nSrc, nUp);
@@ -434,8 +434,8 @@
 
     if (templateId === "trend_blog_auto") {
       const nTrig = createNode("trigger_weekday", 40, 40);
-      const nBiz = createNode("business", 40, 290, bizData);
-      const nTrend = createNode("trend_source", 40, 490);
+      const nBiz = createNode("business", 40, 330, bizData);
+      const nTrend = createNode("trend_source", 40, 670);
       const nGen = createNode("gen_blog", 380, 160);
       const nUp = createNode("upload_blog", 720, 180);
       graph.nodes.push(nTrig, nBiz, nTrend, nGen, nUp);
@@ -449,7 +449,7 @@
 
     if (templateId === "trend_analyze_only") {
       const nTrig = createNode("trigger_weekday", 40, 40);
-      const nBiz = createNode("business", 40, 290, bizData);
+      const nBiz = createNode("business", 40, 330, bizData);
       const nAnalyze = createNode("analyze_trend", 390, 140);
       graph.nodes.push(nTrig, nBiz, nAnalyze);
       addEdge(graph, nTrig.id, "exec", nAnalyze.id, "exec");
@@ -459,7 +459,7 @@
 
     if (templateId === "trend_live_auto") {
       const nTrig = createNode("trigger_weekday", 40, 40);
-      const nBiz = createNode("business", 40, 290, bizData);
+      const nBiz = createNode("business", 40, 330, bizData);
       const nAnalyze = createNode("analyze_trend", 360, 140);
       const nGen = createNode("gen_blog", 710, 160);
       const nUp = createNode("upload_blog", 1040, 180);
@@ -475,8 +475,8 @@
 
     // Default: "blog_auto" (generate + upload)
     const nTrig = createNode("trigger_weekday", 40, 40);
-    const nBiz = createNode("business", 40, 290, bizData);
-    const nPrompt = createNode("prompt_queue", 40, 490);
+    const nBiz = createNode("business", 40, 330, bizData);
+    const nPrompt = createNode("prompt_queue", 40, 670);
     const nGen = createNode("gen_blog", 380, 160);
     const nUp = createNode("upload_blog", 720, 180);
     graph.nodes.push(nTrig, nBiz, nPrompt, nGen, nUp);
@@ -621,7 +621,7 @@
           };
 
     const nTrig = createNode(trigType, 40, 40, trigData);
-    const nBiz = createNode("business", 40, 290, {
+    const nBiz = createNode("business", 40, 330, {
       business_id: job.business_id || "",
       preset_id: job.preset_id || "",
     });
@@ -667,7 +667,7 @@
     const nPrompt = createNode(
       promptType,
       40,
-      490,
+      670,
       job.use_queue
         ? {
             use_queue: true,
@@ -1103,7 +1103,7 @@
     };
   }
 
-  function autoLayoutGraph(graph) {
+  function autoLayoutGraph(graph, heightMap = null) {
     const nodes = graph?.nodes || [];
     const edges = graph?.edges || [];
     if (nodes.length === 0) return graph;
@@ -1132,7 +1132,7 @@
     }
 
     const colKeys = Array.from(cols.keys()).sort((a, b) => a - b);
-    const colWidth = 340;
+    const colWidth = 350;
     const startX = 40;
 
     for (const colIdx of colKeys) {
@@ -1142,12 +1142,18 @@
       for (const n of colNodes) {
         n.x = startX + colIdx * colWidth;
         n.y = curY;
-        const approxH = n.collapsed
-          ? 64
-          : isTriggerNode(n) || isPromptNode(n)
-            ? 235
-            : 210;
-        curY += approxH + 34;
+        const measured = heightMap instanceof Map ? heightMap.get(n.id) : heightMap?.[n.id];
+        const approxH =
+          typeof measured === "number" && measured > 0
+            ? measured
+            : n.collapsed
+              ? 64
+              : n.type === "business"
+                ? 300
+                : isTriggerNode(n) || isPromptNode(n)
+                  ? 265
+                  : 245;
+        curY += approxH + 40;
       }
     }
 
