@@ -314,6 +314,32 @@ async fn open_login_browser(
     ))
 }
 
+pub(crate) async fn check_platform_login_with_state(
+    state: &AppState,
+    platform: &str,
+    business_id: Option<&str>,
+    profile_id: Option<&str>,
+) -> Result<platforms::PlatformAuthStatus, String> {
+    let plat = platforms::get_platform(platform)
+        .ok_or_else(|| format!("지원하지 않는 플랫폼입니다: {}", platform))?;
+    let env = check_env_async().await?;
+    let chrome_path = env
+        .chrome
+        .path
+        .ok_or_else(|| "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다. 설치 가이드에 따라 Chrome을 설치해 주세요.".to_string())?;
+    let profile_dir = env_check::profile_dir_for(business_id, profile_id);
+
+    let mut mgr = state.chrome.lock().await;
+    if let Some(port) = mgr.existing_port(&profile_dir).await {
+        return plat.check_login(port).await;
+    }
+
+    let ephemeral = cdp::EphemeralChrome::launch_headless(&chrome_path, &profile_dir).await?;
+    let res = plat.check_login(ephemeral.port).await;
+    ephemeral.close().await;
+    res
+}
+
 #[tauri::command]
 async fn check_platform_login(
     state: State<'_, AppState>,
@@ -321,26 +347,13 @@ async fn check_platform_login(
     business_id: Option<String>,
     profile_id: Option<String>,
 ) -> Result<platforms::PlatformAuthStatus, String> {
-    let plat = platforms::get_platform(&platform)
-        .ok_or_else(|| format!("지원하지 않는 플랫폼입니다: {}", platform))?;
-    let env = check_env_async().await?;
-    let chrome_path = env
-        .chrome
-        .path
-        .ok_or_else(|| "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다. 설치 가이드에 따라 Chrome을 설치해 주세요.".to_string())?;
-    let profile_dir = env_check::profile_dir_for(business_id.as_deref(), profile_id.as_deref());
-
-    let mut mgr = state.chrome.lock().await;
-    if let Some(port) = mgr.existing_port(&profile_dir).await {
-        return plat.check_login(port).await;
-    }
-
-    // No dedicated Chrome window is open: run a short-lived headless Chrome and close it
-    // cleanly so no empty `about:blank` window or remnant browser process is left behind.
-    let ephemeral = cdp::EphemeralChrome::launch_headless(&chrome_path, &profile_dir).await?;
-    let res = plat.check_login(ephemeral.port).await;
-    ephemeral.close().await;
-    res
+    check_platform_login_with_state(
+        &state,
+        &platform,
+        business_id.as_deref(),
+        profile_id.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1087,6 +1100,9 @@ async fn delete_business(
     };
 
     if !removed_agent_ids.is_empty() {
+        for aid in &removed_agent_ids {
+            agent::remove_agent_history_file(aid);
+        }
         let _sc_guard = state.scheduler_store_lock.lock().await;
         let ids_copy = removed_agent_ids.clone();
         let _ = tokio::task::spawn_blocking(move || {
@@ -1784,13 +1800,16 @@ pub fn update_tray_progress(
         let mut guard = state.tray_progress.lock().unwrap_or_else(|e| e.into_inner());
         guard.update(source, pct, label)
     };
-    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
-        #[cfg(target_os = "macos")]
-        let _ = tray.set_title(Some(title.as_deref().unwrap_or("")));
-        #[cfg(not(target_os = "macos"))]
-        let _ = title;
-        let _ = tray.set_tooltip(Some(tooltip));
-    }
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(tray) = app_handle.tray_by_id(MAIN_TRAY_ID) {
+            #[cfg(target_os = "macos")]
+            let _ = tray.set_title(Some(title.as_deref().unwrap_or("")));
+            #[cfg(not(target_os = "macos"))]
+            let _ = title;
+            let _ = tray.set_tooltip(Some(tooltip));
+        }
+    });
 }
 
 #[tauri::command]
@@ -2285,10 +2304,13 @@ async fn delete_content_agent(
     id: String,
 ) -> Result<agent::AgentStore, String> {
     let id_for_store = id.clone();
+    let id_for_hist = id.clone();
     let store = {
         let _guard = state.agent_store_lock.lock().await;
         tokio::task::spawn_blocking(move || {
-            agent::delete_agent_in(&env_check::agent_store_file_path(), &id_for_store)
+            let res = agent::delete_agent_in(&env_check::agent_store_file_path(), &id_for_store)?;
+            agent::remove_agent_history_file(&id_for_hist);
+            Ok::<_, String>(res)
         })
         .await
         .map_err(|e| format!("에이전트 삭제 작업 실패: {}", e))??
@@ -2364,7 +2386,7 @@ async fn run_content_agent_now(
     })?;
     run_cancellable(
         &state.cancel_gen,
-        agent::execute_agent_cycle_inner(&app, &agent_id, None, true),
+        Box::pin(agent::execute_agent_cycle_inner(&app, &agent_id, None, true)),
     )
     .await
 }
@@ -2381,7 +2403,11 @@ async fn run_content_agent_audit_now(
     })?;
     run_cancellable(
         &state.cancel_gen,
-        agent::run_due_audits_inner(&app, &agent_id, force_all.unwrap_or(true)),
+        Box::pin(agent::run_due_audits_inner(
+            &app,
+            &agent_id,
+            force_all.unwrap_or(true),
+        )),
     )
     .await
 }
@@ -2397,7 +2423,7 @@ async fn chat_with_content_agent(
     let paths = attached_image_paths.unwrap_or_default();
     run_cancellable(
         &state.cancel_gen,
-        agent::chat_with_agent(&app, &agent_id, &message, &paths),
+        Box::pin(agent::chat_with_agent(&app, &agent_id, &message, &paths)),
     )
     .await
 }
@@ -2412,7 +2438,9 @@ async fn approve_agent_inbox_publish(
 ) -> Result<agent::ContentAgent, String> {
     run_cancellable(
         &state.cancel_gen,
-        agent::approve_inbox_publish(&app, &agent_id, &inbox_id, &mode),
+        Box::pin(agent::approve_inbox_publish(
+            &app, &agent_id, &inbox_id, &mode,
+        )),
     )
     .await
 }
@@ -2430,7 +2458,7 @@ async fn respond_agent_inbox_item(
 ) -> Result<agent::ContentAgent, String> {
     run_cancellable(
         &state.cancel_gen,
-        agent::respond_inbox_item(
+        Box::pin(agent::respond_inbox_item(
             &app,
             &agent_id,
             &inbox_id,
@@ -2438,7 +2466,7 @@ async fn respond_agent_inbox_item(
             conversion_status.as_deref(),
             note.as_deref(),
             views,
-        ),
+        )),
     )
     .await
 }

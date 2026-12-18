@@ -7492,6 +7492,10 @@ listen("quality-store-updated", () => {
   void loadQualityDirectives();
 });
 
+listen("presets-updated", () => {
+  void loadInstructionPresets();
+});
+
 async function loadAgentNavBadge() {
   try {
     const snap = await invoke("load_agent_store");

@@ -182,6 +182,19 @@ pub fn agent_store_file_path() -> PathBuf {
     app_data_dir().join("agent_store.json")
 }
 
+/// Returns the directory where per-agent full conversation histories and rolling summaries are persisted.
+pub fn agent_history_dir_path() -> PathBuf {
+    app_data_dir().join("agent_histories")
+}
+
+/// Returns the file path where a specific agent's full conversation history is persisted.
+pub fn agent_history_file_path(agent_id: &str) -> PathBuf {
+    agent_history_dir_path().join(format!(
+        "{}.json",
+        crate::business::sanitize_business_id(agent_id)
+    ))
+}
+
 pub fn check_environment() -> EnvStatus {
     let os = current_os_name();
     let profile = dedicated_profile_dir();

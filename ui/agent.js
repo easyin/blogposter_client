@@ -35,6 +35,16 @@
     add_quality_directive: "개선 지침 추가",
     schedule_next_run: "다음 스케줄 예약",
     run_full_cycle: "자율 풀사이클 실행",
+    generate_images: "AI 이미지 생성",
+    manage_posts: "블로그 글 관리",
+    manage_cardnews: "카드뉴스 관리",
+    manage_scheduler: "스케줄러 제어",
+    manage_businesses: "업체 정보 관리",
+    manage_presets: "작성 지침 프리셋",
+    manage_trends: "트렌드 보관함 · 연동",
+    manage_quality: "품질 진단 · 지침 관리",
+    manage_app_settings: "앱 설정 · 로그인 점검",
+    navigate_app: "화면 이동",
   };
 
   function formatToolLabel(tool) {
@@ -215,6 +225,7 @@
     activeAgentId: null,
     draftThread: null, // Unsaved conversational thread when starting fresh
     attachedImages: [],
+    thumbCache: new Map(),
     drawerOpen: false,
     drawerTab: "settings",
     inboxCollapsed: false,
@@ -695,6 +706,61 @@
       card.appendChild(det);
     }
 
+    if (Array.isArray(tr.image_paths) && tr.image_paths.length > 0) {
+      const thumbsWrap = document.createElement("div");
+      thumbsWrap.className = "agent-tool-thumbs";
+      tr.image_paths.slice(0, 4).forEach((imgPath) => {
+        const item = document.createElement("div");
+        item.className = "agent-tool-thumb-item";
+
+        const imgEl = document.createElement("img");
+        imgEl.className = "agent-tool-thumb-img";
+        imgEl.alt = "생성 이미지";
+        const cached = agState.thumbCache.get(imgPath);
+        if (cached) {
+          imgEl.src = cached;
+        } else {
+          invoke("read_image_thumbnail", { path: imgPath })
+            .then((url) => {
+              if (url) {
+                agState.thumbCache.set(imgPath, url);
+                imgEl.src = url;
+              }
+            })
+            .catch(() => {});
+        }
+
+        const btnRow = document.createElement("div");
+        btnRow.className = "agent-tool-thumb-actions";
+
+        const blogBtn = document.createElement("button");
+        blogBtn.type = "button";
+        blogBtn.className = "btn btn-ghost btn-sm";
+        blogBtn.textContent = "블로그 첨부";
+        blogBtn.onclick = () => {
+          bridge.attachImageToBlog?.(imgPath, {
+            thumb: agState.thumbCache.get(imgPath) || "",
+          });
+          setStageTab?.("blog");
+        };
+
+        const cnRefBtn = document.createElement("button");
+        cnRefBtn.type = "button";
+        cnRefBtn.className = "btn btn-ghost btn-sm";
+        cnRefBtn.textContent = "카드뉴스 참고";
+        cnRefBtn.onclick = () => {
+          const added = bridge.attachImageToCardNews?.(imgPath, "");
+          setStageTab?.("cardnews");
+          if (added) showToast?.("카드뉴스 참고 이미지에 추가했습니다.");
+        };
+
+        btnRow.append(blogBtn, cnRefBtn);
+        item.append(imgEl, btnRow);
+        thumbsWrap.appendChild(item);
+      });
+      card.appendChild(thumbsWrap);
+    }
+
     const actions = document.createElement("div");
     actions.className = "agent-tool-card-actions";
 
@@ -747,6 +813,18 @@
       audBtn.textContent = "품질 진단 상세";
       audBtn.onclick = () => bridge.openQualityAudit?.(tr.audit_id);
       actions.appendChild(audBtn);
+    }
+
+    if (tr.job_id) {
+      const jobBtn = document.createElement("button");
+      jobBtn.type = "button";
+      jobBtn.className = "btn btn-secondary btn-sm";
+      jobBtn.textContent = "스케줄러에서 보기";
+      jobBtn.onclick = () => {
+        setStageTab?.("scheduler");
+        window.SchedulerStudio?.focusJob?.(tr.job_id);
+      };
+      actions.appendChild(jobBtn);
     }
 
     if (tr.next_run_at) {
@@ -873,6 +951,9 @@
       produce_cardnews: "카드뉴스 제작",
       publish: "발행/업로드",
       schedule: "스케줄 예약",
+      reflect: "결과 검토 · 다음 판단",
+      images: "이미지 생성",
+      scheduler: "스케줄러 작업",
     };
     if (els.progPhase) els.progPhase.textContent = phaseMap[p?.phase] || "처리 중";
     if (els.progStage) {

@@ -25,6 +25,16 @@ test("agent.js parses cleanly and exports AgentPure helpers", () => {
 test("formatToolLabel & formatAutonomyLabel format known keys and fallback gracefully", () => {
   assert.equal(pure.formatToolLabel("create_or_update_business"), "업체정보 등록 · 연결");
   assert.equal(pure.formatToolLabel("generate_cardnews"), "카드뉴스 제작");
+  assert.equal(pure.formatToolLabel("generate_images"), "AI 이미지 생성");
+  assert.equal(pure.formatToolLabel("manage_posts"), "블로그 글 관리");
+  assert.equal(pure.formatToolLabel("manage_cardnews"), "카드뉴스 관리");
+  assert.equal(pure.formatToolLabel("manage_scheduler"), "스케줄러 제어");
+  assert.equal(pure.formatToolLabel("manage_businesses"), "업체 정보 관리");
+  assert.equal(pure.formatToolLabel("manage_presets"), "작성 지침 프리셋");
+  assert.equal(pure.formatToolLabel("manage_trends"), "트렌드 보관함 · 연동");
+  assert.equal(pure.formatToolLabel("manage_quality"), "품질 진단 · 지침 관리");
+  assert.equal(pure.formatToolLabel("manage_app_settings"), "앱 설정 · 로그인 점검");
+  assert.equal(pure.formatToolLabel("navigate_app"), "화면 이동");
   assert.equal(pure.formatToolLabel("custom_unknown_tool"), "custom_unknown_tool");
 
   assert.equal(pure.formatAutonomyLabel("approval"), "승인 후 발행");

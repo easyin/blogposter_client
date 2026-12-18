@@ -1,7 +1,8 @@
-use crate::business::{load_businesses_from, BusinessProfile};
+use crate::business::{delete_business_in, load_businesses_from, upsert_business_in, BusinessProfile};
 use crate::cardnews::{
-    load_cardnews_config_from, load_decks_from, review_cardnews_consistency, upsert_deck_in,
-    CardNewsDeck,
+    delete_deck_in, export_cardnews_files_to, generate_cardnews_slides, load_cardnews_config_from,
+    load_decks_from, review_cardnews_consistency, upsert_deck_in, CardNewsDeck, ExportFilePayload,
+    GenerateCardSlidesRequest,
 };
 use crate::cdp;
 use crate::env_check;
@@ -9,18 +10,23 @@ use crate::gemini::{
     build_cli_args, classify_cli_failure, extract_json_object, run_agy_print_command,
     strip_code_fences,
 };
+use crate::image_gen;
 use crate::platforms::{PublishMode, Visibility};
 use crate::quality::{
-    self, apply_suggested_directives_in, collect_metrics_on_port, evaluate_quality_with_ai,
-    load_quality_store_from, normalize_category, normalize_channel, normalize_platform,
-    strip_html_to_excerpt, upsert_audit_in, upsert_directive_in, QualityAudit, QualityDirective,
-    SuggestedDirective,
+    self, apply_suggested_directives_in, collect_metrics_on_port, delete_audit_in,
+    delete_directive_in, evaluate_quality_with_ai, load_quality_store_from, normalize_category,
+    normalize_channel, normalize_platform, strip_html_to_excerpt, toggle_directive_in,
+    upsert_audit_in, upsert_directive_in, QualityAudit, QualityDirective, SuggestedDirective,
 };
 use crate::scheduler::{
-    self, BlogJobConfig, CardNewsJobConfig, RunningJobInfo, ScheduleActionKind, UploadJobConfig,
+    self, BlogJobConfig, CardNewsJobConfig, RunningJobInfo, ScheduleActionKind, ScheduleJob,
+    UploadJobConfig,
 };
 use crate::trend::{self, TrendAnalyzeRequest, TrendReport};
-use crate::{load_posts_from, load_presets_from, set_post_confirmed_in, AppState, SavedPost};
+use crate::{
+    delete_post_in, load_posts_from, load_presets_from, save_presets_to, set_post_confirmed_in,
+    upsert_post_in, AppState, InstructionPreset, SavedPost,
+};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Local, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,7 +37,10 @@ use tauri::{Emitter, Manager};
 
 const AGY_AGENT_TIMEOUT_SECS: u64 = 140;
 const MAX_AGENT_RUNS: usize = 50;
-const MAX_AGENT_MESSAGES: usize = 60;
+const MAX_AGENT_MESSAGES: usize = 40;
+const MAX_HISTORY_MESSAGES: usize = 200;
+const MAX_REACT_STEPS: usize = 4;
+const MAX_TOTAL_TOOLS: usize = 10;
 const MAX_AGENT_INBOX: usize = 80;
 const AUDIT_COOLDOWN_MS: i64 = 12 * 3_600_000;
 
@@ -284,6 +293,10 @@ pub struct AgentToolResult {
     pub url: Option<String>,
     #[serde(default)]
     pub next_run_at: Option<i64>,
+    #[serde(default)]
+    pub image_paths: Vec<String>,
+    #[serde(default)]
+    pub job_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -476,6 +489,19 @@ pub struct AgentToolCall {
     pub args: Value,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct AgentConversationLog {
+    pub agent_id: String,
+    #[serde(default)]
+    pub rolling_summary: String,
+    #[serde(default)]
+    pub archived_count: usize,
+    #[serde(default)]
+    pub messages: Vec<AgentMessage>,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct AgentChatReply {
     #[serde(default)]
@@ -494,6 +520,8 @@ pub struct AgentChatReply {
     pub directive_channel: Option<String>,
     #[serde(default)]
     pub suggest_run_now: bool,
+    #[serde(default)]
+    pub done: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -765,6 +793,135 @@ pub fn remove_agents_for_business_in(path: &Path, business_id: &str) -> Result<V
         save_agent_store_to(path, &store)?;
     }
     Ok(removed_ids)
+}
+
+pub fn load_agent_history_from(path: &Path, agent_id: &str) -> Result<AgentConversationLog, String> {
+    if !path.exists() {
+        return Ok(AgentConversationLog {
+            agent_id: agent_id.to_string(),
+            ..Default::default()
+        });
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("대화 기록 파일을 읽지 못했습니다: {}", e))?;
+    if raw.trim().is_empty() {
+        return Ok(AgentConversationLog {
+            agent_id: agent_id.to_string(),
+            ..Default::default()
+        });
+    }
+    let mut log: AgentConversationLog =
+        serde_json::from_str(&raw).map_err(|e| format!("대화 기록 JSON 파싱 실패: {}", e))?;
+    if log.agent_id.trim().is_empty() {
+        log.agent_id = agent_id.to_string();
+    }
+    Ok(log)
+}
+
+pub fn save_agent_history_to(path: &Path, log: &AgentConversationLog) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("대화 기록 폴더 생성 실패: {}", e))?;
+    }
+    let json = serde_json::to_string_pretty(log)
+        .map_err(|e| format!("대화 기록 직렬화 실패: {}", e))?;
+    let tmp_path = path.with_extension("json.tmp");
+    std::fs::write(&tmp_path, json)
+        .map_err(|e| format!("대화 기록 임시 파일 저장 실패: {}", e))?;
+    std::fs::rename(&tmp_path, path)
+        .map_err(|e| format!("대화 기록 파일 저장 실패: {}", e))
+}
+
+fn summarize_evicted_message(m: &AgentMessage) -> String {
+    let who = if m.role == "user" { "사용자" } else { "에이전트" };
+    let clean_text: String = m
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(160)
+        .collect();
+    let mut extras = Vec::new();
+    if !m.actions_summary.is_empty() {
+        extras.push(format!("실행:[{}]", m.actions_summary.join(", ")));
+    }
+    for tr in &m.tool_results {
+        let mut ids = Vec::new();
+        if let Some(ref pid) = tr.post_id {
+            ids.push(format!("post={}", pid));
+        }
+        if let Some(ref did) = tr.deck_id {
+            ids.push(format!("deck={}", did));
+        }
+        if let Some(ref tid) = tr.trend_report_id {
+            ids.push(format!("trend={}", tid));
+        }
+        if let Some(ref aid) = tr.audit_id {
+            ids.push(format!("audit={}", aid));
+        }
+        if let Some(ref jid) = tr.job_id {
+            ids.push(format!("job={}", jid));
+        }
+        if !tr.image_paths.is_empty() {
+            ids.push(format!("imgs={}", tr.image_paths.len()));
+        }
+        if ids.is_empty() {
+            extras.push(format!("{}:{}", tr.tool, tr.status));
+        } else {
+            extras.push(format!("{}:{}({})", tr.tool, tr.status, ids.join(",")));
+        }
+    }
+    if extras.is_empty() {
+        format!("- {}: {}", who, clean_text)
+    } else {
+        format!("- {}: {} [{}]", who, clean_text, extras.join(" | "))
+    }
+}
+
+pub fn compact_conversation_log(log: &mut AgentConversationLog, max_recent: usize) {
+    let keep = max_recent.max(1);
+    if log.messages.len() <= keep {
+        return;
+    }
+    let overflow = log.messages.len() - keep;
+    let evicted: Vec<AgentMessage> = log.messages.drain(0..overflow).collect();
+    log.archived_count = log.archived_count.saturating_add(evicted.len());
+
+    let mut lines: Vec<String> = if log.rolling_summary.trim().is_empty() {
+        Vec::new()
+    } else {
+        log.rolling_summary
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    for msg in &evicted {
+        lines.push(summarize_evicted_message(msg));
+    }
+
+    // Keep newest lines within ~2,400 chars so the summary stays informative without bloating prompts.
+    let mut kept_rev: Vec<String> = Vec::new();
+    let mut chars_acc = 0usize;
+    for line in lines.into_iter().rev() {
+        let len = line.chars().count();
+        if !kept_rev.is_empty() && chars_acc + len + 1 > 2400 {
+            break;
+        }
+        chars_acc += len + 1;
+        kept_rev.push(line);
+    }
+    kept_rev.reverse();
+    log.rolling_summary = kept_rev.join("\n");
+}
+
+pub fn remove_agent_history_file(agent_id: &str) {
+    let path = env_check::agent_history_file_path(agent_id);
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 pub fn sync_tracked_posts_from_saved_posts(agent: &mut ContentAgent, posts: &[SavedPost]) -> usize {
@@ -1329,6 +1486,175 @@ pub fn parse_cycle_plan_json(raw: &str) -> Result<AgentCyclePlan, String> {
     })
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct GlobalAppContext {
+    pub businesses: Vec<BusinessProfile>,
+    pub presets: Vec<InstructionPreset>,
+    pub scheduler_enabled: bool,
+    pub scheduler_jobs: Vec<ScheduleJob>,
+    pub recent_posts: Vec<SavedPost>,
+    pub recent_decks: Vec<CardNewsDeck>,
+    pub recent_trends: Vec<TrendReport>,
+    pub image_provider: String,
+    pub has_deapi_key: bool,
+    pub has_kie_key: bool,
+    pub has_naver_keys: bool,
+}
+
+fn load_global_app_context_sync(business_id: &str) -> GlobalAppContext {
+    let businesses = load_businesses_from(&env_check::businesses_file_path()).unwrap_or_default();
+    let presets = load_presets_from(&env_check::presets_file_path()).unwrap_or_default();
+    let sched_store =
+        scheduler::load_scheduler_store_from(&env_check::scheduler_file_path()).unwrap_or_default();
+    let all_posts = load_posts_from(&env_check::posts_file_path()).unwrap_or_default();
+    let all_decks = load_decks_from(&env_check::cardnews_decks_file_path()).unwrap_or_default();
+    let all_trends =
+        trend::load_trend_reports_from(&env_check::trend_reports_file_path()).unwrap_or_default();
+    let img_settings =
+        image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+            .unwrap_or_default();
+    let trend_settings =
+        trend::load_trend_settings_from(&env_check::trend_settings_file_path()).unwrap_or_default();
+
+    let bid = business_id.trim();
+    let recent_posts = if bid.is_empty() {
+        all_posts.into_iter().take(6).collect()
+    } else {
+        let mut filtered: Vec<SavedPost> = all_posts
+            .iter()
+            .filter(|p| p.business_id.as_deref() == Some(bid))
+            .take(6)
+            .cloned()
+            .collect();
+        if filtered.is_empty() {
+            filtered = all_posts.into_iter().take(5).collect();
+        }
+        filtered
+    };
+    let recent_decks = if bid.is_empty() {
+        all_decks.into_iter().take(5).collect()
+    } else {
+        let mut filtered: Vec<CardNewsDeck> = all_decks
+            .iter()
+            .filter(|d| d.business_id.as_deref() == Some(bid))
+            .take(5)
+            .cloned()
+            .collect();
+        if filtered.is_empty() {
+            filtered = all_decks.into_iter().take(4).collect();
+        }
+        filtered
+    };
+    let recent_trends = if bid.is_empty() {
+        all_trends.into_iter().take(4).collect()
+    } else {
+        let mut filtered: Vec<TrendReport> = all_trends
+            .iter()
+            .filter(|r| r.business_id.as_deref() == Some(bid))
+            .take(4)
+            .cloned()
+            .collect();
+        if filtered.is_empty() {
+            filtered = all_trends.into_iter().take(3).collect();
+        }
+        filtered
+    };
+
+    GlobalAppContext {
+        businesses,
+        presets,
+        scheduler_enabled: sched_store.enabled,
+        scheduler_jobs: sched_store.jobs,
+        recent_posts,
+        recent_decks,
+        recent_trends,
+        image_provider: img_settings
+            .provider
+            .clone()
+            .unwrap_or_else(|| "deapi".to_string()),
+        has_deapi_key: !img_settings.deapi_api_key.trim().is_empty(),
+        has_kie_key: !img_settings.kie_api_key.trim().is_empty(),
+        has_naver_keys: !trend_settings.naver_client_id.trim().is_empty()
+            || !trend_settings.naver_ad_api_key.trim().is_empty(),
+    }
+}
+
+fn format_tool_result_brief(tr: &AgentToolResult) -> String {
+    let mut refs = Vec::new();
+    if let Some(ref pid) = tr.post_id {
+        refs.push(format!("post_id={}", pid));
+    }
+    if let Some(ref did) = tr.deck_id {
+        refs.push(format!("deck_id={}", did));
+    }
+    if let Some(ref tid) = tr.trend_report_id {
+        refs.push(format!("trend_report_id={}", tid));
+    }
+    if let Some(ref aid) = tr.audit_id {
+        refs.push(format!("audit_id={}", aid));
+    }
+    if let Some(ref jid) = tr.job_id {
+        refs.push(format!("job_id={}", jid));
+    }
+    if let Some(ref url) = tr.url {
+        refs.push(format!("url={}", url));
+    }
+    if !tr.image_paths.is_empty() {
+        refs.push(format!("images={}장", tr.image_paths.len()));
+    }
+    if refs.is_empty() {
+        format!("{}({}): {}", tr.tool, tr.status, tr.title)
+    } else {
+        format!("{}({}): {} [{}]", tr.tool, tr.status, tr.title, refs.join(", "))
+    }
+}
+
+const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한 턴에 최대 6개까지 순서대로 실행)]
+1. create_or_update_business: {"name": "업체명", "category": "업종", "description": "상세소개"} — 업체 신규 등록/수정 및 에이전트 연결 (첨부 사진 자동 포함)
+2. update_agent_config: {"autonomy_mode": "approval|draft_auto|full_auto", "enable_blog": true, "enable_cardnews": true, "blog_platform": "naver|tistory", "blog_url": "주소", "blog_image_count": 2, "cardnews_mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "cardnews_slide_count": 6, "min_interval_hours": 24, "max_interval_hours": 168, "preferred_time": "10:00", "active_weekdays": [1,2,3,4,5], "goal": "목표", "brand_voice": "말투", "enabled": true} (변경할 키만 포함)
+3. analyze_trend: {"prompt": "트렌드 분석 주제", "manual_keywords": ["키워드1"], "range": "3m"}
+4. generate_blog_post: {"topic": "블로그 글 주제", "instructions": "추가 작성 지침", "auto_publish": false}
+5. generate_cardnews: {"topic": "카드뉴스 주제/스토리", "instructions": "추가 지침", "mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "slide_count": 6}
+6. publish_blog_post: {"post_id": "생략 시 최근 글", "mode": "publish|draft"}
+7. audit_performance: {"force_all": true} — 추적 중인 게시물 지표 수집 + AI 성과 진단 + 지침 도출
+8. record_feedback: {"audit_id": "생략 시 최근 진단", "views": 500, "conversion_status": "yes|no", "note": "메모"} — 사용자가 알려준 조회수/문의전환 반영 및 재평가
+9. register_tracked_url: {"url": "https://...", "title": "제목", "channel": "blog|sns"}
+10. add_quality_directive: {"channel": "blog|sns", "category": "title_thumbnail|content_quality|conversion_cta|event_promo|keep_strength|custom", "rule_text": "명령형 지침", "reason": "근거"}
+11. schedule_next_run: {"delay_hours": 48, "time_hhmm": "10:00", "weekdays": [1,2,3,4,5], "next_focus_preview": "다음 예고", "reason": "이유"}
+12. run_full_cycle: {} — 성과점검 → 트렌드 → 전략 → 블로그/카드뉴스 제작 → 발행/승인 → 다음 스케줄까지 전체 1사이클 실행
+13. generate_images: {"prompts": ["이미지 프롬프트1", "프롬프트2"], "aspect_ratio": "1:1|4:5|16:9|3:4|4:3|9:16", "provider": "deapi|kie(생략 시 설정값)", "attach_to_post_id": "선택: 생성 후 블로그 글에 첨부"} — AI 단일/배치 이미지 생성
+14. manage_posts: {"action": "list|get|update|confirm|delete", "post_id": "대상 ID", "title": "제목", "html": "본문HTML", "tags": ["태그"], "confirmed": true, "limit": 10} — 저장된 블로그 글 조회·수정·확정·삭제
+15. manage_cardnews: {"action": "list|get|delete|review_consistency|regenerate_slides|export", "deck_id": "덱 ID", "slide_indices": [0, 2], "fix_hints": {"0": "수정지침"}, "export_dir": "생략 시 ~/Downloads"} — 카드뉴스 목록/상세/삭제/일관성 검수/슬라이드 재생성/파일 내보내기
+16. manage_scheduler: {"action": "list|create|update|toggle|delete|run_now|toggle_global", "job_id": "작업 ID", "name": "작업명", "job_action": "generate_blog|generate_cardnews|generate_and_upload_blog|upload_confirmed_blog|analyze_trend|run_content_agent", "topic": "주제", "custom_prompt": "추가 프롬프트", "fixed_time": "09:00", "weekdays": [1,2,3,4,5], "interval_days": 1, "enabled": true} — 예약 스케줄 작업 전체 제어
+17. manage_businesses: {"action": "list|switch|update|delete", "business_id": "업체 ID", "name": "업체명", "category": "업종", "description": "소개"} — 등록된 업체 조회·전환·수정·삭제
+18. manage_presets: {"action": "list|create|update|delete", "preset_id": "프리셋 ID", "name": "이름", "text": "지침 본문", "business_id": "생략 시 공용"} — 작성 지침 프리셋 조회·생성·수정·삭제
+19. manage_trends: {"action": "list|get|delete|queue_to_scheduler", "report_id": "리포트 ID", "job_id": "생략 시 새 큐 작업 생성", "limit": 5} — 트렌드 리포트 조회·삭제 및 추천 주제를 스케줄러 큐로 연결
+20. manage_quality: {"action": "list_audits|list_directives|toggle_directive|delete_directive|delete_audit", "id": "대상 ID", "active": true} — 성과 진단 및 품질 지침 조회·토글·삭제
+21. manage_app_settings: {"action": "get_status|update_image_settings|update_agent_model|check_login", "image_provider": "deapi|kie", "deapi_model": "모델ID", "kie_model": "모델ID", "text_model": "텍스트모델ID", "platform": "naver|tistory", "profile_id": "선택"} — API 연동 상태 확인(비밀키 비노출), 모델 변경, 블로그 로그인 상태 점검
+22. navigate_app: {"tab": "blog|trend|quality|cardnews|single-image|business|scheduler|agent|settings", "post_id": "선택", "deck_id": "선택", "report_id": "선택", "audit_id": "선택"} — 앱 화면 탭 전환 또는 설정 창 열기
+
+규칙:
+- 단순 질문/아이디어 논의에는 `tool_calls: []`, `"done": true`로 답만 하세요.
+- 조회/점검 도구(`list`/`get`/`get_status`/`check_login`)를 호출해 실제 데이터를 확인한 뒤 다음 판단이나 실행을 이어가려면 `"done": false`로 설정하세요. 그러면 다음 ReAct 단계에서 도구 실행 결과를 받아 후속 작업이나 정확한 최종 답변을 작성할 수 있습니다.
+- 업체가 미연결인데 사용자가 업체 정보를 주면 `create_or_update_business`를 먼저 호출하고, 필요 시 이어서 요청한 작업을 실행하세요.
+- 여러 기능을 유기적으로 연결해 처리할 수 있습니다(예: 트렌드 분석 → 블로그/카드뉴스 제작 → 스케줄 예약 → 화면 이동).
+- 중요: 외부 CLI 도구를 호출하지 말고 아래 JSON 객체 1개만 출력하세요.
+
+출력 JSON 스키마:
+{
+  "reply": "사용자에게 전하는 명확하고 실무적인 한국어 답변",
+  "tool_calls": [
+    {"tool": "도구명", "args": {}}
+  ],
+  "done": true,
+  "suggested_followups": ["사용자가 이어서 누를 만한 후속 프롬프트 2~3개"],
+  "add_pending_request": null,
+  "update_goal": null,
+  "add_directive": null,
+  "directive_channel": null,
+  "suggest_run_now": false
+}"#;
+
 pub fn build_chat_prompt(
     agent: &ContentAgent,
     biz: Option<&BusinessProfile>,
@@ -1337,11 +1663,14 @@ pub fn build_chat_prompt(
     attached_images: &[String],
     recent_posts: &[SavedPost],
     recent_decks: &[CardNewsDeck],
+    history_summary: &str,
+    history_messages: &[AgentMessage],
+    app_ctx: &GlobalAppContext,
     user_message: &str,
 ) -> String {
     let mut p = String::new();
-    p.push_str("당신은 업체의 콘텐츠(업체등록·트렌드분석·블로그·카드뉴스·발행·성과분석·개선·스케줄)를 대화형으로 총괄 실행하는 AI 매니저입니다.\n");
-    p.push_str("사용자의 프롬프트를 이해해 친절하고 구체적으로 답변하고, 실제로 실행해야 할 도구(`tool_calls`)가 있으면 아래 도구 목록에서 선택해 JSON으로 반환하세요.\n\n");
+    p.push_str("당신은 BlogPoster 프로그램의 모든 기능(업체관리·트렌드분석·블로그·카드뉴스·이미지생성·발행·성과분석·품질지침·프리셋·스케줄러·설정·화면이동)을 유기적으로 연결·통제하는 AI 총괄 매니저입니다.\n");
+    p.push_str("사용자의 요청을 이해해 친절하고 구체적으로 답변하고, 필요한 도구(`tool_calls`)가 있으면 아래 22개 도구 중에서 선택해 JSON으로 반환하세요.\n\n");
 
     if let Some(b) = biz {
         p.push_str(&format!("[연결된 업체] id={}, 이름=\"{}\", 업종=\"{}\"\n", b.id, b.name.trim(), b.category.trim()));
@@ -1351,7 +1680,7 @@ pub fn build_chat_prompt(
         }
         p.push_str(&format!("- 등록 참고 사진: {}장\n", b.images.len()));
     } else {
-        p.push_str("[연결된 업체] 아직 없음 (사용자가 업체 정보를 알려주면 `create_or_update_business` 도구를 먼저 호출하세요)\n");
+        p.push_str("[연결된 업체] 아직 없음 (사용자가 업체 정보를 알려주거나 기존 업체 전환을 원하면 `create_or_update_business` 또는 `manage_businesses`를 호출하세요)\n");
     }
 
     p.push_str(&format!(
@@ -1376,7 +1705,7 @@ pub fn build_chat_prompt(
     }
     if let Some(tr) = latest_trend {
         let kws: Vec<String> = tr.keywords.iter().take(5).map(|k| k.keyword.clone()).collect();
-        p.push_str(&format!("- 최근 트렌드: {} (핵심 키워드: {})\n", tr.title.trim(), kws.join(", ")));
+        p.push_str(&format!("- 최근 트렌드(id={}): {} (핵심 키워드: {})\n", tr.id, tr.title.trim(), kws.join(", ")));
     }
     if !recent_audits.is_empty() {
         p.push_str("- 최근 성과/진단:\n");
@@ -1388,67 +1717,174 @@ pub fn build_chat_prompt(
             ));
         }
     }
-    if !recent_posts.is_empty() {
+
+    let posts_src = if recent_posts.is_empty() {
+        &app_ctx.recent_posts
+    } else {
+        recent_posts
+    };
+    if !posts_src.is_empty() {
         p.push_str("- 최근 블로그 글:\n");
-        for post in recent_posts.iter().take(4) {
+        for post in posts_src.iter().take(6) {
             let uploaded = !post.uploads.is_empty();
-            p.push_str(&format!("  * id={} | \"{}\" (업로드={})\n", post.id, post.title.trim(), uploaded));
+            p.push_str(&format!(
+                "  * id={} | \"{}\" (확정={}, 업로드={})\n",
+                post.id, post.title.trim(), post.confirmed, uploaded
+            ));
         }
     }
-    if !recent_decks.is_empty() {
+
+    let decks_src = if recent_decks.is_empty() {
+        &app_ctx.recent_decks
+    } else {
+        recent_decks
+    };
+    if !decks_src.is_empty() {
         p.push_str("- 최근 카드뉴스:\n");
-        for d in recent_decks.iter().take(3) {
+        for d in decks_src.iter().take(5) {
             p.push_str(&format!("  * id={} | \"{}\" ({}장)\n", d.id, d.title.trim(), d.slides.len()));
         }
     }
+
+    p.push_str("\n[앱 전체 현황]\n");
+    if app_ctx.businesses.is_empty() {
+        p.push_str("- 등록 업체: 없음\n");
+    } else {
+        let biz_list: Vec<String> = app_ctx
+            .businesses
+            .iter()
+            .take(8)
+            .map(|b| format!("{} (id={}, {})", b.name.trim(), b.id, b.category.trim()))
+            .collect();
+        p.push_str(&format!("- 전체 업체({}개): {}\n", app_ctx.businesses.len(), biz_list.join(", ")));
+    }
+    if !app_ctx.presets.is_empty() {
+        let pr_list: Vec<String> = app_ctx
+            .presets
+            .iter()
+            .take(6)
+            .map(|pr| format!("{} (id={})", pr.name.trim(), pr.id))
+            .collect();
+        p.push_str(&format!("- 지침 프리셋({}개): {}\n", app_ctx.presets.len(), pr_list.join(", ")));
+    }
+    let active_jobs = app_ctx.scheduler_jobs.iter().filter(|j| j.enabled).count();
+    p.push_str(&format!(
+        "- 스케줄러: 전역활성={}, 총 작업 {}개(활성 {}개)\n",
+        app_ctx.scheduler_enabled,
+        app_ctx.scheduler_jobs.len(),
+        active_jobs
+    ));
+    for job in app_ctx.scheduler_jobs.iter().take(5) {
+        p.push_str(&format!(
+            "  * job_id={} | \"{}\" (활성={})\n",
+            job.id, job.name.trim(), job.enabled
+        ));
+    }
+    if !app_ctx.recent_trends.is_empty() {
+        let tr_list: Vec<String> = app_ctx
+            .recent_trends
+            .iter()
+            .take(3)
+            .map(|r| format!("{} (id={})", r.title.trim(), r.id))
+            .collect();
+        p.push_str(&format!("- 저장된 트렌드 리포트: {}\n", tr_list.join(", ")));
+    }
+    p.push_str(&format!(
+        "- API 연동 상태: 이미지공급자={}, deAPI키={}, Kie키={}, 네이버트렌드키={}\n",
+        app_ctx.image_provider,
+        if app_ctx.has_deapi_key { "연동됨" } else { "미설정" },
+        if app_ctx.has_kie_key { "연동됨" } else { "미설정" },
+        if app_ctx.has_naver_keys { "연동됨" } else { "미설정" },
+    ));
+
     if !attached_images.is_empty() {
         p.push_str(&format!("- 이번 메시지에 첨부된 이미지 {}장 (업체 사진으로 자동 등록 가능)\n", attached_images.len()));
     }
-    if !agent.messages.is_empty() {
+
+    if !history_summary.trim().is_empty() {
+        p.push_str("\n[누적 대화 요약]\n");
+        p.push_str(history_summary.trim());
+        p.push('\n');
+    }
+
+    let msgs_for_prompt = if history_messages.is_empty() {
+        &agent.messages
+    } else {
+        history_messages
+    };
+    if !msgs_for_prompt.is_empty() {
         p.push_str("\n[최근 대화]\n");
-        for m in agent.messages.iter().rev().take(8).rev() {
+        for m in msgs_for_prompt.iter().rev().take(20).rev() {
             let who = if m.role == "user" { "사용자" } else { "에이전트" };
-            let txt: String = m.text.trim().chars().take(220).collect();
+            let txt: String = m.text.trim().chars().take(1200).collect();
             p.push_str(&format!("- {}: {}\n", who, txt));
+            if !m.actions_summary.is_empty() {
+                p.push_str(&format!("  · 실행: {}\n", m.actions_summary.join(" / ")));
+            }
+            if !m.tool_results.is_empty() {
+                let tr_lines: Vec<String> = m
+                    .tool_results
+                    .iter()
+                    .take(6)
+                    .map(format_tool_result_brief)
+                    .collect();
+                p.push_str(&format!("  · 도구결과: {}\n", tr_lines.join(" ; ")));
+            }
         }
     }
 
     p.push_str(&format!("\n[이번 사용자 프롬프트]\n{}\n\n", user_message.trim()));
-    p.push_str(
-        r#"[사용 가능한 도구 목록 (최대 4개까지 순서대로 실행)]
-1. create_or_update_business: {"name": "업체명", "category": "업종", "description": "상세소개"} — 업체 신규 등록/수정 및 에이전트 연결 (첨부 사진 자동 포함)
-2. update_agent_config: {"autonomy_mode": "approval|draft_auto|full_auto", "enable_blog": true, "enable_cardnews": true, "blog_platform": "naver|tistory", "blog_url": "주소", "blog_image_count": 2, "cardnews_mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "cardnews_slide_count": 6, "min_interval_hours": 24, "max_interval_hours": 168, "preferred_time": "10:00", "active_weekdays": [1,2,3,4,5], "goal": "목표", "brand_voice": "말투", "enabled": true} (변경할 키만 포함)
-3. analyze_trend: {"prompt": "트렌드 분석 주제", "manual_keywords": ["키워드1"], "range": "3m"}
-4. generate_blog_post: {"topic": "블로그 글 주제", "instructions": "추가 작성 지침", "auto_publish": false}
-5. generate_cardnews: {"topic": "카드뉴스 주제/스토리", "instructions": "추가 지침", "mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "slide_count": 6}
-6. publish_blog_post: {"post_id": "생략 시 최근 글", "mode": "publish|draft"}
-7. audit_performance: {"force_all": true} — 추적 중인 게시물 지표 수집 + AI 성과 진단 + 지침 도출
-8. record_feedback: {"audit_id": "생략 시 최근 진단", "views": 500, "conversion_status": "yes|no", "note": "메모"} — 사용자가 알려준 조회수/문의전환 반영 및 재평가
-9. register_tracked_url: {"url": "https://...", "title": "제목", "channel": "blog|sns"}
-10. add_quality_directive: {"channel": "blog|sns", "category": "title_thumbnail|content_quality|conversion_cta|event_promo|keep_strength|custom", "rule_text": "명령형 지침", "reason": "근거"}
-11. schedule_next_run: {"delay_hours": 48, "time_hhmm": "10:00", "weekdays": [1,2,3,4,5], "next_focus_preview": "다음 예고", "reason": "이유"}
-12. run_full_cycle: {} — 성과점검 → 트렌드 → 전략 → 블로그/카드뉴스 제작 → 발행/승인 → 다음 스케줄까지 전체 1사이클 실행
-
-규칙:
-- 단순 질문/아이디어 논의에는 `tool_calls: []`로 답만 하세요. 사용자가 실행·등록·제작·분석·변경·피드백을 요청할 때만 알맞은 도구를 넣으세요.
-- 업체가 미연결인데 사용자가 업체 정보를 주면 `create_or_update_business`를 첫 번째 도구로 넣고, 이어서 요청한 작업(트렌드·생성·풀사이클 등)을 함께 넣으세요.
-- 중요: 외부 CLI 도구를 호출하지 말고 아래 JSON 객체 1개만 출력하세요.
-
-출력 JSON 스키마:
-{
-  "reply": "사용자에게 전하는 명확하고 실무적인 한국어 답변 (실행할 작업 안내 또는 질문 답변)",
-  "tool_calls": [
-    {"tool": "도구명", "args": {}}
-  ],
-  "suggested_followups": ["사용자가 이어서 누를 만한 후속 프롬프트 2~3개"],
-  "add_pending_request": null,
-  "update_goal": null,
-  "add_directive": null,
-  "directive_channel": null,
-  "suggest_run_now": false
+    p.push_str(TOOL_CATALOG_PROMPT);
+    p.push('\n');
+    p
 }
-"#,
-    );
+
+pub fn build_react_followup_prompt(
+    agent: &ContentAgent,
+    user_message: &str,
+    step: usize,
+    max_steps: usize,
+    accumulated_results: &[AgentToolResult],
+) -> String {
+    let mut p = String::new();
+    p.push_str(&format!(
+        "당신은 BlogPoster AI 총괄 매니저입니다. 현재 멀티스텝 ReAct 추론 중입니다 (완료 단계 {}/{}).\n",
+        step, max_steps
+    ));
+    p.push_str(&format!(
+        "[에이전트 상태] 이름=\"{}\", 연결업체ID=\"{}\", 자율성={}\n",
+        agent.name,
+        if agent.business_id.is_empty() { "없음" } else { agent.business_id.as_str() },
+        agent.config.autonomy_mode
+    ));
+    p.push_str(&format!("\n[원래 사용자 요청]\n{}\n", user_message.trim()));
+
+    p.push_str("\n[지금까지 실행한 도구 결과]\n");
+    if accumulated_results.is_empty() {
+        p.push_str("- 없음\n");
+    } else {
+        for (idx, tr) in accumulated_results.iter().enumerate() {
+            let det: String = tr.detail.trim().chars().take(700).collect();
+            p.push_str(&format!(
+                "{}. [{}] {} — {}\n   세부: {}\n",
+                idx + 1,
+                tr.status,
+                format_tool_result_brief(tr),
+                tr.title,
+                det
+            ));
+            if !tr.image_paths.is_empty() {
+                p.push_str(&format!("   이미지경로: {}\n", tr.image_paths.join(", ")));
+            }
+        }
+    }
+
+    p.push_str("\n지시:\n");
+    p.push_str("- 위 실제 도구 실행 결과(ID, 오류, 목록, 생성 결과)를 근거로 판단하세요.\n");
+    p.push_str("- 추가 작업이 필요하면 다음 `tool_calls`를 넣고 `\"done\": false`로 반환하세요.\n");
+    p.push_str("- 모든 작업이 끝났거나 오류 안내/최종 보고만 남았다면 `\"tool_calls\": []`, `\"done\": true`로 설정하고 사용자에게 정확한 한국어 최종 답변을 `reply`에 작성하세요.\n\n");
+    p.push_str(TOOL_CATALOG_PROMPT);
+    p.push('\n');
     p
 }
 
@@ -1462,7 +1898,7 @@ pub fn parse_chat_reply_json(raw: &str) -> Result<AgentChatReply, String> {
         .unwrap_or("요청하신 내용을 확인해 처리하겠습니다.")
         .to_string();
 
-    let tool_calls = val
+    let tool_calls: Vec<AgentToolCall> = val
         .get("tool_calls")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -1477,7 +1913,7 @@ pub fn parse_chat_reply_json(raw: &str) -> Result<AgentChatReply, String> {
                     let args = item.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
                     Some(AgentToolCall { tool, args })
                 })
-                .take(4)
+                .take(6)
                 .collect()
         })
         .unwrap_or_default();
@@ -1550,6 +1986,11 @@ pub fn parse_chat_reply_json(raw: &str) -> Result<AgentChatReply, String> {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
+    let done = val
+        .get("done")
+        .and_then(Value::as_bool)
+        .unwrap_or(tool_calls.is_empty());
+
     Ok(AgentChatReply {
         reply,
         tool_calls,
@@ -1559,6 +2000,7 @@ pub fn parse_chat_reply_json(raw: &str) -> Result<AgentChatReply, String> {
         add_directive,
         directive_channel,
         suggest_run_now,
+        done,
     })
 }
 
@@ -3312,6 +3754,3200 @@ pub(crate) async fn register_tracked_url(
     Ok(saved)
 }
 
+fn tool_msg(tool: &str, status: &str, title: impl Into<String>, detail: impl Into<String>) -> AgentToolResult {
+    AgentToolResult {
+        tool: tool.to_string(),
+        status: status.to_string(),
+        title: title.into(),
+        detail: detail.into(),
+        ..Default::default()
+    }
+}
+
+fn is_inspection_only_tool(tc: &AgentToolCall) -> bool {
+    let act = tc
+        .args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match tc.tool.as_str() {
+        "manage_posts" | "manage_cardnews" | "manage_scheduler" | "manage_businesses"
+        | "manage_presets" | "manage_trends" => matches!(act.as_str(), "list" | "get"),
+        "manage_quality" => matches!(act.as_str(), "list_audits" | "list_directives"),
+        "manage_app_settings" => matches!(act.as_str(), "get_status" | "check_login"),
+        _ => false,
+    }
+}
+
+fn apply_chat_reply_mutations(
+    agent: &mut ContentAgent,
+    parsed: &AgentChatReply,
+    actions_summary: &mut Vec<String>,
+) -> Option<QualityDirective> {
+    if let Some(ref req_line) = parsed.add_pending_request {
+        if !agent.pending_requests.iter().any(|r| r == req_line) {
+            agent.pending_requests.push(req_line.clone());
+        }
+        actions_summary.push(format!("다음 사이클 반영 요청 추가: {}", req_line));
+    }
+    if let Some(ref new_goal) = parsed.update_goal {
+        agent.config.goal = new_goal.clone();
+        actions_summary.push(format!("운영 목표 변경: {}", new_goal));
+    }
+    parsed.add_directive.as_ref().map(|dir| {
+        let now_base = now_epoch_ms();
+        let ch = parsed
+            .directive_channel
+            .as_deref()
+            .unwrap_or("blog")
+            .to_string();
+        actions_summary.push(format!("개선 지침({}) 추가: {}", ch, dir.rule_text));
+        QualityDirective {
+            id: format!("qdir_chat_{}", now_base),
+            business_id: clean_opt(Some(&agent.business_id)),
+            channel: ch,
+            category: dir.category.clone(),
+            rule_text: dir.rule_text.clone(),
+            reason: dir.reason.clone(),
+            source_audit_id: None,
+            active: true,
+            created_at: now_base,
+            updated_at: now_base,
+        }
+    })
+}
+
+async fn tool_generate_images(
+    app: &tauri::AppHandle,
+    agy_path: &str,
+    args_obj: &Value,
+    fallback_prompt: &str,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let mut prompts: Vec<String> = args_obj
+        .get("prompts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(4)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if prompts.is_empty() {
+        if let Some(single) = args_obj
+            .get("prompt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            prompts.push(single.to_string());
+        } else if !fallback_prompt.trim().is_empty() {
+            prompts.push(fallback_prompt.trim().to_string());
+        }
+    }
+    if prompts.is_empty() {
+        return Ok(tool_msg(
+            "generate_images",
+            "warn",
+            "이미지 프롬프트 없음",
+            "생성할 이미지 설명(prompt)을 지정해 주세요.",
+        ));
+    }
+
+    let aspect = args_obj
+        .get("aspect_ratio")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("1:1");
+    let (w, h) = image_gen::resolve_aspect_dimensions(Some(aspect), None, None, 1024, 1024);
+
+    let settings = tokio::task::spawn_blocking(|| {
+        image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("이미지 설정 로드 실패: {}", e))?
+    .unwrap_or_default();
+
+    let provider = args_obj
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| *s == "deapi" || *s == "kie")
+        .map(str::to_string)
+        .or_else(|| settings.provider.clone())
+        .unwrap_or_else(|| "deapi".to_string());
+
+    let has_key = if provider == "kie" {
+        !settings.kie_api_key.trim().is_empty()
+    } else {
+        !settings.deapi_api_key.trim().is_empty()
+    };
+    if !has_key {
+        return Ok(tool_msg(
+            "generate_images",
+            "warn",
+            "이미지 API 키 미설정",
+            format!("설정 화면에서 {} API 키를 먼저 입력해 주세요.", provider),
+        ));
+    }
+
+    let model = if provider == "kie" {
+        settings.kie_model.clone()
+    } else {
+        settings.deapi_model.clone()
+    };
+
+    let inputs: Vec<image_gen::ImagePromptInput> = prompts
+        .iter()
+        .enumerate()
+        .map(|(i, pr)| image_gen::ImagePromptInput {
+            index: i,
+            prompt: pr.clone(),
+            caption: String::new(),
+            ref_image_path: None,
+            extra_ref_paths: Vec::new(),
+            aspect_ratio: Some(aspect.to_string()),
+            width: Some(w),
+            height: Some(h),
+        })
+        .collect();
+
+    let attach_pid = args_obj
+        .get("attach_to_post_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    match Box::pin(image_gen::generate_images_batch(
+        &provider,
+        model.as_deref(),
+        &inputs,
+        &settings,
+        Some(agy_path),
+        &|_| {},
+    ))
+    .await
+    {
+        Ok(items) => {
+            let paths: Vec<String> = items.into_iter().map(|it| it.path).collect();
+            let mut attached_id: Option<String> = None;
+            if let Some(ref pid) = attach_pid {
+                let p_clone = pid.clone();
+                let paths_copy = paths.clone();
+                if let Ok(Ok(Some(saved))) = tokio::task::spawn_blocking(move || {
+                    let posts = load_posts_from(&env_check::posts_file_path())?;
+                    let Some(mut post) = posts.into_iter().find(|p| p.id == p_clone) else {
+                        return Ok::<_, String>(None);
+                    };
+                    for img in paths_copy {
+                        if !post.images.contains(&img) {
+                            post.images.push(img);
+                        }
+                    }
+                    post.updated_at = now_epoch_ms();
+                    let up = upsert_post_in(&env_check::posts_file_path(), post)?;
+                    Ok(Some(up))
+                })
+                .await
+                {
+                    let _ = app.emit("scheduler-posts-updated", &saved.id);
+                    attached_id = Some(saved.id);
+                }
+            }
+            actions_summary.push(format!("AI 이미지 {}장 생성 ({})", paths.len(), provider));
+            Ok(AgentToolResult {
+                tool: "generate_images".to_string(),
+                status: "ok".to_string(),
+                title: format!("이미지 {}장 생성 완료", paths.len()),
+                detail: if attached_id.is_some() {
+                    format!("{} ({}) · 블로그 글에 자동 첨부됨", provider, aspect)
+                } else {
+                    format!("{} ({} · {}x{})", provider, aspect, w, h)
+                },
+                post_id: attached_id,
+                image_paths: paths,
+                ..Default::default()
+            })
+        }
+        Err(err) => Ok(tool_msg("generate_images", "error", "이미지 생성 실패", err)),
+    }
+}
+
+async fn tool_manage_posts(
+    app: &tauri::AppHandle,
+    agent: &ContentAgent,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let action = args_obj
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+    let post_id = args_obj
+        .get("post_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    match action.as_str() {
+        "list" => {
+            let limit = args_obj.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
+            let bid = agent.business_id.clone();
+            let posts = tokio::task::spawn_blocking(move || load_posts_from(&env_check::posts_file_path()))
+                .await
+                .map_err(|e| format!("글 목록 로드 실패: {}", e))??;
+            let mut filtered: Vec<&SavedPost> = if bid.is_empty() {
+                posts.iter().collect()
+            } else {
+                posts
+                    .iter()
+                    .filter(|p| p.business_id.as_deref() == Some(bid.as_str()))
+                    .collect()
+            };
+            if filtered.is_empty() {
+                filtered = posts.iter().collect();
+            }
+            let lines: Vec<String> = filtered
+                .iter()
+                .take(limit.clamp(1, 20))
+                .map(|p| {
+                    format!(
+                        "id={} | \"{}\" (확정={}, 업로드={}건, 이미지={}장)",
+                        p.id,
+                        p.title.trim(),
+                        p.confirmed,
+                        p.uploads.len(),
+                        p.images.len()
+                    )
+                })
+                .collect();
+            Ok(AgentToolResult {
+                tool: "manage_posts".to_string(),
+                status: "ok".to_string(),
+                title: format!("블로그 글 {}건 조회", lines.len()),
+                detail: if lines.is_empty() {
+                    "저장된 블로그 글이 없습니다.".to_string()
+                } else {
+                    lines.join("\n")
+                },
+                post_id: filtered.first().map(|p| p.id.clone()),
+                ..Default::default()
+            })
+        }
+        "get" => {
+            let pid = post_id.clone();
+            let bid = agent.business_id.clone();
+            let post_opt = tokio::task::spawn_blocking(move || {
+                let posts = load_posts_from(&env_check::posts_file_path())?;
+                Ok::<_, String>(if let Some(id) = pid {
+                    posts.into_iter().find(|p| p.id == id)
+                } else if !bid.is_empty() {
+                    posts.into_iter().find(|p| p.business_id.as_deref() == Some(bid.as_str()))
+                } else {
+                    posts.into_iter().next()
+                })
+            })
+            .await
+            .map_err(|e| format!("글 조회 실패: {}", e))??;
+            let Some(p) = post_opt else {
+                return Ok(tool_msg("manage_posts", "warn", "글을 찾지 못함", "해당 post_id의 글이 없습니다."));
+            };
+            let excerpt = strip_html_to_excerpt(&p.html, 1200);
+            Ok(AgentToolResult {
+                tool: "manage_posts".to_string(),
+                status: "ok".to_string(),
+                title: p.title,
+                detail: format!(
+                    "태그: [{}] · 확정: {} · 업로드: {}건\n{}",
+                    p.tags.join(", "),
+                    p.confirmed,
+                    p.uploads.len(),
+                    excerpt
+                ),
+                post_id: Some(p.id),
+                ..Default::default()
+            })
+        }
+        "update" => {
+            let Some(pid) = post_id else {
+                return Ok(tool_msg("manage_posts", "warn", "post_id 필요", "수정할 글의 post_id가 필요합니다."));
+            };
+            let title_new = args_obj.get("title").and_then(Value::as_str).map(|s| s.trim().to_string());
+            let html_new = args_obj.get("html").and_then(Value::as_str).map(str::to_string);
+            let tags_new: Option<Vec<String>> = args_obj.get("tags").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            });
+            let conf_new = args_obj.get("confirmed").and_then(Value::as_bool);
+            let saved = tokio::task::spawn_blocking(move || {
+                let posts = load_posts_from(&env_check::posts_file_path())?;
+                let mut post = posts
+                    .into_iter()
+                    .find(|p| p.id == pid)
+                    .ok_or_else(|| format!("글을 찾지 못했습니다: {}", pid))?;
+                if let Some(t) = title_new.filter(|s| !s.is_empty()) {
+                    post.title = t;
+                }
+                if let Some(h) = html_new.filter(|s| !s.trim().is_empty()) {
+                    post.html = h;
+                }
+                if let Some(tags) = tags_new {
+                    post.tags = tags;
+                }
+                if let Some(c) = conf_new {
+                    post.confirmed = c;
+                }
+                post.updated_at = now_epoch_ms();
+                upsert_post_in(&env_check::posts_file_path(), post)
+            })
+            .await
+            .map_err(|e| format!("글 수정 작업 실패: {}", e))?;
+            match saved {
+                Ok(p) => {
+                    let _ = app.emit("scheduler-posts-updated", &p.id);
+                    actions_summary.push(format!("블로그 글 수정: {}", p.title));
+                    Ok(AgentToolResult {
+                        tool: "manage_posts".to_string(),
+                        status: "ok".to_string(),
+                        title: format!("글 수정 완료: {}", p.title),
+                        detail: format!("id={} · 확정={}", p.id, p.confirmed),
+                        post_id: Some(p.id),
+                        ..Default::default()
+                    })
+                }
+                Err(err) => Ok(tool_msg("manage_posts", "error", "글 수정 실패", err)),
+            }
+        }
+        "confirm" => {
+            let Some(pid) = post_id else {
+                return Ok(tool_msg("manage_posts", "warn", "post_id 필요", "확정 상태를 변경할 post_id가 필요합니다."));
+            };
+            let confirmed = args_obj.get("confirmed").and_then(Value::as_bool).unwrap_or(true);
+            let res = tokio::task::spawn_blocking(move || {
+                set_post_confirmed_in(&env_check::posts_file_path(), &pid, confirmed)
+            })
+            .await
+            .map_err(|e| format!("확정 변경 실패: {}", e))?;
+            match res {
+                Ok(p) => {
+                    let _ = app.emit("scheduler-posts-updated", &p.id);
+                    actions_summary.push(format!("글 확정 변경({}): {}", confirmed, p.title));
+                    Ok(AgentToolResult {
+                        tool: "manage_posts".to_string(),
+                        status: "ok".to_string(),
+                        title: format!("{} {}", p.title, if confirmed { "확정 완료" } else { "확정 해제" }),
+                        detail: format!("id={}", p.id),
+                        post_id: Some(p.id),
+                        ..Default::default()
+                    })
+                }
+                Err(err) => Ok(tool_msg("manage_posts", "error", "확정 상태 변경 실패", err)),
+            }
+        }
+        "delete" => {
+            let Some(pid) = post_id else {
+                return Ok(tool_msg("manage_posts", "warn", "post_id 필요", "삭제할 글의 post_id가 필요합니다."));
+            };
+            let pid_copy = pid.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                delete_post_in(&env_check::posts_file_path(), &pid_copy)
+            })
+            .await
+            .map_err(|e| format!("글 삭제 작업 실패: {}", e))?;
+            match res {
+                Ok(rem) => {
+                    let _ = app.emit("scheduler-posts-updated", &pid);
+                    actions_summary.push(format!("블로그 글 삭제: {}", pid));
+                    Ok(tool_msg(
+                        "manage_posts",
+                        "ok",
+                        "블로그 글 삭제 완료",
+                        format!("삭제 id={} · 남은 글 {}건", pid, rem.len()),
+                    ))
+                }
+                Err(err) => Ok(tool_msg("manage_posts", "error", "글 삭제 실패", err)),
+            }
+        }
+        _ => Ok(tool_msg(
+            "manage_posts",
+            "warn",
+            "지원하지 않는 action",
+            "action은 list, get, update, confirm, delete 중 하나여야 합니다.",
+        )),
+    }
+}
+
+async fn tool_manage_cardnews(
+    app: &tauri::AppHandle,
+    agent: &ContentAgent,
+    agy_path: &str,
+    model: Option<&str>,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let action = args_obj
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+    let deck_id = args_obj
+        .get("deck_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let find_deck = |did: Option<String>, bid: String| -> Result<Option<CardNewsDeck>, String> {
+        let decks = load_decks_from(&env_check::cardnews_decks_file_path())?;
+        Ok(if let Some(id) = did {
+            decks.into_iter().find(|d| d.id == id)
+        } else if !bid.is_empty() {
+            decks.into_iter().find(|d| d.business_id.as_deref() == Some(bid.as_str()))
+        } else {
+            decks.into_iter().next()
+        })
+    };
+
+    match action.as_str() {
+        "list" => {
+            let decks = tokio::task::spawn_blocking(|| load_decks_from(&env_check::cardnews_decks_file_path()))
+                .await
+                .map_err(|e| format!("카드뉴스 조회 실패: {}", e))??;
+            let lines: Vec<String> = decks
+                .iter()
+                .take(10)
+                .map(|d| {
+                    let imgs = d.slides.iter().filter(|s| s.image_path.is_some()).count();
+                    format!("id={} | \"{}\" ({}/{}장 이미지)", d.id, d.title.trim(), imgs, d.slides.len())
+                })
+                .collect();
+            Ok(AgentToolResult {
+                tool: "manage_cardnews".to_string(),
+                status: "ok".to_string(),
+                title: format!("카드뉴스 {}건 조회", lines.len()),
+                detail: if lines.is_empty() { "저장된 카드뉴스가 없습니다.".to_string() } else { lines.join("\n") },
+                deck_id: decks.first().map(|d| d.id.clone()),
+                ..Default::default()
+            })
+        }
+        "get" => {
+            let bid = agent.business_id.clone();
+            let d_opt = tokio::task::spawn_blocking(move || find_deck(deck_id, bid))
+                .await
+                .map_err(|e| format!("카드뉴스 상세 조회 실패: {}", e))??;
+            let Some(d) = d_opt else {
+                return Ok(tool_msg("manage_cardnews", "warn", "카드뉴스 없음", "요청한 deck_id를 찾지 못했습니다."));
+            };
+            let slides_desc: Vec<String> = d
+                .slides
+                .iter()
+                .map(|s| format!("#{}: {} | {}", s.index + 1, s.headline.trim(), s.body_text.trim()))
+                .collect();
+            let img_paths: Vec<String> = d
+                .slides
+                .iter()
+                .filter_map(|s| s.image_path.clone())
+                .filter(|p| Path::new(p).is_file())
+                .take(4)
+                .collect();
+            Ok(AgentToolResult {
+                tool: "manage_cardnews".to_string(),
+                status: "ok".to_string(),
+                title: d.title,
+                detail: format!("캡션: {}\n{}", d.caption.trim(), slides_desc.join("\n")),
+                deck_id: Some(d.id),
+                image_paths: img_paths,
+                ..Default::default()
+            })
+        }
+        "delete" => {
+            let Some(did) = deck_id else {
+                return Ok(tool_msg("manage_cardnews", "warn", "deck_id 필요", "삭제할 카드뉴스의 deck_id가 필요합니다."));
+            };
+            let did_copy = did.clone();
+            let rem = tokio::task::spawn_blocking(move || {
+                delete_deck_in(
+                    &env_check::cardnews_decks_file_path(),
+                    &env_check::cardnews_images_dir(),
+                    &did_copy,
+                )
+            })
+            .await
+            .map_err(|e| format!("카드뉴스 삭제 실패: {}", e))??;
+            let _ = app.emit("scheduler-cardnews-updated", &did);
+            actions_summary.push(format!("카드뉴스 삭제: {}", did));
+            Ok(tool_msg(
+                "manage_cardnews",
+                "ok",
+                "카드뉴스 삭제 완료",
+                format!("삭제 id={} · 남은 덱 {}건", did, rem.len()),
+            ))
+        }
+        "review_consistency" => {
+            let bid = agent.business_id.clone();
+            let d_opt = tokio::task::spawn_blocking(move || find_deck(deck_id, bid))
+                .await
+                .map_err(|e| format!("카드뉴스 로드 실패: {}", e))??;
+            let Some(mut deck) = d_opt else {
+                return Ok(tool_msg("manage_cardnews", "warn", "카드뉴스 없음", "검수할 deck_id를 찾지 못했습니다."));
+            };
+            match Box::pin(review_cardnews_consistency(
+                agy_path,
+                &deck,
+                model,
+                &env_check::cardnews_images_dir(),
+                &[],
+            ))
+            .await
+            {
+                Ok(rep) => {
+                    let score = rep.overall_score;
+                    let sum = rep.summary.clone();
+                    deck.consistency = Some(rep);
+                    let d2 = deck.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        upsert_deck_in(&env_check::cardnews_decks_file_path(), d2)
+                    })
+                    .await;
+                    let _ = app.emit("scheduler-cardnews-updated", &deck.id);
+                    actions_summary.push(format!("카드뉴스 일관성 검수 ({}점): {}", score, deck.title));
+                    Ok(AgentToolResult {
+                        tool: "manage_cardnews".to_string(),
+                        status: "ok".to_string(),
+                        title: format!("일관성 검수 {}점: {}", score, deck.title),
+                        detail: sum,
+                        deck_id: Some(deck.id),
+                        ..Default::default()
+                    })
+                }
+                Err(err) => Ok(tool_msg("manage_cardnews", "error", "일관성 검수 실패", err)),
+            }
+        }
+        "regenerate_slides" => {
+            let bid = agent.business_id.clone();
+            let (d_opt, cfg_res, img_settings, biz_refs) = tokio::task::spawn_blocking(move || {
+                let d = find_deck(deck_id, bid.clone())?;
+                let cfg = load_cardnews_config_from(&env_check::cardnews_config_file_path())?;
+                let img = image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+                    .unwrap_or_default();
+                let biz_refs = if bid.is_empty() {
+                    Vec::new()
+                } else {
+                    load_businesses_from(&env_check::businesses_file_path())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|b| b.id == bid)
+                        .map(|b| b.images.into_iter().map(|i| i.path).collect())
+                        .unwrap_or_default()
+                };
+                Ok::<_, String>((d, cfg, img, biz_refs))
+            })
+            .await
+            .map_err(|e| format!("카드뉴스 준비 실패: {}", e))??;
+
+            let Some(mut deck) = d_opt else {
+                return Ok(tool_msg("manage_cardnews", "warn", "카드뉴스 없음", "재생성할 deck_id를 찾지 못했습니다."));
+            };
+            let spec = cfg_res
+                .specs
+                .iter()
+                .find(|s| s.id == deck.spec_id)
+                .cloned()
+                .or_else(|| cfg_res.specs.into_iter().next())
+                .ok_or_else(|| "카드뉴스 규격 정보를 찾지 못했습니다.".to_string())?;
+            let mode_prompt = cfg_res
+                .modes
+                .iter()
+                .find(|m| m.id == deck.mode_id)
+                .map(|m| m.style_prompt.clone())
+                .unwrap_or_default();
+            let provider = img_settings
+                .provider
+                .clone()
+                .unwrap_or_else(|| "deapi".to_string());
+            let img_model = if provider == "kie" {
+                img_settings.kie_model.clone()
+            } else {
+                img_settings.deapi_model.clone()
+            };
+            let target_indices: Vec<usize> = args_obj
+                .get("slide_indices")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_u64).map(|n| n as usize).collect())
+                .unwrap_or_default();
+            let mut fix_hints = std::collections::HashMap::new();
+            if let Some(obj) = args_obj.get("fix_hints").and_then(Value::as_object) {
+                for (k, v) in obj {
+                    if let (Ok(idx), Some(hint)) = (k.parse::<usize>(), v.as_str()) {
+                        if !hint.trim().is_empty() {
+                            fix_hints.insert(idx, hint.trim().to_string());
+                        }
+                    }
+                }
+            }
+            let req = GenerateCardSlidesRequest {
+                deck_id: deck.id.clone(),
+                provider,
+                model: img_model,
+                spec,
+                mode_id: deck.mode_id.clone(),
+                mode_style_prompt: mode_prompt,
+                overlay_theme: deck.overlay_theme.clone(),
+                text_mode: deck.text_mode.clone(),
+                ref_strategy: deck.ref_strategy.clone(),
+                style_bible: deck.style_bible.clone(),
+                slides: deck.slides.clone(),
+                biz_ref_paths: biz_refs,
+                deck_ref_paths: deck.ref_images.iter().map(|r| r.path.clone()).collect(),
+                target_indices,
+                fix_hints,
+                edit_from_current: true,
+            };
+            match Box::pin(generate_cardnews_slides(
+                &req,
+                &img_settings,
+                Some(agy_path),
+                &env_check::cardnews_images_dir(),
+                &|_| {},
+            ))
+            .await
+            {
+                Ok(gen_items) => {
+                    let mut updated_paths = Vec::new();
+                    for item in &gen_items {
+                        if let Some(sl) = deck.slides.iter_mut().find(|s| s.index == item.index) {
+                            sl.image_path = Some(item.image_path.clone());
+                            sl.provider = Some(item.provider.clone());
+                            sl.model = Some(item.model.clone());
+                            sl.generation_mode = Some(item.generation_mode.clone());
+                        }
+                        updated_paths.push(item.image_path.clone());
+                    }
+                    let d2 = deck.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        upsert_deck_in(&env_check::cardnews_decks_file_path(), d2)
+                    })
+                    .await;
+                    let _ = app.emit("scheduler-cardnews-updated", &deck.id);
+                    actions_summary.push(format!("카드뉴스 슬라이드 {}장 재생성", updated_paths.len()));
+                    Ok(AgentToolResult {
+                        tool: "manage_cardnews".to_string(),
+                        status: "ok".to_string(),
+                        title: format!("슬라이드 {}장 재생성 완료", updated_paths.len()),
+                        detail: deck.title,
+                        deck_id: Some(deck.id),
+                        image_paths: updated_paths.into_iter().take(4).collect(),
+                        ..Default::default()
+                    })
+                }
+                Err(err) => Ok(tool_msg("manage_cardnews", "error", "슬라이드 재생성 실패", err)),
+            }
+        }
+        "export" => {
+            let bid = agent.business_id.clone();
+            let d_opt = tokio::task::spawn_blocking(move || find_deck(deck_id, bid))
+                .await
+                .map_err(|e| format!("카드뉴스 로드 실패: {}", e))??;
+            let Some(deck) = d_opt else {
+                return Ok(tool_msg("manage_cardnews", "warn", "카드뉴스 없음", "내보낼 deck_id를 찾지 못했습니다."));
+            };
+            let files: Vec<ExportFilePayload> = deck
+                .slides
+                .iter()
+                .filter_map(|s| {
+                    let path = s.image_path.as_deref()?.trim().to_string();
+                    if path.is_empty() || !Path::new(&path).is_file() {
+                        return None;
+                    }
+                    Some(ExportFilePayload {
+                        filename: format!("slide_{:02}.png", s.index + 1),
+                        data_url: None,
+                        source_path: Some(path),
+                    })
+                })
+                .collect();
+            let home_downloads = std::env::var("HOME")
+                .map(|h| std::path::PathBuf::from(h).join("Downloads").join(&deck.id))
+                .unwrap_or_else(|_| std::env::temp_dir().join(&deck.id));
+            let dest_dir = args_obj
+                .get("export_dir")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or(home_downloads);
+            let cap = deck.caption.clone();
+            let did = deck.id.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                export_cardnews_files_to(&dest_dir, &files, Some(&cap))
+            })
+            .await
+            .map_err(|e| format!("카드뉴스 내보내기 실패: {}", e))?;
+            match res {
+                Ok(exp) => {
+                    actions_summary.push(format!("카드뉴스 {}개 파일 내보내기", exp.file_count));
+                    Ok(AgentToolResult {
+                        tool: "manage_cardnews".to_string(),
+                        status: "ok".to_string(),
+                        title: format!("{}개 파일 내보내기 완료", exp.file_count),
+                        detail: exp.export_dir,
+                        deck_id: Some(did),
+                        ..Default::default()
+                    })
+                }
+                Err(err) => Ok(tool_msg("manage_cardnews", "error", "내보내기 실패", err)),
+            }
+        }
+        _ => Ok(tool_msg(
+            "manage_cardnews",
+            "warn",
+            "지원하지 않는 action",
+            "action은 list, get, delete, review_consistency, regenerate_slides, export 중 하나여야 합니다.",
+        )),
+    }
+}
+
+fn parse_schedule_action(raw: &str) -> ScheduleActionKind {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "generate_cardnews" => ScheduleActionKind::GenerateCardnews,
+        "generate_and_upload_blog" => ScheduleActionKind::GenerateAndUploadBlog,
+        "upload_confirmed_blog" => ScheduleActionKind::UploadConfirmedBlog,
+        "analyze_trend" => ScheduleActionKind::AnalyzeTrend,
+        "run_content_agent" => ScheduleActionKind::RunContentAgent,
+        _ => ScheduleActionKind::GenerateBlog,
+    }
+}
+
+async fn tool_manage_scheduler(
+    app: &tauri::AppHandle,
+    agent: &ContentAgent,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let action = args_obj
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+    let job_id = args_obj
+        .get("job_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let state = app.state::<AppState>();
+    if action == "run_now" {
+        let Some(jid) = job_id else {
+            return Ok(tool_msg("manage_scheduler", "warn", "job_id 필요", "즉시 실행할 job_id를 지정해 주세요."));
+        };
+        if let Ok(guard) = state.scheduler_exec_lock.try_lock() {
+            drop(guard);
+        } else {
+            return Ok(tool_msg("manage_scheduler", "warn", "스케줄러 실행 대기", "다른 자동 작업이 실행 중입니다."));
+        }
+        match Box::pin(scheduler::run_job_and_record(app, &jid, true)).await {
+            Ok(log) => {
+                actions_summary.push(format!("스케줄 작업 즉시 실행: {}", log.job_name));
+                return Ok(AgentToolResult {
+                    tool: "manage_scheduler".to_string(),
+                    status: if log.status == "error" { "error" } else { "ok" }.to_string(),
+                    title: format!("스케줄 실행 완료: {}", log.job_name),
+                    detail: log.message,
+                    post_id: log.post_id,
+                    deck_id: log.deck_id,
+                    url: log.post_url,
+                    job_id: Some(log.job_id),
+                    ..Default::default()
+                });
+            }
+            Err(err) => {
+                return Ok(tool_msg("manage_scheduler", "error", "스케줄 실행 실패", err));
+            }
+        }
+    }
+
+    let _guard = state.scheduler_store_lock.lock().await;
+    let out = tokio::task::spawn_blocking({
+        let action = action.clone();
+        let job_id = job_id.clone();
+        let bid = clean_opt(Some(&agent.business_id));
+        let args_c = args_obj.clone();
+        move || {
+            let path = env_check::scheduler_file_path();
+            let mut store = scheduler::load_scheduler_store_from(&path)?;
+            let now_ms = scheduler::now_epoch_ms();
+            let now_dt = Local::now();
+            let mut rng = rand::thread_rng();
+
+            match action.as_str() {
+                "list" => {
+                    let lines: Vec<String> = store
+                        .jobs
+                        .iter()
+                        .take(12)
+                        .map(|j| {
+                            format!(
+                                "job_id={} | \"{}\" | 활성={} | 시각={}",
+                                j.id, j.name, j.enabled, j.timing.fixed_time
+                            )
+                        })
+                        .collect();
+                    Ok::<_, String>((
+                        false,
+                        AgentToolResult {
+                            tool: "manage_scheduler".to_string(),
+                            status: "ok".to_string(),
+                            title: format!(
+                                "스케줄러 {} (작업 {}개)",
+                                if store.enabled { "활성" } else { "일시중지" },
+                                store.jobs.len()
+                            ),
+                            detail: if lines.is_empty() {
+                                "등록된 스케줄 작업이 없습니다.".to_string()
+                            } else {
+                                lines.join("\n")
+                            },
+                            job_id: store.jobs.first().map(|j| j.id.clone()),
+                            ..Default::default()
+                        },
+                    ))
+                }
+                "toggle_global" => {
+                    store.enabled = args_c.get("enabled").and_then(Value::as_bool).unwrap_or(!store.enabled);
+                    if store.enabled {
+                        for j in &mut store.jobs {
+                            if j.enabled && j.next_run_at.is_none() {
+                                j.next_run_at = scheduler::compute_next_run_at(&j.timing, now_dt, j.last_run_at, &mut rng);
+                            }
+                        }
+                    }
+                    scheduler::save_scheduler_store_to(&path, &store)?;
+                    Ok((
+                        true,
+                        tool_msg(
+                            "manage_scheduler",
+                            "ok",
+                            if store.enabled { "전역 스케줄러 켜짐" } else { "전역 스케줄러 꺼짐" },
+                            format!("총 작업 {}개", store.jobs.len()),
+                        ),
+                    ))
+                }
+                "create" | "update" => {
+                    let target_id = job_id.unwrap_or_else(|| format!("job_ai_{}", now_ms));
+                    let mut job = store
+                        .jobs
+                        .iter()
+                        .find(|j| j.id == target_id)
+                        .cloned()
+                        .unwrap_or_else(|| ScheduleJob {
+                            id: target_id.clone(),
+                            name: "AI 자동 작업".to_string(),
+                            enabled: true,
+                            action: ScheduleActionKind::GenerateBlog,
+                            business_id: bid.clone(),
+                            preset_id: None,
+                            topic: String::new(),
+                            custom_prompt: String::new(),
+                            use_queue: false,
+                            queue_loop: false,
+                            queue: Vec::new(),
+                            blog_config: BlogJobConfig::default(),
+                            cardnews_config: CardNewsJobConfig::default(),
+                            upload_config: UploadJobConfig::default(),
+                            trend_config: Default::default(),
+                            timing: scheduler::ScheduleTiming::default(),
+                            graph: None,
+                            trend_report_id: None,
+                            agent_id: None,
+                            next_run_at: None,
+                            last_run_at: None,
+                            last_status: None,
+                            last_message: None,
+                            created_at: now_ms,
+                            updated_at: now_ms,
+                        });
+                    if let Some(n) = args_c.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        job.name = n.to_string();
+                    }
+                    if let Some(ja) = args_c.get("job_action").and_then(Value::as_str) {
+                        job.action = parse_schedule_action(ja);
+                    }
+                    if let Some(tp) = args_c.get("topic").and_then(Value::as_str) {
+                        job.topic = tp.trim().to_string();
+                    }
+                    if let Some(cp) = args_c.get("custom_prompt").and_then(Value::as_str) {
+                        job.custom_prompt = cp.trim().to_string();
+                    }
+                    if let Some(en) = args_c.get("enabled").and_then(Value::as_bool) {
+                        job.enabled = en;
+                    }
+                    if let Some(t) = args_c.get("fixed_time").and_then(Value::as_str).filter(|s| scheduler::parse_hhmm(s).is_some()) {
+                        job.timing.fixed_time = t.trim().to_string();
+                    }
+                    if let Some(days) = args_c.get("interval_days").and_then(Value::as_u64) {
+                        job.timing.cadence = scheduler::CadenceKind::IntervalDays;
+                        job.timing.interval_days = (days as u32).clamp(1, 30);
+                    }
+                    if let Some(arr) = args_c.get("weekdays").and_then(Value::as_array) {
+                        let wds: Vec<u8> = arr.iter().filter_map(Value::as_u64).map(|n| n as u8).filter(|d| (1..=7).contains(d)).collect();
+                        if !wds.is_empty() {
+                            job.timing.cadence = scheduler::CadenceKind::Weekdays;
+                            job.timing.weekdays = wds;
+                        }
+                    }
+                    let mut norm = scheduler::normalize_job(job, now_ms);
+                    norm.next_run_at = if norm.enabled {
+                        scheduler::compute_next_run_at(&norm.timing, now_dt, norm.last_run_at, &mut rng)
+                    } else {
+                        None
+                    };
+                    let next_at = norm.next_run_at;
+                    let jname = norm.name.clone();
+                    let jid = norm.id.clone();
+                    let saved_topic = norm.topic.clone();
+                    if let Some(ex) = store.jobs.iter_mut().find(|j| j.id == jid) {
+                        *ex = norm;
+                    } else {
+                        store.jobs.push(norm);
+                    }
+                    scheduler::save_scheduler_store_to(&path, &store)?;
+                    Ok((
+                        true,
+                        AgentToolResult {
+                            tool: "manage_scheduler".to_string(),
+                            status: "ok".to_string(),
+                            title: format!("스케줄 저장: {}", jname),
+                            detail: format!("id={} · 주제: {}", jid, saved_topic),
+                            job_id: Some(jid),
+                            next_run_at: next_at,
+                            ..Default::default()
+                        },
+                    ))
+                }
+                "toggle" => {
+                    let Some(jid) = job_id else {
+                        return Ok((false, tool_msg("manage_scheduler", "warn", "job_id 필요", "토글할 job_id가 필요합니다.")));
+                    };
+                    let Some(job) = store.jobs.iter_mut().find(|j| j.id == jid) else {
+                        return Ok((false, tool_msg("manage_scheduler", "warn", "작업 없음", "해당 job_id를 찾지 못했습니다.")));
+                    };
+                    job.enabled = args_c.get("enabled").and_then(Value::as_bool).unwrap_or(!job.enabled);
+                    job.next_run_at = if job.enabled {
+                        scheduler::compute_next_run_at(&job.timing, now_dt, job.last_run_at, &mut rng)
+                    } else {
+                        None
+                    };
+                    job.updated_at = now_ms;
+                    let next_at = job.next_run_at;
+                    let en = job.enabled;
+                    let jname = job.name.clone();
+                    scheduler::save_scheduler_store_to(&path, &store)?;
+                    Ok((
+                        true,
+                        AgentToolResult {
+                            tool: "manage_scheduler".to_string(),
+                            status: "ok".to_string(),
+                            title: format!("{} {}", jname, if en { "활성화" } else { "일시중지" }),
+                            detail: format!("job_id={}", jid),
+                            job_id: Some(jid),
+                            next_run_at: next_at,
+                            ..Default::default()
+                        },
+                    ))
+                }
+                "delete" => {
+                    let Some(jid) = job_id else {
+                        return Ok((false, tool_msg("manage_scheduler", "warn", "job_id 필요", "삭제할 job_id가 필요합니다.")));
+                    };
+                    let before = store.jobs.len();
+                    store.jobs.retain(|j| j.id != jid);
+                    if store.jobs.len() == before {
+                        return Ok((false, tool_msg("manage_scheduler", "warn", "작업 없음", "해당 job_id를 찾지 못했습니다.")));
+                    }
+                    scheduler::save_scheduler_store_to(&path, &store)?;
+                    Ok((
+                        true,
+                        tool_msg("manage_scheduler", "ok", "스케줄 작업 삭제 완료", format!("삭제 job_id={}", jid)),
+                    ))
+                }
+                _ => Ok((
+                    false,
+                    tool_msg("manage_scheduler", "warn", "지원하지 않는 action", "list, create, update, toggle, delete, run_now, toggle_global 중 선택하세요."),
+                )),
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("스케줄러 제어 실패: {}", e))??;
+
+    if out.0 {
+        state.scheduler_notify.notify_one();
+        let _ = app.emit("scheduler-state-changed", "");
+        actions_summary.push(out.1.title.clone());
+    }
+    Ok(out.1)
+}
+
+async fn tool_manage_businesses(
+    app: &tauri::AppHandle,
+    agent: &mut ContentAgent,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let action = args_obj
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+    let biz_id = args_obj
+        .get("business_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    match action.as_str() {
+        "list" => {
+            let list = tokio::task::spawn_blocking(|| {
+                load_businesses_from(&env_check::businesses_file_path())
+            })
+            .await
+            .map_err(|e| format!("업체 목록 로드 실패: {}", e))??;
+            let lines: Vec<String> = list
+                .iter()
+                .map(|b| format!("id={} | \"{}\" ({}, 사진 {}장)", b.id, b.name, b.category, b.images.len()))
+                .collect();
+            Ok(tool_msg(
+                "manage_businesses",
+                "ok",
+                format!("등록 업체 {}건 조회", lines.len()),
+                if lines.is_empty() { "등록된 업체가 없습니다.".to_string() } else { lines.join("\n") },
+            ))
+        }
+        "switch" => {
+            let target_name = args_obj.get("name").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase());
+            let list = tokio::task::spawn_blocking(|| {
+                load_businesses_from(&env_check::businesses_file_path())
+            })
+            .await
+            .map_err(|e| format!("업체 조회 실패: {}", e))??;
+            let found = list.into_iter().find(|b| {
+                biz_id.as_deref() == Some(b.id.as_str())
+                    || target_name.as_deref().map(|n| b.name.to_ascii_lowercase().contains(n)).unwrap_or(false)
+            });
+            let Some(b) = found else {
+                return Ok(tool_msg("manage_businesses", "warn", "업체 없음", "전환할 업체를 찾지 못했습니다."));
+            };
+            agent.business_id = b.id.clone();
+            if agent.name.contains("에이전트") {
+                agent.name = format!("{} 총괄 에이전트", b.name);
+            }
+            actions_summary.push(format!("연결 업체 전환: {}", b.name));
+            Ok(tool_msg(
+                "manage_businesses",
+                "ok",
+                format!("연결 업체 전환: {}", b.name),
+                format!("id={} · {}", b.id, b.category),
+            ))
+        }
+        "update" => {
+            let tid = biz_id.unwrap_or_else(|| agent.business_id.clone());
+            if tid.trim().is_empty() {
+                return Ok(tool_msg("manage_businesses", "warn", "business_id 필요", "수정할 업체 ID가 없습니다."));
+            }
+            let name_u = args_obj.get("name").and_then(Value::as_str).map(|s| s.trim().to_string());
+            let cat_u = args_obj.get("category").and_then(Value::as_str).map(|s| s.trim().to_string());
+            let desc_u = args_obj.get("description").and_then(Value::as_str).map(|s| s.trim().to_string());
+            let saved = tokio::task::spawn_blocking(move || {
+                let path = env_check::businesses_file_path();
+                let mut cur = load_businesses_from(&path)?
+                    .into_iter()
+                    .find(|b| b.id == tid)
+                    .ok_or_else(|| format!("업체를 찾지 못했습니다: {}", tid))?;
+                if let Some(n) = name_u.filter(|s| !s.is_empty()) { cur.name = n; }
+                if let Some(c) = cat_u.filter(|s| !s.is_empty()) { cur.category = c; }
+                if let Some(d) = desc_u.filter(|s| !s.is_empty()) { cur.description = d; }
+                cur.updated_at = now_epoch_ms();
+                upsert_business_in(&path, cur)
+            })
+            .await
+            .map_err(|e| format!("업체 수정 실패: {}", e))?;
+            match saved {
+                Ok(b) => {
+                    let _ = app.emit("businesses-updated", &b.id);
+                    actions_summary.push(format!("업체 정보 수정: {}", b.name));
+                    Ok(tool_msg("manage_businesses", "ok", format!("업체 수정 완료: {}", b.name), b.category))
+                }
+                Err(err) => Ok(tool_msg("manage_businesses", "error", "업체 수정 실패", err)),
+            }
+        }
+        "delete" => {
+            let Some(bid) = biz_id else {
+                return Ok(tool_msg("manage_businesses", "warn", "business_id 필요", "삭제할 business_id가 필요합니다."));
+            };
+            let bid_copy = bid.clone();
+            let rem = tokio::task::spawn_blocking(move || {
+                delete_business_in(
+                    &env_check::businesses_file_path(),
+                    &env_check::business_images_dir(),
+                    &bid_copy,
+                )
+            })
+            .await
+            .map_err(|e| format!("업체 삭제 실패: {}", e))??;
+            if agent.business_id == bid {
+                agent.business_id.clear();
+            }
+            let _ = app.emit("businesses-updated", "");
+            actions_summary.push(format!("업체 삭제: {}", bid));
+            Ok(tool_msg(
+                "manage_businesses",
+                "ok",
+                "업체 삭제 완료",
+                format!("삭제 id={} · 남은 업체 {}건", bid, rem.len()),
+            ))
+        }
+        _ => Ok(tool_msg("manage_businesses", "warn", "지원하지 않는 action", "list, switch, update, delete 중 선택하세요.")),
+    }
+}
+
+async fn tool_manage_presets(
+    app: &tauri::AppHandle,
+    agent: &ContentAgent,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let action = args_obj
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+    let pid = args_obj
+        .get("preset_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let args_c = args_obj.clone();
+    let default_bid = clean_opt(Some(&agent.business_id));
+
+    let res = tokio::task::spawn_blocking(move || {
+        let path = env_check::presets_file_path();
+        let mut list = load_presets_from(&path)?;
+        match action.as_str() {
+            "list" => {
+                let lines: Vec<String> = list
+                    .iter()
+                    .take(15)
+                    .map(|p| {
+                        let snip: String = p.text.trim().chars().take(60).collect();
+                        format!("id={} | \"{}\" — {}", p.id, p.name, snip)
+                    })
+                    .collect();
+                Ok::<_, String>((
+                    false,
+                    tool_msg(
+                        "manage_presets",
+                        "ok",
+                        format!("지침 프리셋 {}건 조회", lines.len()),
+                        if lines.is_empty() { "저장된 프리셋이 없습니다.".to_string() } else { lines.join("\n") },
+                    ),
+                ))
+            }
+            "create" => {
+                let name = args_c.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("AI 지침 프리셋").to_string();
+                let text = args_c.get("text").and_then(Value::as_str).map(str::trim).unwrap_or("").to_string();
+                if text.is_empty() {
+                    return Ok((false, tool_msg("manage_presets", "warn", "본문 필요", "프리셋 text 내용을 입력해 주세요.")));
+                }
+                let bid = args_c.get("business_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).or(default_bid);
+                let new_id = format!("preset_ai_{}", now_epoch_ms());
+                list.push(InstructionPreset {
+                    id: new_id.clone(),
+                    name: name.clone(),
+                    text,
+                    business_id: bid,
+                });
+                save_presets_to(&path, &list)?;
+                Ok((true, tool_msg("manage_presets", "ok", format!("프리셋 생성: {}", name), format!("id={}", new_id))))
+            }
+            "update" => {
+                let Some(id) = pid else {
+                    return Ok((false, tool_msg("manage_presets", "warn", "preset_id 필요", "수정할 preset_id가 필요합니다.")));
+                };
+                let Some(pr) = list.iter_mut().find(|p| p.id == id) else {
+                    return Ok((false, tool_msg("manage_presets", "warn", "프리셋 없음", "해당 preset_id를 찾지 못했습니다.")));
+                };
+                if let Some(n) = args_c.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    pr.name = n.to_string();
+                }
+                if let Some(t) = args_c.get("text").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    pr.text = t.to_string();
+                }
+                let pname = pr.name.clone();
+                save_presets_to(&path, &list)?;
+                Ok((true, tool_msg("manage_presets", "ok", format!("프리셋 수정: {}", pname), format!("id={}", id))))
+            }
+            "delete" => {
+                let Some(id) = pid else {
+                    return Ok((false, tool_msg("manage_presets", "warn", "preset_id 필요", "삭제할 preset_id가 필요합니다.")));
+                };
+                let before = list.len();
+                list.retain(|p| p.id != id);
+                if list.len() == before {
+                    return Ok((false, tool_msg("manage_presets", "warn", "프리셋 없음", "해당 preset_id를 찾지 못했습니다.")));
+                }
+                save_presets_to(&path, &list)?;
+                Ok((true, tool_msg("manage_presets", "ok", "프리셋 삭제 완료", format!("삭제 id={}", id))))
+            }
+            _ => Ok((false, tool_msg("manage_presets", "warn", "지원하지 않는 action", "list, create, update, delete 중 선택하세요."))),
+        }
+    })
+    .await
+    .map_err(|e| format!("프리셋 관리 실패: {}", e))??;
+
+    if res.0 {
+        let _ = app.emit("presets-updated", "");
+        actions_summary.push(res.1.title.clone());
+    }
+    Ok(res.1)
+}
+
+async fn tool_manage_trends(
+    app: &tauri::AppHandle,
+    agent: &ContentAgent,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let action = args_obj
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+    let report_id = args_obj
+        .get("report_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    match action.as_str() {
+        "list" => {
+            let reps = tokio::task::spawn_blocking(|| {
+                trend::load_trend_reports_from(&env_check::trend_reports_file_path())
+            })
+            .await
+            .map_err(|e| format!("트렌드 목록 로드 실패: {}", e))??;
+            let lines: Vec<String> = reps
+                .iter()
+                .take(10)
+                .map(|r| format!("id={} | \"{}\" (키워드 {}개 · 추천 {}개)", r.id, r.title.trim(), r.keywords.len(), r.recommendations.len()))
+                .collect();
+            Ok(AgentToolResult {
+                tool: "manage_trends".to_string(),
+                status: "ok".to_string(),
+                title: format!("트렌드 리포트 {}건 조회", lines.len()),
+                detail: if lines.is_empty() { "저장된 트렌드 리포트가 없습니다.".to_string() } else { lines.join("\n") },
+                trend_report_id: reps.first().map(|r| r.id.clone()),
+                ..Default::default()
+            })
+        }
+        "get" => {
+            let reps = tokio::task::spawn_blocking(|| {
+                trend::load_trend_reports_from(&env_check::trend_reports_file_path())
+            })
+            .await
+            .map_err(|e| format!("트렌드 조회 실패: {}", e))??;
+            let found = if let Some(ref id) = report_id {
+                reps.into_iter().find(|r| r.id == *id)
+            } else {
+                reps.into_iter().next()
+            };
+            let Some(rep) = found else {
+                return Ok(tool_msg("manage_trends", "warn", "리포트 없음", "해당 트렌드 리포트를 찾지 못했습니다."));
+            };
+            let kws: Vec<String> = rep.keywords.iter().take(6).map(|k| k.keyword.clone()).collect();
+            let recs: Vec<String> = rep.recommendations.iter().take(5).map(|r| format!("• {} ({})", r.title, r.format)).collect();
+            Ok(AgentToolResult {
+                tool: "manage_trends".to_string(),
+                status: "ok".to_string(),
+                title: rep.title,
+                detail: format!("핵심 키워드: {}\n추천 주제:\n{}", kws.join(", "), recs.join("\n")),
+                trend_report_id: Some(rep.id),
+                ..Default::default()
+            })
+        }
+        "delete" => {
+            let Some(rid) = report_id else {
+                return Ok(tool_msg("manage_trends", "warn", "report_id 필요", "삭제할 report_id가 필요합니다."));
+            };
+            let r_copy = rid.clone();
+            let rem = tokio::task::spawn_blocking(move || {
+                trend::delete_trend_report_in(&env_check::trend_reports_file_path(), &r_copy)
+            })
+            .await
+            .map_err(|e| format!("트렌드 삭제 실패: {}", e))??;
+            let _ = app.emit("trend-reports-updated", "");
+            actions_summary.push(format!("트렌드 리포트 삭제: {}", rid));
+            Ok(tool_msg("manage_trends", "ok", "트렌드 리포트 삭제 완료", format!("삭제 id={} · 남은 {}건", rid, rem.len())))
+        }
+        "queue_to_scheduler" => {
+            let state = app.state::<AppState>();
+            let _guard = state.scheduler_store_lock.lock().await;
+            let job_id_arg = args_obj.get("job_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            let limit = args_obj.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 15) as usize;
+            let bid = clean_opt(Some(&agent.business_id));
+            let res = tokio::task::spawn_blocking(move || {
+                let reps = trend::load_trend_reports_from(&env_check::trend_reports_file_path())?;
+                let rep = if let Some(ref rid) = report_id {
+                    reps.into_iter().find(|r| r.id == *rid)
+                } else {
+                    reps.into_iter().next()
+                }
+                .ok_or_else(|| "트렌드 리포트를 찾지 못했습니다.".to_string())?;
+                let mut queue = trend::build_schedule_queue_from_report(&rep, "all", true);
+                queue.truncate(limit);
+                let q_len = queue.len();
+                let spath = env_check::scheduler_file_path();
+                let mut store = scheduler::load_scheduler_store_from(&spath)?;
+                let now_ms = scheduler::now_epoch_ms();
+                let target_jid = job_id_arg.unwrap_or_else(|| format!("job_trend_{}", now_ms));
+                if let Some(ex) = store.jobs.iter_mut().find(|j| j.id == target_jid) {
+                    ex.use_queue = true;
+                    ex.queue = queue;
+                    ex.trend_report_id = Some(rep.id.clone());
+                    ex.updated_at = now_ms;
+                } else {
+                    let mut job = ScheduleJob {
+                        id: target_jid.clone(),
+                        name: format!("트렌드 큐: {}", rep.title.chars().take(20).collect::<String>()),
+                        enabled: true,
+                        action: ScheduleActionKind::GenerateBlog,
+                        business_id: bid,
+                        preset_id: None,
+                        topic: rep.title.clone(),
+                        custom_prompt: String::new(),
+                        use_queue: true,
+                        queue_loop: false,
+                        queue,
+                        blog_config: BlogJobConfig::default(),
+                        cardnews_config: CardNewsJobConfig::default(),
+                        upload_config: UploadJobConfig::default(),
+                        trend_config: Default::default(),
+                        timing: scheduler::ScheduleTiming::default(),
+                        graph: None,
+                        trend_report_id: Some(rep.id.clone()),
+                        agent_id: None,
+                        next_run_at: None,
+                        last_run_at: None,
+                        last_status: None,
+                        last_message: None,
+                        created_at: now_ms,
+                        updated_at: now_ms,
+                    };
+                    let mut rng = rand::thread_rng();
+                    job.next_run_at = scheduler::compute_next_run_at(&job.timing, Local::now(), None, &mut rng);
+                    store.jobs.push(scheduler::normalize_job(job, now_ms));
+                }
+                scheduler::save_scheduler_store_to(&spath, &store)?;
+                Ok::<_, String>((target_jid, rep.id, q_len))
+            })
+            .await
+            .map_err(|e| format!("트렌드 큐 연동 실패: {}", e))?;
+            match res {
+                Ok((jid, rid, q_len)) => {
+                    state.scheduler_notify.notify_one();
+                    let _ = app.emit("scheduler-state-changed", "");
+                    actions_summary.push(format!("트렌드 추천 주제 {}건 스케줄 큐 연결", q_len));
+                    Ok(AgentToolResult {
+                        tool: "manage_trends".to_string(),
+                        status: "ok".to_string(),
+                        title: format!("트렌드 추천 {}건 스케줄러 큐 등록 완료", q_len),
+                        detail: format!("job_id={}", jid),
+                        trend_report_id: Some(rid),
+                        job_id: Some(jid),
+                        ..Default::default()
+                    })
+                }
+                Err(err) => Ok(tool_msg("manage_trends", "error", "큐 연결 실패", err)),
+            }
+        }
+        _ => Ok(tool_msg("manage_trends", "warn", "지원하지 않는 action", "list, get, delete, queue_to_scheduler 중 선택하세요.")),
+    }
+}
+
+async fn tool_manage_quality(
+    app: &tauri::AppHandle,
+    agent: &ContentAgent,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let action = args_obj
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list_directives")
+        .trim()
+        .to_ascii_lowercase();
+    let target_id = args_obj
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let active = args_obj.get("active").and_then(Value::as_bool).unwrap_or(true);
+    let bid = agent.business_id.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        let qp = env_check::quality_store_file_path();
+        match action.as_str() {
+            "list_audits" => {
+                let qs = load_quality_store_from(&qp)?;
+                let lines: Vec<String> = qs
+                    .audits
+                    .iter()
+                    .filter(|a| bid.is_empty() || a.business_id.as_deref() == Some(bid.as_str()))
+                    .take(10)
+                    .map(|a| {
+                        let sc = a.diagnosis.as_ref().map(|d| d.score.to_string()).unwrap_or_else(|| "-".to_string());
+                        format!("id={} | {} | {}점 | 조회:{:?}", a.id, a.title.trim(), sc, a.metrics.views)
+                    })
+                    .collect();
+                Ok::<_, String>((
+                    false,
+                    AgentToolResult {
+                        tool: "manage_quality".to_string(),
+                        status: "ok".to_string(),
+                        title: format!("품질 진단 {}건 조회", lines.len()),
+                        detail: if lines.is_empty() { "저장된 진단이 없습니다.".to_string() } else { lines.join("\n") },
+                        audit_id: qs.audits.first().map(|a| a.id.clone()),
+                        ..Default::default()
+                    },
+                ))
+            }
+            "list_directives" => {
+                let qs = load_quality_store_from(&qp)?;
+                let lines: Vec<String> = qs
+                    .directives
+                    .iter()
+                    .filter(|d| bid.is_empty() || d.business_id.is_none() || d.business_id.as_deref() == Some(bid.as_str()))
+                    .take(15)
+                    .map(|d| format!("id={} | [{}] {} (활성={})", d.id, d.channel, d.rule_text, d.active))
+                    .collect();
+                Ok((
+                    false,
+                    tool_msg(
+                        "manage_quality",
+                        "ok",
+                        format!("품질 개선 지침 {}건 조회", lines.len()),
+                        if lines.is_empty() { "등록된 지침이 없습니다.".to_string() } else { lines.join("\n") },
+                    ),
+                ))
+            }
+            "toggle_directive" => {
+                let Some(id) = target_id else {
+                    return Ok((false, tool_msg("manage_quality", "warn", "id 필요", "토글할 지침 id가 필요합니다.")));
+                };
+                toggle_directive_in(&qp, &id, active)?;
+                Ok((true, tool_msg("manage_quality", "ok", format!("지침 {}", if active { "활성화" } else { "비활성화" }), format!("id={}", id))))
+            }
+            "delete_directive" => {
+                let Some(id) = target_id else {
+                    return Ok((false, tool_msg("manage_quality", "warn", "id 필요", "삭제할 지침 id가 필요합니다.")));
+                };
+                delete_directive_in(&qp, &id)?;
+                Ok((true, tool_msg("manage_quality", "ok", "개선 지침 삭제 완료", format!("id={}", id))))
+            }
+            "delete_audit" => {
+                let Some(id) = target_id else {
+                    return Ok((false, tool_msg("manage_quality", "warn", "id 필요", "삭제할 진단 id가 필요합니다.")));
+                };
+                delete_audit_in(&qp, &id)?;
+                Ok((true, tool_msg("manage_quality", "ok", "진단 기록 삭제 완료", format!("id={}", id))))
+            }
+            _ => Ok((false, tool_msg("manage_quality", "warn", "지원하지 않는 action", "list_audits, list_directives, toggle_directive, delete_directive, delete_audit 중 선택하세요."))),
+        }
+    })
+    .await
+    .map_err(|e| format!("품질 관리 실패: {}", e))??;
+
+    if res.0 {
+        let _ = app.emit("quality-store-updated", "");
+        actions_summary.push(res.1.title.clone());
+    }
+    Ok(res.1)
+}
+
+async fn tool_manage_app_settings(
+    app: &tauri::AppHandle,
+    agent: &mut ContentAgent,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let action = args_obj
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("get_status")
+        .trim()
+        .to_ascii_lowercase();
+
+    match action.as_str() {
+        "get_status" => {
+            let (img, tr, sched_en, sched_count) = tokio::task::spawn_blocking(|| {
+                let img = image_gen::load_image_settings_from(&env_check::image_settings_file_path()).unwrap_or_default();
+                let tr = trend::load_trend_settings_from(&env_check::trend_settings_file_path()).unwrap_or_default();
+                let sc = scheduler::load_scheduler_store_from(&env_check::scheduler_file_path()).unwrap_or_default();
+                (img, tr, sc.enabled, sc.jobs.len())
+            })
+            .await
+            .map_err(|e| format!("설정 상태 조회 실패: {}", e))?;
+            let summary = format!(
+                "이미지 공급자: {} (deAPI 키={}, deAPI 모델={}, Kie 키={}, Kie 모델={})\n네이버 트렌드 OpenAPI 키={}, SearchAd 키={}\n에이전트 텍스트 모델: {}\n전역 스케줄러: {} ({}개 작업)",
+                img.provider.as_deref().unwrap_or("deapi"),
+                if img.deapi_api_key.trim().is_empty() { "미설정" } else { "연동됨" },
+                img.deapi_model.as_deref().unwrap_or("기본"),
+                if img.kie_api_key.trim().is_empty() { "미설정" } else { "연동됨" },
+                img.kie_model.as_deref().unwrap_or("기본"),
+                if tr.naver_client_id.trim().is_empty() { "미설정" } else { "연동됨" },
+                if tr.naver_ad_api_key.trim().is_empty() { "미설정" } else { "연동됨" },
+                agent.config.text_model.as_deref().unwrap_or("기본(gemini-4-hydrogen-low)"),
+                if sched_en { "활성" } else { "중지" },
+                sched_count
+            );
+            Ok(tool_msg("manage_app_settings", "ok", "앱 설정 · 연동 상태 확인", summary))
+        }
+        "update_image_settings" => {
+            let prov = args_obj.get("image_provider").and_then(Value::as_str).map(str::trim).filter(|s| *s == "deapi" || *s == "kie").map(str::to_string);
+            let deapi_m = args_obj.get("deapi_model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            let kie_m = args_obj.get("kie_model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            let saved = tokio::task::spawn_blocking(move || {
+                let path = env_check::image_settings_file_path();
+                let mut img = image_gen::load_image_settings_from(&path)?;
+                if let Some(p) = prov { img.provider = Some(p); }
+                if let Some(dm) = deapi_m { img.deapi_model = Some(dm); }
+                if let Some(km) = kie_m { img.kie_model = Some(km); }
+                image_gen::save_image_settings_to(&path, &img)?;
+                Ok::<_, String>(img.provider.unwrap_or_else(|| "deapi".to_string()))
+            })
+            .await
+            .map_err(|e| format!("이미지 설정 저장 실패: {}", e))??;
+            actions_summary.push(format!("이미지 설정 변경: {}", saved));
+            Ok(tool_msg("manage_app_settings", "ok", "이미지 설정 변경 완료", format!("기본 공급자: {}", saved)))
+        }
+        "update_agent_model" => {
+            let tm = args_obj
+                .get("text_model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            agent.config.text_model = tm.clone();
+            actions_summary.push("에이전트 텍스트 모델 변경".to_string());
+            Ok(tool_msg(
+                "manage_app_settings",
+                "ok",
+                "텍스트 모델 변경 완료",
+                tm.unwrap_or_else(|| "기본 모델".to_string()),
+            ))
+        }
+        "check_login" => {
+            let plat = args_obj
+                .get("platform")
+                .and_then(Value::as_str)
+                .unwrap_or(agent.config.blog_platform.as_str())
+                .trim()
+                .to_string();
+            let prof_id = args_obj
+                .get("profile_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| agent.config.blog_profile_id.clone());
+            let app_state = app.state::<AppState>();
+            match Box::pin(crate::check_platform_login_with_state(
+                &app_state,
+                &plat,
+                clean_opt(Some(&agent.business_id)).as_deref(),
+                prof_id.as_deref(),
+            ))
+            .await
+            {
+                Ok(st) => {
+                    let blog_names: Vec<String> = st.blogs.iter().map(|b| format!("{}({})", b.name, b.url)).collect();
+                    Ok(tool_msg(
+                        "manage_app_settings",
+                        if st.logged_in { "ok" } else { "warn" },
+                        format!("{} {}", plat, if st.logged_in { "로그인됨" } else { "로그인 필요" }),
+                        format!(
+                            "계정: {} · 블로그: {}",
+                            st.account.unwrap_or_else(|| "-".to_string()),
+                            if blog_names.is_empty() { "없음".to_string() } else { blog_names.join(", ") }
+                        ),
+                    ))
+                }
+                Err(err) => Ok(tool_msg("manage_app_settings", "error", "로그인 점검 실패", err)),
+            }
+        }
+        _ => Ok(tool_msg(
+            "manage_app_settings",
+            "warn",
+            "지원하지 않는 action",
+            "get_status, update_image_settings, update_agent_model, check_login 중 선택하세요.",
+        )),
+    }
+}
+
+fn tool_navigate_app(
+    app: &tauri::AppHandle,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> AgentToolResult {
+    let tab = args_obj
+        .get("tab")
+        .and_then(Value::as_str)
+        .unwrap_or("agent")
+        .trim()
+        .to_ascii_lowercase();
+    let valid_tabs = [
+        "blog",
+        "trend",
+        "quality",
+        "cardnews",
+        "single-image",
+        "business",
+        "scheduler",
+        "agent",
+        "settings",
+    ];
+    let clean_tab = if valid_tabs.contains(&tab.as_str()) {
+        tab.as_str()
+    } else {
+        "agent"
+    };
+    if clean_tab == "settings" {
+        let _ = app.emit("open-settings", "");
+    } else {
+        let _ = app.emit("navigate-tab", clean_tab);
+    }
+    actions_summary.push(format!("화면 이동: {}", clean_tab));
+    AgentToolResult {
+        tool: "navigate_app".to_string(),
+        status: "ok".to_string(),
+        title: format!("{} 화면으로 이동", clean_tab),
+        detail: "요청하신 화면을 열었습니다.".to_string(),
+        post_id: args_obj.get("post_id").and_then(Value::as_str).map(str::to_string),
+        deck_id: args_obj.get("deck_id").and_then(Value::as_str).map(str::to_string),
+        trend_report_id: args_obj.get("report_id").and_then(Value::as_str).map(str::to_string),
+        audit_id: args_obj.get("audit_id").and_then(Value::as_str).map(str::to_string),
+        ..Default::default()
+    }
+}
+
+async fn dispatch_agent_tool(
+    app: &tauri::AppHandle,
+    agent_id: &str,
+    agent: &mut ContentAgent,
+    tc: &AgentToolCall,
+    pct: u8,
+    agy_path: &str,
+    model: Option<&str>,
+    clean_attached: &[String],
+    trimmed_user_msg: &str,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let mut dummy_ctx: Option<&mut RunningJobInfo> = None;
+    let args_obj = &tc.args;
+
+    match tc.tool.as_str() {
+        "create_or_update_business" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "tool",
+                pct,
+                "업체정보를 등록·연결하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            let now_b = now_epoch_ms();
+            let name = args_obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let category = args_obj
+                .get("category")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .map(str::to_string);
+            let description = args_obj
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .map(str::to_string);
+            let existing_biz_id = clean_opt(Some(&agent.business_id));
+            let attach_copy = clean_attached.to_vec();
+
+            let res = tokio::task::spawn_blocking(move || {
+                let bpath = env_check::businesses_file_path();
+                let current = load_businesses_from(&bpath).unwrap_or_default();
+                let existing = existing_biz_id
+                    .as_deref()
+                    .and_then(|bid| current.iter().find(|b| b.id == bid).cloned())
+                    .or_else(|| {
+                        name.as_deref().and_then(|n| {
+                            current
+                                .iter()
+                                .find(|b| b.name.eq_ignore_ascii_case(n))
+                                .cloned()
+                        })
+                    });
+
+                let mut profile = if let Some(mut ex) = existing {
+                    if let Some(n) = name {
+                        ex.name = n;
+                    }
+                    if let Some(c) = category {
+                        if !c.is_empty() {
+                            ex.category = c;
+                        }
+                    }
+                    if let Some(d) = description {
+                        if !d.is_empty() {
+                            ex.description = d;
+                        }
+                    }
+                    ex.updated_at = now_b;
+                    ex
+                } else {
+                    let new_id = format!("biz_{}", now_b);
+                    let resolved_name = name.ok_or_else(|| {
+                        "INVALID_INPUT|등록할 업체명을 말씀해 주세요.".to_string()
+                    })?;
+                    BusinessProfile {
+                        id: new_id,
+                        name: resolved_name,
+                        category: category.unwrap_or_default(),
+                        description: description.unwrap_or_default(),
+                        images: Vec::new(),
+                        default_preset_id: None,
+                        extra_profiles: Vec::new(),
+                        created_at: now_b,
+                        updated_at: now_b,
+                    }
+                };
+                if !attach_copy.is_empty() {
+                    if let Ok(imported) = crate::business::import_business_images_into(
+                        &env_check::business_images_dir(),
+                        &profile.id,
+                        &attach_copy,
+                    ) {
+                        for im in imported {
+                            profile.images.push(crate::business::BusinessImage {
+                                id: im.id,
+                                path: im.path,
+                                label: im.label,
+                            });
+                        }
+                    }
+                }
+                crate::business::upsert_business_in(&bpath, profile)
+            })
+            .await
+            .map_err(|e| format!("업체 저장 작업 실패: {}", e))?;
+
+            match res {
+                Ok(saved_biz) => {
+                    agent.business_id = saved_biz.id.clone();
+                    if agent.name == "새 콘텐츠 에이전트" || agent.name == "콘텐츠 총괄 에이전트" {
+                        agent.name = format!("{} 총괄 에이전트", saved_biz.name);
+                    }
+                    let _ = app.emit("businesses-updated", &saved_biz.id);
+                    actions_summary.push(format!("업체 연결: {}", saved_biz.name));
+                    Ok(tool_msg(
+                        "create_or_update_business",
+                        "ok",
+                        format!("업체 등록·연결 완료: {}", saved_biz.name),
+                        format!(
+                            "{} · 참고 사진 {}장",
+                            if saved_biz.category.is_empty() {
+                                "업종 미지정"
+                            } else {
+                                saved_biz.category.as_str()
+                            },
+                            saved_biz.images.len()
+                        ),
+                    ))
+                }
+                Err(err) => Ok(tool_msg(
+                    "create_or_update_business",
+                    "error",
+                    "업체 등록 실패",
+                    err,
+                )),
+            }
+        }
+        "update_agent_config" => {
+            if let Some(m) = args_obj.get("autonomy_mode").and_then(Value::as_str) {
+                agent.config.autonomy_mode = normalize_autonomy_mode(m);
+            }
+            if let Some(b) = args_obj.get("enable_blog").and_then(Value::as_bool) {
+                agent.config.enable_blog = b;
+            }
+            if let Some(b) = args_obj.get("enable_cardnews").and_then(Value::as_bool) {
+                agent.config.enable_cardnews = b;
+            }
+            if let Some(p) = args_obj.get("blog_platform").and_then(Value::as_str) {
+                agent.config.blog_platform = if p.trim().eq_ignore_ascii_case("tistory") {
+                    "tistory".to_string()
+                } else {
+                    "naver".to_string()
+                };
+            }
+            if let Some(u) = args_obj.get("blog_url").and_then(Value::as_str) {
+                agent.config.blog_url = clean_opt(Some(u));
+            }
+            if let Some(n) = args_obj.get("blog_image_count").and_then(Value::as_u64) {
+                agent.config.blog_image_count = (n as usize).min(5);
+            }
+            if let Some(m) = args_obj.get("cardnews_mode_id").and_then(Value::as_str) {
+                if !m.trim().is_empty() {
+                    agent.config.cardnews_mode_id = m.trim().to_string();
+                }
+            }
+            if let Some(n) = args_obj.get("cardnews_slide_count").and_then(Value::as_u64) {
+                agent.config.cardnews_slide_count = (n as usize).clamp(3, 10);
+            }
+            if let Some(n) = args_obj.get("min_interval_hours").and_then(Value::as_u64) {
+                agent.config.min_interval_hours = (n as u32).clamp(6, 336);
+            }
+            if let Some(n) = args_obj.get("max_interval_hours").and_then(Value::as_u64) {
+                agent.config.max_interval_hours = (n as u32).clamp(6, 336);
+            }
+            if let Some(t) = args_obj.get("preferred_time").and_then(Value::as_str) {
+                if scheduler::parse_hhmm(t).is_some() {
+                    agent.config.preferred_time = t.trim().to_string();
+                }
+            }
+            if let Some(arr) = args_obj.get("active_weekdays").and_then(Value::as_array) {
+                let wds: Vec<u8> = arr
+                    .iter()
+                    .filter_map(|v| v.as_u64())
+                    .map(|n| n as u8)
+                    .filter(|d| (1..=7).contains(d))
+                    .collect();
+                if !wds.is_empty() {
+                    agent.config.active_weekdays = wds;
+                }
+            }
+            if let Some(g) = args_obj.get("goal").and_then(Value::as_str) {
+                agent.config.goal = g.trim().to_string();
+            }
+            if let Some(v) = args_obj.get("brand_voice").and_then(Value::as_str) {
+                agent.config.brand_voice = v.trim().to_string();
+            }
+            if let Some(en) = args_obj.get("enabled").and_then(Value::as_bool) {
+                agent.enabled = en;
+            }
+            agent.config = normalize_agent_config(agent.config.clone());
+            actions_summary.push("에이전트 운영 설정 변경".to_string());
+            Ok(tool_msg(
+                "update_agent_config",
+                "ok",
+                "운영 설정 업데이트 완료",
+                format!(
+                    "자율성: {} · 선호 시각: {}",
+                    agent.config.autonomy_mode, agent.config.preferred_time
+                ),
+            ))
+        }
+        "analyze_trend" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "trend",
+                pct,
+                "네이버·구글 트렌드 분석 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            let app_state = app.state::<AppState>();
+            let exec_guard = app_state.scheduler_exec_lock.try_lock();
+            if exec_guard.is_err() {
+                return Ok(tool_msg(
+                    "analyze_trend",
+                    "warn",
+                    "트렌드 분석 대기",
+                    "다른 자동 작업이 실행 중이어서 완료 후 다시 요청해 주세요.",
+                ));
+            }
+            let (biz_now, trend_settings) = tokio::task::spawn_blocking({
+                let bid = agent.business_id.clone();
+                move || {
+                    let b = if bid.is_empty() {
+                        None
+                    } else {
+                        load_businesses_from(&env_check::businesses_file_path())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .find(|x| x.id == bid)
+                    };
+                    let ts = trend::load_trend_settings_from(&env_check::trend_settings_file_path())
+                        .unwrap_or_default();
+                    (b, ts)
+                }
+            })
+            .await
+            .unwrap_or((None, Default::default()));
+
+            let seed = args_obj
+                .get("prompt")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if let Some(ref b) = biz_now {
+                        format!("{} {} 최신 트렌드 분석", b.name, b.category)
+                    } else {
+                        trimmed_user_msg.to_string()
+                    }
+                });
+            let manual_kws: Vec<String> = args_obj
+                .get("manual_keywords")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .take(10)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let range = args_obj
+                .get("range")
+                .and_then(Value::as_str)
+                .unwrap_or("3m")
+                .to_string();
+
+            let treq = TrendAnalyzeRequest {
+                prompt: seed,
+                manual_keywords: manual_kws,
+                range,
+                geo: "KR".to_string(),
+                business_id: clean_opt(Some(&agent.business_id)),
+                business_context: scheduler::build_business_context(
+                    biz_now.as_ref(),
+                    &agent.config.image_ref_mode,
+                ),
+                model: model.map(str::to_string),
+            };
+            let res = match Box::pin(trend::analyze_trend_pipeline(
+                agy_path,
+                &trend_settings,
+                &treq,
+                |_, _| {},
+            ))
+            .await
+            {
+                Ok(report) => {
+                    let saved_rep = tokio::task::spawn_blocking(move || {
+                        trend::upsert_trend_report_in(&env_check::trend_reports_file_path(), report)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r);
+                    match saved_rep {
+                        Ok(rep) => {
+                            let _ = app.emit("trend-reports-updated", &rep.id);
+                            agent.last_trend_report_id = Some(rep.id.clone());
+                            agent.last_trend_at = Some(rep.updated_at);
+                            actions_summary.push(format!("트렌드 분석: {}", rep.title));
+                            AgentToolResult {
+                                tool: "analyze_trend".to_string(),
+                                status: "ok".to_string(),
+                                title: rep.title.clone(),
+                                detail: format!(
+                                    "키워드 {}개 · 추천 주제 {}개 도출",
+                                    rep.keywords.len(),
+                                    rep.recommendations.len()
+                                ),
+                                trend_report_id: Some(rep.id),
+                                ..Default::default()
+                            }
+                        }
+                        Err(e) => tool_msg("analyze_trend", "error", "트렌드 저장 실패", e),
+                    }
+                }
+                Err(err) => tool_msg("analyze_trend", "error", "트렌드 분석 실패", err),
+            };
+            drop(exec_guard);
+            Ok(res)
+        }
+        "generate_blog_post" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "produce_blog",
+                pct,
+                "블로그 글 · 이미지를 생성하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            let app_state = app.state::<AppState>();
+            let exec_guard = app_state.scheduler_exec_lock.try_lock();
+            if exec_guard.is_err() {
+                return Ok(tool_msg(
+                    "generate_blog_post",
+                    "warn",
+                    "블로그 생성 대기",
+                    "다른 자동 작업이 실행 중입니다.",
+                ));
+            }
+            let topic = args_obj
+                .get("topic")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| trimmed_user_msg.to_string());
+            let extra_inst = args_obj
+                .get("instructions")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let auto_pub_flag = args_obj
+                .get("auto_publish")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let (biz_now, presets) = tokio::task::spawn_blocking({
+                let bid = agent.business_id.clone();
+                move || {
+                    let b = if bid.is_empty() {
+                        None
+                    } else {
+                        load_businesses_from(&env_check::businesses_file_path())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .find(|x| x.id == bid)
+                    };
+                    let pr = load_presets_from(&env_check::presets_file_path()).unwrap_or_default();
+                    (b, pr)
+                }
+            })
+            .await
+            .unwrap_or((None, Vec::new()));
+
+            let eff_preset =
+                scheduler::resolve_effective_preset(&presets, None, None, biz_now.as_ref());
+            let merged_inst = scheduler::compose_instructions(
+                eff_preset.as_ref().map(|p| p.text.as_str()),
+                &agent.config.brand_voice,
+                extra_inst,
+            );
+            let blog_cfg = BlogJobConfig {
+                model: model.map(str::to_string),
+                auto_image_count: agent.config.blog_image_count.min(5),
+                image_provider: agent.config.image_provider.clone(),
+                image_model: agent.config.image_model.clone(),
+                image_ref_mode: agent.config.image_ref_mode.clone(),
+                auto_confirm: auto_pub_flag || agent.config.autonomy_mode != "approval",
+            };
+            let mut temp_run = RunningJobInfo {
+                job_id: scheduler::agent_schedule_job_id(agent_id),
+                job_name: agent.name.clone(),
+                action: ScheduleActionKind::RunContentAgent,
+                stage: "블로그 글 작성 중...".to_string(),
+                pct,
+                topic: Some(topic.clone()),
+                title: None,
+                business_id: clean_opt(Some(&agent.business_id)),
+                post_id: None,
+                started_at: now_epoch_ms(),
+            };
+            let res = match Box::pin(scheduler::generate_blog_post_for_job(
+                app,
+                &mut temp_run,
+                agy_path,
+                &topic,
+                merged_inst,
+                biz_now.as_ref(),
+                &blog_cfg,
+            ))
+            .await
+            {
+                Ok((saved_post, title)) => {
+                    let _ = app.emit("scheduler-posts-updated", &saved_post.id);
+                    let mut pub_url: Option<String> = None;
+                    let mut inb_id: Option<String> = None;
+                    let should_pub = auto_pub_flag || agent.config.autonomy_mode == "full_auto";
+                    let should_draft = !should_pub && agent.config.autonomy_mode == "draft_auto";
+
+                    if should_pub || should_draft {
+                        let up_cfg = UploadJobConfig {
+                            platform: agent.config.blog_platform.clone(),
+                            profile_id: agent.config.blog_profile_id.clone(),
+                            blog_url: agent.config.blog_url.clone(),
+                            blog_name: agent.config.blog_name.clone(),
+                            mode: if should_pub {
+                                PublishMode::Publish
+                            } else {
+                                PublishMode::Draft
+                            },
+                            visibility: agent.config.blog_visibility.clone(),
+                            category: agent.config.blog_category.clone(),
+                        };
+                        if let Ok(rec) = Box::pin(scheduler::publish_saved_post_for_job(
+                            app,
+                            &saved_post,
+                            clean_opt(Some(&agent.business_id)).as_deref(),
+                            &up_cfg,
+                        ))
+                        .await
+                        {
+                            let _ = app.emit("scheduler-posts-updated", &saved_post.id);
+                            if should_pub {
+                                pub_url = rec.post_url.clone();
+                                if let Some(ref u) = pub_url {
+                                    let norm_u = u.trim().trim_end_matches('/').to_ascii_lowercase();
+                                    if !agent.tracked_posts.iter().any(|t| {
+                                        t.url.trim().trim_end_matches('/').to_ascii_lowercase()
+                                            == norm_u
+                                    }) {
+                                        agent.tracked_posts.insert(
+                                            0,
+                                            TrackedContentItem {
+                                                id: format!("trk_{}", rec.uploaded_at),
+                                                channel: "blog".to_string(),
+                                                platform: normalize_platform(&rec.platform)
+                                                    .to_string(),
+                                                source_id: Some(saved_post.id.clone()),
+                                                profile_id: rec.profile_id.clone(),
+                                                url: u.clone(),
+                                                title: title.clone(),
+                                                content_excerpt: strip_html_to_excerpt(
+                                                    &saved_post.html,
+                                                    700,
+                                                ),
+                                                published_at: rec.uploaded_at,
+                                                checkpoints_days: agent
+                                                    .config
+                                                    .audit_checkpoints_days
+                                                    .clone(),
+                                                audited_checkpoints: Vec::new(),
+                                                ..Default::default()
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if pub_url.is_none() && !should_draft {
+                        let now_i = now_epoch_ms();
+                        let new_iid = format!("inb_pub_{}", now_i);
+                        if ensure_inbox_item_dedup(
+                            &mut agent.inbox,
+                            AgentInboxItem {
+                                id: new_iid.clone(),
+                                kind: "approval_publish".to_string(),
+                                status: "open".to_string(),
+                                title: format!("발행 승인 대기: {}", title),
+                                summary: strip_html_to_excerpt(&saved_post.html, 160),
+                                post_id: Some(saved_post.id.clone()),
+                                question: Some("초안을 검토하고 발행할까요?".to_string()),
+                                created_at: now_i,
+                                ..Default::default()
+                            },
+                        ) {
+                            inb_id = Some(new_iid);
+                        }
+                    }
+                    actions_summary.push(format!("블로그 글 생성: {}", title));
+                    AgentToolResult {
+                        tool: "generate_blog_post".to_string(),
+                        status: "ok".to_string(),
+                        title: title.clone(),
+                        detail: if let Some(ref u) = pub_url {
+                            format!("자동 발행 완료 ({})", u)
+                        } else if should_draft {
+                            format!(
+                                "{} 임시저장 완료 (이미지 {}장)",
+                                agent.config.blog_platform,
+                                saved_post.images.len()
+                            )
+                        } else {
+                            format!(
+                                "초안 생성 완료 (이미지 {}장 · 발행 승인 대기)",
+                                saved_post.images.len()
+                            )
+                        },
+                        post_id: Some(saved_post.id),
+                        inbox_id: inb_id,
+                        url: pub_url,
+                        ..Default::default()
+                    }
+                }
+                Err(err) => tool_msg("generate_blog_post", "error", "블로그 생성 실패", err),
+            };
+            drop(exec_guard);
+            Ok(res)
+        }
+        "generate_cardnews" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "produce_cardnews",
+                pct,
+                "카드뉴스 스토리보드 · 이미지를 생성하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            let app_state = app.state::<AppState>();
+            let exec_guard = app_state.scheduler_exec_lock.try_lock();
+            if exec_guard.is_err() {
+                return Ok(tool_msg(
+                    "generate_cardnews",
+                    "warn",
+                    "카드뉴스 생성 대기",
+                    "다른 자동 작업이 실행 중입니다.",
+                ));
+            }
+            let topic = args_obj
+                .get("topic")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| trimmed_user_msg.to_string());
+            let extra_inst = args_obj
+                .get("instructions")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let req_mode = args_obj
+                .get("mode_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "auto");
+            let slides_n = args_obj
+                .get("slide_count")
+                .and_then(Value::as_u64)
+                .map(|n| (n as usize).clamp(3, 10))
+                .unwrap_or(agent.config.cardnews_slide_count);
+
+            let (biz_now, presets, cn_cfg) = tokio::task::spawn_blocking({
+                let bid = agent.business_id.clone();
+                move || {
+                    let b = if bid.is_empty() {
+                        None
+                    } else {
+                        load_businesses_from(&env_check::businesses_file_path())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .find(|x| x.id == bid)
+                    };
+                    let pr = load_presets_from(&env_check::presets_file_path()).unwrap_or_default();
+                    let cfg = load_cardnews_config_from(&env_check::cardnews_config_file_path()).ok();
+                    (b, pr, cfg)
+                }
+            })
+            .await
+            .unwrap_or((None, Vec::new(), None));
+
+            let resolved_mode = req_mode
+                .or_else(|| {
+                    if agent.config.cardnews_mode_id == "auto" {
+                        None
+                    } else {
+                        Some(agent.config.cardnews_mode_id.as_str())
+                    }
+                })
+                .filter(|cand| {
+                    cn_cfg
+                        .as_ref()
+                        .map(|c| c.modes.iter().any(|m| m.id == *cand))
+                        .unwrap_or_else(|| {
+                            matches!(
+                                *cand,
+                                "info_card" | "swipe_comic" | "magazine_photo" | "checklist_tips"
+                            )
+                        })
+                })
+                .unwrap_or("info_card")
+                .to_string();
+
+            let eff_preset =
+                scheduler::resolve_effective_preset(&presets, None, None, biz_now.as_ref());
+            let merged_inst = scheduler::compose_instructions(
+                eff_preset.as_ref().map(|p| p.text.as_str()),
+                &agent.config.brand_voice,
+                extra_inst,
+            );
+            let cn_job_cfg = CardNewsJobConfig {
+                mode_id: resolved_mode,
+                spec_id: agent.config.cardnews_spec_id.clone(),
+                slide_count: slides_n,
+                layout_mode: "single".to_string(),
+                enrich_story: true,
+                generate_images: agent.config.cardnews_generate_images,
+                image_provider: agent.config.image_provider.clone(),
+                image_model: agent.config.image_model.clone(),
+                model: model.map(str::to_string),
+            };
+            let mut temp_run = RunningJobInfo {
+                job_id: scheduler::agent_schedule_job_id(agent_id),
+                job_name: agent.name.clone(),
+                action: ScheduleActionKind::RunContentAgent,
+                stage: "카드뉴스 제작 중...".to_string(),
+                pct,
+                topic: Some(topic.clone()),
+                title: None,
+                business_id: clean_opt(Some(&agent.business_id)),
+                post_id: None,
+                started_at: now_epoch_ms(),
+            };
+            let res = match Box::pin(scheduler::generate_cardnews_for_job(
+                app,
+                &mut temp_run,
+                agy_path,
+                &topic,
+                merged_inst,
+                biz_now.as_ref(),
+                &cn_job_cfg,
+            ))
+            .await
+            {
+                Ok(mut deck) => {
+                    let mut qc_note = String::new();
+                    if agent.config.cardnews_run_consistency_qc {
+                        let ready_imgs = deck
+                            .slides
+                            .iter()
+                            .filter(|s| {
+                                s.image_path.as_deref().map(|p| !p.is_empty()).unwrap_or(false)
+                            })
+                            .count();
+                        if ready_imgs >= 2 {
+                            if let Ok(rep) = Box::pin(review_cardnews_consistency(
+                                agy_path,
+                                &deck,
+                                model,
+                                &env_check::cardnews_images_dir(),
+                                &[],
+                            ))
+                            .await
+                            {
+                                qc_note = format!(" · 일관성 {}점", rep.overall_score);
+                                deck.consistency = Some(rep);
+                                let d2 = deck.clone();
+                                if let Ok(Ok(sd)) = tokio::task::spawn_blocking(move || {
+                                    upsert_deck_in(&env_check::cardnews_decks_file_path(), d2)
+                                })
+                                .await
+                                {
+                                    deck = sd;
+                                }
+                            }
+                        }
+                    }
+                    let _ = app.emit("scheduler-cardnews-updated", &deck.id);
+                    let now_i = now_epoch_ms();
+                    let new_iid = format!("inb_cn_{}", now_i);
+                    let inbox_opt = if ensure_inbox_item_dedup(
+                        &mut agent.inbox,
+                        AgentInboxItem {
+                            id: new_iid.clone(),
+                            kind: "cardnews_ready".to_string(),
+                            status: "open".to_string(),
+                            title: format!("카드뉴스 제작 완료: {}", deck.title),
+                            summary: format!("{}장 슬라이드{}", deck.slides.len(), qc_note),
+                            deck_id: Some(deck.id.clone()),
+                            question: Some(
+                                "SNS 업로드 후 URL을 등록하면 성과를 자동 추적합니다.".to_string(),
+                            ),
+                            created_at: now_i,
+                            ..Default::default()
+                        },
+                    ) {
+                        Some(new_iid)
+                    } else {
+                        None
+                    };
+                    let slide_imgs: Vec<String> = deck
+                        .slides
+                        .iter()
+                        .filter_map(|s| s.image_path.clone())
+                        .filter(|p| Path::new(p).is_file())
+                        .take(4)
+                        .collect();
+                    actions_summary.push(format!("카드뉴스 제작: {}", deck.title));
+                    AgentToolResult {
+                        tool: "generate_cardnews".to_string(),
+                        status: "ok".to_string(),
+                        title: deck.title.clone(),
+                        detail: format!("{}장 제작 완료{}", deck.slides.len(), qc_note),
+                        deck_id: Some(deck.id),
+                        inbox_id: inbox_opt,
+                        image_paths: slide_imgs,
+                        ..Default::default()
+                    }
+                }
+                Err(err) => tool_msg("generate_cardnews", "error", "카드뉴스 제작 실패", err),
+            };
+            drop(exec_guard);
+            Ok(res)
+        }
+        "publish_blog_post" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "publish",
+                pct,
+                "블로그 글을 업로드하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            let app_state = app.state::<AppState>();
+            let exec_guard = app_state.scheduler_exec_lock.try_lock();
+            if exec_guard.is_err() {
+                return Ok(tool_msg(
+                    "publish_blog_post",
+                    "warn",
+                    "블로그 업로드 대기",
+                    "다른 자동 작업이 실행 중입니다.",
+                ));
+            }
+            let target_pid = args_obj
+                .get("post_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let mode_str = args_obj
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("publish");
+            let pub_mode = if mode_str.eq_ignore_ascii_case("draft") {
+                PublishMode::Draft
+            } else {
+                PublishMode::Publish
+            };
+
+            let post_opt = tokio::task::spawn_blocking({
+                let bid = agent.business_id.clone();
+                let pid = target_pid.clone();
+                move || {
+                    let posts = load_posts_from(&env_check::posts_file_path()).unwrap_or_default();
+                    if let Some(id) = pid {
+                        posts.into_iter().find(|p| p.id == id)
+                    } else if !bid.is_empty() {
+                        posts
+                            .into_iter()
+                            .find(|p| p.business_id.as_deref() == Some(bid.as_str()))
+                    } else {
+                        posts.into_iter().next()
+                    }
+                }
+            })
+            .await
+            .unwrap_or(None);
+
+            let Some(post) = post_opt else {
+                drop(exec_guard);
+                return Ok(tool_msg(
+                    "publish_blog_post",
+                    "warn",
+                    "업로드할 글 없음",
+                    "발행할 저장된 블로그 글을 찾지 못했습니다.",
+                ));
+            };
+
+            let up_cfg = UploadJobConfig {
+                platform: agent.config.blog_platform.clone(),
+                profile_id: agent.config.blog_profile_id.clone(),
+                blog_url: agent.config.blog_url.clone(),
+                blog_name: agent.config.blog_name.clone(),
+                mode: pub_mode.clone(),
+                visibility: agent.config.blog_visibility.clone(),
+                category: agent.config.blog_category.clone(),
+            };
+            let res = match Box::pin(scheduler::publish_saved_post_for_job(
+                app,
+                &post,
+                clean_opt(Some(&agent.business_id)).as_deref(),
+                &up_cfg,
+            ))
+            .await
+            {
+                Ok(rec) => {
+                    let pid = post.id.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        set_post_confirmed_in(&env_check::posts_file_path(), &pid, true)
+                    })
+                    .await;
+                    let _ = app.emit("scheduler-posts-updated", &post.id);
+                    if matches!(pub_mode, PublishMode::Publish) {
+                        if let Some(ref u) = rec.post_url {
+                            let norm_u = u.trim().trim_end_matches('/').to_ascii_lowercase();
+                            if !agent.tracked_posts.iter().any(|t| {
+                                t.url.trim().trim_end_matches('/').to_ascii_lowercase() == norm_u
+                            }) {
+                                agent.tracked_posts.insert(
+                                    0,
+                                    TrackedContentItem {
+                                        id: format!("trk_{}", rec.uploaded_at),
+                                        channel: "blog".to_string(),
+                                        platform: normalize_platform(&rec.platform).to_string(),
+                                        source_id: Some(post.id.clone()),
+                                        profile_id: rec.profile_id.clone(),
+                                        url: u.clone(),
+                                        title: post.title.clone(),
+                                        content_excerpt: strip_html_to_excerpt(&post.html, 700),
+                                        published_at: rec.uploaded_at,
+                                        checkpoints_days: agent.config.audit_checkpoints_days.clone(),
+                                        audited_checkpoints: Vec::new(),
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    for inb in &mut agent.inbox {
+                        if inb.status == "open"
+                            && inb.kind == "approval_publish"
+                            && inb.post_id.as_deref() == Some(post.id.as_str())
+                        {
+                            inb.status = "resolved".to_string();
+                            inb.resolved_at = Some(now_epoch_ms());
+                            inb.url = rec.post_url.clone();
+                        }
+                    }
+                    actions_summary.push(format!("블로그 업로드: {}", post.title));
+                    AgentToolResult {
+                        tool: "publish_blog_post".to_string(),
+                        status: "ok".to_string(),
+                        title: post.title,
+                        detail: rec
+                            .post_url
+                            .clone()
+                            .unwrap_or_else(|| format!("{} 업로드 완료", rec.platform)),
+                        post_id: Some(post.id),
+                        url: rec.post_url,
+                        ..Default::default()
+                    }
+                }
+                Err(err) => AgentToolResult {
+                    tool: "publish_blog_post".to_string(),
+                    status: "error".to_string(),
+                    title: "블로그 업로드 실패".to_string(),
+                    detail: err,
+                    post_id: Some(post.id),
+                    ..Default::default()
+                },
+            };
+            drop(exec_guard);
+            Ok(res)
+        }
+        "audit_performance" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "observe",
+                pct,
+                "게시물 성과를 수집·진단하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            let app_state = app.state::<AppState>();
+            let exec_guard = app_state.scheduler_exec_lock.try_lock();
+            if exec_guard.is_err() {
+                return Ok(tool_msg(
+                    "audit_performance",
+                    "warn",
+                    "성과 점검 대기",
+                    "다른 자동 작업이 실행 중입니다.",
+                ));
+            }
+            let force_all = args_obj
+                .get("force_all")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            agent.updated_at = now_epoch_ms();
+            *agent = save_agent_snapshot(app, agent.clone()).await?;
+            let res = match Box::pin(run_due_audits_inner(app, agent_id, force_all)).await {
+                Ok(sum) => {
+                    *agent = load_agent_by_id(app, agent_id).await?;
+                    let latest_aid = agent
+                        .tracked_posts
+                        .iter()
+                        .filter_map(|t| t.last_audit_id.clone())
+                        .next();
+                    actions_summary.push(format!("성과 점검 {}건 완료", sum.audited_count));
+                    AgentToolResult {
+                        tool: "audit_performance".to_string(),
+                        status: "ok".to_string(),
+                        title: format!("성과 점검 {}건 완료", sum.audited_count),
+                        detail: format!(
+                            "개선 지침 {}건 자동 반영 · 새 인박스 {}건",
+                            sum.applied_directives_count, sum.new_inbox_count
+                        ),
+                        audit_id: latest_aid,
+                        ..Default::default()
+                    }
+                }
+                Err(err) => tool_msg("audit_performance", "warn", "성과 점검 안내", err),
+            };
+            drop(exec_guard);
+            Ok(res)
+        }
+        "record_feedback" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "observe",
+                pct,
+                "피드백 수치를 반영해 재진단하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            let req_aid = args_obj
+                .get("audit_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let views_opt = args_obj.get("views").and_then(Value::as_u64);
+            let conv_opt = args_obj
+                .get("conversion_status")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .filter(|s| s == "yes" || s == "no");
+            let note_opt = args_obj
+                .get("note")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+
+            let target_audit_opt = tokio::task::spawn_blocking({
+                let bid = agent.business_id.clone();
+                let aid = req_aid.clone();
+                move || {
+                    let qs = load_quality_store_from(&env_check::quality_store_file_path())
+                        .unwrap_or_default();
+                    let found = if let Some(id) = aid {
+                        qs.audits.iter().find(|a| a.id == id).cloned()
+                    } else if !bid.is_empty() {
+                        qs.audits
+                            .iter()
+                            .find(|a| a.business_id.as_deref() == Some(bid.as_str()))
+                            .cloned()
+                    } else {
+                        qs.audits.first().cloned()
+                    };
+                    let hist: Vec<QualityAudit> = found
+                        .as_ref()
+                        .map(|t| {
+                            qs.audits
+                                .into_iter()
+                                .filter(|a| {
+                                    a.id != t.id
+                                        && a.business_id == t.business_id
+                                        && a.channel == t.channel
+                                        && a.diagnosis.is_some()
+                                })
+                                .take(5)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let biz_now = if bid.is_empty() {
+                        None
+                    } else {
+                        load_businesses_from(&env_check::businesses_file_path())
+                            .unwrap_or_default()
+                            .into_iter()
+                            .find(|b| b.id == bid)
+                    };
+                    (found, hist, biz_now)
+                }
+            })
+            .await
+            .unwrap_or((None, Vec::new(), None));
+
+            let (Some(mut target_audit), hist, biz_now) = target_audit_opt else {
+                return Ok(tool_msg(
+                    "record_feedback",
+                    "warn",
+                    "피드백 대상 진단 없음",
+                    "먼저 게시물 URL을 추적 등록하거나 성과 점검을 실행해 주세요.",
+                ));
+            };
+
+            let now_f = now_epoch_ms();
+            if let Some(v) = views_opt {
+                target_audit.metrics.views = Some(v);
+                target_audit.metrics.collected_at = now_f;
+            }
+            if let Some(ref c) = conv_opt {
+                target_audit.conversion_feedback.status = c.clone();
+                target_audit.conversion_feedback.note = note_opt.clone();
+                target_audit.conversion_feedback.answered_at = Some(now_f);
+            }
+
+            match Box::pin(evaluate_quality_with_ai(
+                agy_path,
+                &target_audit,
+                biz_now.as_ref(),
+                &hist,
+                model,
+            ))
+            .await
+            {
+                Ok(diag) => {
+                    if diag.verdict_code == "ask_conversion"
+                        && target_audit.conversion_feedback.status == "unasked"
+                    {
+                        target_audit.conversion_feedback.status = "pending".to_string();
+                    }
+                    target_audit.diagnosis = Some(diag.clone());
+                    target_audit.updated_at = now_epoch_ms();
+                    let should_apply = diag.verdict_code != "ask_conversion"
+                        && !diag.suggested_directives.is_empty();
+                    let saved_aud = tokio::task::spawn_blocking({
+                        let to_s = target_audit.clone();
+                        let sug = diag.suggested_directives.clone();
+                        move || {
+                            let qp = env_check::quality_store_file_path();
+                            let out = upsert_audit_in(&qp, to_s)?;
+                            if should_apply {
+                                apply_suggested_directives_in(
+                                    &qp,
+                                    &out.id,
+                                    out.business_id.as_deref(),
+                                    &out.channel,
+                                    &sug,
+                                )?;
+                            }
+                            Ok::<_, String>(out)
+                        }
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r);
+
+                    match saved_aud {
+                        Ok(sa) => {
+                            let _ = app.emit("quality-store-updated", &sa.id);
+                            for trk in &mut agent.tracked_posts {
+                                if trk.last_audit_id.as_deref() == Some(sa.id.as_str()) {
+                                    trk.last_views = sa.metrics.views;
+                                    trk.last_verdict_code = Some(diag.verdict_code.clone());
+                                    trk.last_score = Some(diag.score);
+                                    trk.last_audited_at = Some(sa.updated_at);
+                                }
+                            }
+                            for inb in &mut agent.inbox {
+                                if inb.status == "open"
+                                    && inb.audit_id.as_deref() == Some(sa.id.as_str())
+                                    && ((views_opt.is_some() && inb.kind == "need_views")
+                                        || (conv_opt.is_some() && inb.kind == "ask_conversion"))
+                                {
+                                    inb.status = "resolved".to_string();
+                                    inb.resolved_at = Some(now_epoch_ms());
+                                }
+                            }
+                            actions_summary.push(format!("성과 재진단 완료: {}", diag.verdict_label));
+                            Ok(AgentToolResult {
+                                tool: "record_feedback".to_string(),
+                                status: "ok".to_string(),
+                                title: format!("재진단 완료: {} ({}점)", diag.verdict_label, diag.score),
+                                detail: diag.summary,
+                                audit_id: Some(sa.id),
+                                ..Default::default()
+                            })
+                        }
+                        Err(e) => Ok(tool_msg("record_feedback", "error", "재진단 저장 실패", e)),
+                    }
+                }
+                Err(err) => Ok(tool_msg("record_feedback", "error", "피드백 재진단 실패", err)),
+            }
+        }
+        "register_tracked_url" => {
+            let raw_url = args_obj
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let title_opt = args_obj.get("title").and_then(Value::as_str);
+            let ch_opt = args_obj.get("channel").and_then(Value::as_str);
+            match crate::validate_external_url(raw_url) {
+                Ok(validated) => {
+                    let (det_plat, det_ch) = quality::detect_platform_from_url(&validated);
+                    let eff_ch = ch_opt.map(normalize_channel).unwrap_or(det_ch);
+                    let now_t = now_epoch_ms();
+                    let norm_u = validated.trim().trim_end_matches('/').to_ascii_lowercase();
+                    if !agent.tracked_posts.iter().any(|t| {
+                        t.url.trim().trim_end_matches('/').to_ascii_lowercase() == norm_u
+                    }) {
+                        agent.tracked_posts.insert(
+                            0,
+                            TrackedContentItem {
+                                id: format!("trk_ext_{}", now_t),
+                                channel: eff_ch.to_string(),
+                                platform: det_plat.to_string(),
+                                url: validated.clone(),
+                                title: title_opt
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("외부 게시물")
+                                    .to_string(),
+                                published_at: now_t,
+                                checkpoints_days: agent.config.audit_checkpoints_days.clone(),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    actions_summary.push(format!("URL 추적 등록: {}", validated));
+                    Ok(AgentToolResult {
+                        tool: "register_tracked_url".to_string(),
+                        status: "ok".to_string(),
+                        title: "외부 URL 추적 등록 완료".to_string(),
+                        detail: validated.clone(),
+                        url: Some(validated),
+                        ..Default::default()
+                    })
+                }
+                Err(err) => Ok(tool_msg("register_tracked_url", "error", "URL 등록 실패", err)),
+            }
+        }
+        "add_quality_directive" => {
+            let rule_text = args_obj
+                .get("rule_text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            if rule_text.is_empty() {
+                return Ok(tool_msg(
+                    "add_quality_directive",
+                    "warn",
+                    "지침 내용 비어 있음",
+                    "추가할 지침 문구를 알려 주세요.",
+                ));
+            }
+            let ch = normalize_channel(args_obj.get("channel").and_then(Value::as_str).unwrap_or("blog"))
+                .to_string();
+            let cat = normalize_category(
+                args_obj.get("category").and_then(Value::as_str).unwrap_or("custom"),
+            )
+            .to_string();
+            let reason = args_obj
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("대화 지시로 추가")
+                .to_string();
+            let now_d = now_epoch_ms();
+            let d_obj = QualityDirective {
+                id: format!("qdir_chat_{}", now_d),
+                business_id: clean_opt(Some(&agent.business_id)),
+                channel: ch.clone(),
+                category: cat,
+                rule_text: rule_text.clone(),
+                reason,
+                source_audit_id: None,
+                active: true,
+                created_at: now_d,
+                updated_at: now_d,
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                upsert_directive_in(&env_check::quality_store_file_path(), d_obj)
+            })
+            .await;
+            let _ = app.emit("quality-store-updated", "");
+            actions_summary.push(format!("개선 지침({}) 추가: {}", ch, rule_text));
+            Ok(tool_msg(
+                "add_quality_directive",
+                "ok",
+                format!("개선 지침({}) 추가 완료", if ch == "sns" { "SNS" } else { "블로그" }),
+                rule_text,
+            ))
+        }
+        "schedule_next_run" => {
+            let delay = args_obj
+                .get("delay_hours")
+                .and_then(Value::as_u64)
+                .map(|n| n as u32)
+                .unwrap_or(agent.config.min_interval_hours);
+            let hhmm = args_obj
+                .get("time_hhmm")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| scheduler::parse_hhmm(s).is_some());
+            if let Some(t) = hhmm {
+                agent.config.preferred_time = t.to_string();
+            }
+            if let Some(arr) = args_obj.get("weekdays").and_then(Value::as_array) {
+                let wds: Vec<u8> = arr
+                    .iter()
+                    .filter_map(|v| v.as_u64())
+                    .map(|n| n as u8)
+                    .filter(|d| (1..=7).contains(d))
+                    .collect();
+                if !wds.is_empty() {
+                    agent.config.active_weekdays = wds;
+                }
+            }
+            let next_ts = compute_agent_next_run_at(Local::now(), delay, hhmm, &agent.config);
+            agent.enabled = true;
+            agent.next_run_at = Some(next_ts);
+            if let Some(prev) = args_obj.get("next_focus_preview").and_then(Value::as_str) {
+                agent.next_focus_preview = prev.trim().to_string();
+            }
+            if let Some(rsn) = args_obj.get("reason").and_then(Value::as_str) {
+                agent.next_schedule_reason = rsn.trim().to_string();
+            }
+            actions_summary.push("다음 실행 스케줄 예약".to_string());
+            Ok(AgentToolResult {
+                tool: "schedule_next_run".to_string(),
+                status: "ok".to_string(),
+                title: "다음 실행 스케줄 예약 완료".to_string(),
+                detail: agent.next_schedule_reason.clone(),
+                next_run_at: Some(next_ts),
+                ..Default::default()
+            })
+        }
+        "run_full_cycle" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "strategize",
+                pct,
+                "전체 자율 사이클을 실행하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            let app_state = app.state::<AppState>();
+            let exec_guard = app_state.scheduler_exec_lock.try_lock();
+            if exec_guard.is_err() {
+                return Ok(tool_msg(
+                    "run_full_cycle",
+                    "warn",
+                    "풀 사이클 실행 대기",
+                    "다른 자동 작업이 실행 중입니다.",
+                ));
+            }
+            agent.updated_at = now_epoch_ms();
+            *agent = save_agent_snapshot(app, agent.clone()).await?;
+            let res = match Box::pin(execute_agent_cycle_inner(app, agent_id, None, true)).await {
+                Ok(run) => {
+                    *agent = load_agent_by_id(app, agent_id).await?;
+                    if let Ok(mut g) = app.state::<AppState>().running_agent_id.lock() {
+                        *g = Some(agent_id.to_string());
+                    }
+                    actions_summary.push(format!("풀 사이클 완료: {}", run.summary));
+                    AgentToolResult {
+                        tool: "run_full_cycle".to_string(),
+                        status: if run.status == "error" { "error" } else { "ok" }.to_string(),
+                        title: format!("자율 1사이클 완료: {}", run.summary),
+                        detail: run.strategy_focus,
+                        post_id: run.created_post_id,
+                        deck_id: run.created_deck_id,
+                        trend_report_id: run.trend_report_id,
+                        url: run.published_url,
+                        next_run_at: run.next_run_at,
+                        ..Default::default()
+                    }
+                }
+                Err(err) => {
+                    if let Ok(mut g) = app.state::<AppState>().running_agent_id.lock() {
+                        *g = Some(agent_id.to_string());
+                    }
+                    tool_msg("run_full_cycle", "error", "풀 사이클 실행 실패", err)
+                }
+            };
+            drop(exec_guard);
+            Ok(res)
+        }
+        "generate_images" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "images",
+                pct,
+                "AI 이미지를 생성하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_generate_images(
+                app,
+                agy_path,
+                args_obj,
+                trimmed_user_msg,
+                actions_summary,
+            ))
+            .await
+        }
+        "manage_posts" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "tool",
+                pct,
+                "블로그 글을 조회·관리하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_manage_posts(app, agent, args_obj, actions_summary)).await
+        }
+        "manage_cardnews" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "produce_cardnews",
+                pct,
+                "카드뉴스를 조회·관리하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_manage_cardnews(
+                app,
+                agent,
+                agy_path,
+                model,
+                args_obj,
+                actions_summary,
+            ))
+            .await
+        }
+        "manage_scheduler" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "scheduler",
+                pct,
+                "스케줄러 작업을 관리하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_manage_scheduler(app, agent, args_obj, actions_summary)).await
+        }
+        "manage_businesses" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "tool",
+                pct,
+                "업체 정보를 관리하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_manage_businesses(app, agent, args_obj, actions_summary)).await
+        }
+        "manage_presets" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "tool",
+                pct,
+                "작성 지침 프리셋을 관리하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_manage_presets(app, agent, args_obj, actions_summary)).await
+        }
+        "manage_trends" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "trend",
+                pct,
+                "트렌드 리포트를 조회·연결하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_manage_trends(app, agent, args_obj, actions_summary)).await
+        }
+        "manage_quality" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "observe",
+                pct,
+                "품질 진단·지침을 조회·관리하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_manage_quality(app, agent, args_obj, actions_summary)).await
+        }
+        "manage_app_settings" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "tool",
+                pct,
+                "앱 설정 및 연동 상태를 확인하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_manage_app_settings(app, agent, args_obj, actions_summary)).await
+        }
+        "navigate_app" => Ok(tool_navigate_app(app, args_obj, actions_summary)),
+        other => Ok(tool_msg(
+            other,
+            "warn",
+            format!("알 수 없는 도구 요청: {}", other),
+            "지원되지 않는 도구 이름입니다.",
+        )),
+    }
+}
+
 pub(crate) async fn chat_with_agent(
     app: &tauri::AppHandle,
     agent_id: &str,
@@ -3334,8 +6970,7 @@ pub(crate) async fn chat_with_agent(
         .filter(|s| !s.is_empty())
         .collect();
 
-    // Persist user message immediately so the chat stream shows it right away
-    agent.messages.push(AgentMessage {
+    let user_msg = AgentMessage {
         id: format!("msg_u_{}", user_msg_ts),
         role: "user".to_string(),
         text: trimmed.to_string(),
@@ -3347,7 +6982,25 @@ pub(crate) async fn chat_with_agent(
         tool_results: Vec::new(),
         suggested_followups: Vec::new(),
         created_at: user_msg_ts,
-    });
+    };
+
+    let mut conv_log = tokio::task::spawn_blocking({
+        let aid = agent_id.to_string();
+        let existing_store_msgs = agent.messages.clone();
+        move || {
+            let hist_path = env_check::agent_history_file_path(&aid);
+            let mut log = load_agent_history_from(&hist_path, &aid)?;
+            if log.messages.is_empty() && !existing_store_msgs.is_empty() {
+                log.messages = existing_store_msgs;
+            }
+            Ok::<_, String>(log)
+        }
+    })
+    .await
+    .map_err(|e| format!("대화 기록 로드 실패: {}", e))??;
+
+    conv_log.messages.push(user_msg.clone());
+    agent.messages.push(user_msg);
     agent.updated_at = user_msg_ts;
     agent = save_agent_snapshot(app, agent).await?;
     let _ = app.emit("agent-store-updated", agent_id);
@@ -3356,8 +7009,8 @@ pub(crate) async fn chat_with_agent(
         app,
         agent_id,
         "chat",
-        10,
-        "에이전트가 요청을 분석하고 있습니다...",
+        8,
+        "에이전트가 요청과 전체 앱 상태를 분석하고 있습니다...",
         trimmed,
         &mut dummy_ctx,
     )
@@ -3371,1496 +7024,184 @@ pub(crate) async fn chat_with_agent(
         .path
         .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
 
-    let (biz_opt, audits, latest_trend, recent_posts, recent_decks) =
-        tokio::task::spawn_blocking({
-            let biz_id = agent.business_id.clone();
-            move || {
-                let biz = if biz_id.is_empty() {
-                    None
-                } else {
-                    load_businesses_from(&env_check::businesses_file_path())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .find(|b| b.id == biz_id)
-                };
-                let audits: Vec<QualityAudit> = if biz_id.is_empty() {
-                    Vec::new()
-                } else {
-                    load_quality_store_from(&env_check::quality_store_file_path())
-                        .unwrap_or_default()
-                        .audits
-                        .into_iter()
-                        .filter(|a| a.business_id.as_deref() == Some(biz_id.as_str()))
-                        .take(4)
-                        .collect()
-                };
-                let tr = if biz_id.is_empty() {
-                    None
-                } else {
-                    trend::load_trend_reports_from(&env_check::trend_reports_file_path())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .find(|r| r.business_id.as_deref() == Some(biz_id.as_str()))
-                };
-                let posts: Vec<SavedPost> = if biz_id.is_empty() {
-                    Vec::new()
-                } else {
-                    load_posts_from(&env_check::posts_file_path())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|p| p.business_id.as_deref() == Some(biz_id.as_str()))
-                        .take(5)
-                        .collect()
-                };
-                let decks: Vec<CardNewsDeck> = if biz_id.is_empty() {
-                    Vec::new()
-                } else {
-                    load_decks_from(&env_check::cardnews_decks_file_path())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|d| d.business_id.as_deref() == Some(biz_id.as_str()))
-                        .take(4)
-                        .collect()
-                };
-                (biz, audits, tr, posts, decks)
-            }
-        })
-        .await
-        .map_err(|e| format!("대화 컨텍스트 로드 실패: {}", e))?;
-
-    let prompt = build_chat_prompt(
-        &agent,
-        biz_opt.as_ref(),
-        &audits,
-        latest_trend.as_ref(),
-        &clean_attached,
-        &recent_posts,
-        &recent_decks,
-        trimmed,
-    );
-    let model = scheduler::resolve_scheduler_text_model(agent.config.text_model.as_deref());
-    let args = build_cli_args(&prompt, model.as_deref());
-    let stdout = run_agy_print_command(
-        &agy_path,
-        &args,
-        &std::env::temp_dir(),
-        AGY_AGENT_TIMEOUT_SECS,
-        "TIMEOUT|에이전트 대화 응답 시간이 초과되었습니다 (140초).",
-    )
-    .await?;
-    let parsed = parse_chat_reply_json(&stdout)?;
-
-    let mut actions_summary: Vec<String> = Vec::new();
-    let mut tool_results: Vec<AgentToolResult> = Vec::new();
-
-    let now_base = now_epoch_ms();
-    if let Some(ref req_line) = parsed.add_pending_request {
-        if !agent.pending_requests.iter().any(|r| r == req_line) {
-            agent.pending_requests.push(req_line.clone());
-        }
-        actions_summary.push(format!("다음 사이클 반영 요청 추가: {}", req_line));
-    }
-    if let Some(ref new_goal) = parsed.update_goal {
-        agent.config.goal = new_goal.clone();
-        actions_summary.push(format!("운영 목표 변경: {}", new_goal));
-    }
-    if let Some(ref dir) = parsed.add_directive {
-        let ch = parsed
-            .directive_channel
-            .as_deref()
-            .unwrap_or("blog")
-            .to_string();
-        let d_obj = QualityDirective {
-            id: format!("qdir_chat_{}", now_base),
-            business_id: if agent.business_id.is_empty() {
+    let (biz_opt, audits, latest_trend, app_ctx) = tokio::task::spawn_blocking({
+        let biz_id = agent.business_id.clone();
+        move || {
+            let ctx = load_global_app_context_sync(&biz_id);
+            let biz = if biz_id.is_empty() {
                 None
             } else {
-                Some(agent.business_id.clone())
-            },
-            channel: ch.clone(),
-            category: dir.category.clone(),
-            rule_text: dir.rule_text.clone(),
-            reason: dir.reason.clone(),
-            source_audit_id: None,
-            active: true,
-            created_at: now_base,
-            updated_at: now_base,
+                ctx.businesses.iter().find(|b| b.id == biz_id).cloned()
+            };
+            let audits: Vec<QualityAudit> = if biz_id.is_empty() {
+                Vec::new()
+            } else {
+                load_quality_store_from(&env_check::quality_store_file_path())
+                    .unwrap_or_default()
+                    .audits
+                    .into_iter()
+                    .filter(|a| a.business_id.as_deref() == Some(biz_id.as_str()))
+                    .take(4)
+                    .collect()
+            };
+            let tr = ctx.recent_trends.first().cloned();
+            (biz, audits, tr, ctx)
+        }
+    })
+    .await
+    .map_err(|e| format!("대화 컨텍스트 로드 실패: {}", e))?;
+
+    let model = scheduler::resolve_scheduler_text_model(agent.config.text_model.as_deref());
+    let mut actions_summary: Vec<String> = Vec::new();
+    let mut tool_results: Vec<AgentToolResult> = Vec::new();
+    let mut final_parsed = AgentChatReply {
+        done: true,
+        ..Default::default()
+    };
+
+    for step in 0..MAX_REACT_STEPS {
+        if step > 0 {
+            let reflect_pct = (25 + step * 18).min(88) as u8;
+            emit_agent_progress(
+                app,
+                agent_id,
+                "reflect",
+                reflect_pct,
+                &format!("실행 결과를 검토하고 다음 단계를 판단 중 ({}/{})...", step + 1, MAX_REACT_STEPS),
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+        }
+
+        let prompt = if step == 0 {
+            build_chat_prompt(
+                &agent,
+                biz_opt.as_ref(),
+                &audits,
+                latest_trend.as_ref(),
+                &clean_attached,
+                &app_ctx.recent_posts,
+                &app_ctx.recent_decks,
+                &conv_log.rolling_summary,
+                &conv_log.messages,
+                &app_ctx,
+                trimmed,
+            )
+        } else {
+            build_react_followup_prompt(&agent, trimmed, step, MAX_REACT_STEPS, &tool_results)
         };
-        let _ = tokio::task::spawn_blocking(move || {
-            upsert_directive_in(&env_check::quality_store_file_path(), d_obj)
-        })
-        .await;
-        let _ = app.emit("quality-store-updated", "");
-        actions_summary.push(format!("개선 지침({}) 추가: {}", ch, dir.rule_text));
-    }
 
-    let total_tools = parsed.tool_calls.len().max(1);
-    for (t_idx, tc) in parsed.tool_calls.iter().enumerate() {
-        let pct = 20u8
-            .saturating_add((((t_idx + 1) as f32 / total_tools as f32) * 70.0).round() as u8)
-            .min(92);
-        let args_obj = &tc.args;
+        let args = build_cli_args(&prompt, model.as_deref());
+        let stdout = Box::pin(run_agy_print_command(
+            &agy_path,
+            &args,
+            &std::env::temp_dir(),
+            AGY_AGENT_TIMEOUT_SECS,
+            "TIMEOUT|에이전트 대화 응답 시간이 초과되었습니다 (140초).",
+        ))
+        .await?;
+        let parsed = parse_chat_reply_json(&stdout)?;
 
-        match tc.tool.as_str() {
-            "create_or_update_business" => {
-                emit_agent_progress(
-                    app,
-                    agent_id,
-                    "tool",
-                    pct,
-                    "업체정보를 등록·연결하는 중...",
-                    "",
-                    &mut dummy_ctx,
-                )
-                .await;
-                let now_b = now_epoch_ms();
-                let name = args_obj
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let category = args_obj
-                    .get("category")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .map(str::to_string);
-                let description = args_obj
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .map(str::to_string);
+        if let Some(d_obj) = apply_chat_reply_mutations(&mut agent, &parsed, &mut actions_summary) {
+            let _ = tokio::task::spawn_blocking(move || {
+                upsert_directive_in(&env_check::quality_store_file_path(), d_obj)
+            })
+            .await;
+            let _ = app.emit("quality-store-updated", "");
+        }
 
-                let existing_biz_id = clean_opt(Some(&agent.business_id));
-                let attach_copy = clean_attached.clone();
-                let res = tokio::task::spawn_blocking(move || {
-                    let bpath = env_check::businesses_file_path();
-                    let existing = existing_biz_id.as_deref().and_then(|bid| {
-                        load_businesses_from(&bpath)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .find(|b| b.id == bid)
-                    });
-                    let mut profile = if let Some(mut ex) = existing {
-                        if let Some(n) = name {
-                            ex.name = n;
-                        }
-                        if let Some(c) = category {
-                            if !c.is_empty() {
-                                ex.category = c;
-                            }
-                        }
-                        if let Some(d) = description {
-                            if !d.is_empty() {
-                                ex.description = d;
-                            }
-                        }
-                        ex.updated_at = now_b;
-                        ex
-                    } else {
-                        let new_id = format!("biz_{}", now_b);
-                        let resolved_name = name.ok_or_else(|| {
-                            "INVALID_INPUT|등록할 업체명을 말씀해 주세요.".to_string()
-                        })?;
-                        BusinessProfile {
-                            id: new_id,
-                            name: resolved_name,
-                            category: category.unwrap_or_default(),
-                            description: description.unwrap_or_default(),
-                            images: Vec::new(),
-                            default_preset_id: None,
-                            extra_profiles: Vec::new(),
-                            created_at: now_b,
-                            updated_at: now_b,
-                        }
-                    };
-                    if !attach_copy.is_empty() {
-                        if let Ok(imported) = crate::business::import_business_images_into(
-                            &env_check::business_images_dir(),
-                            &profile.id,
-                            &attach_copy,
-                        ) {
-                            for im in imported {
-                                profile.images.push(crate::business::BusinessImage {
-                                    id: im.id,
-                                    path: im.path,
-                                    label: im.label,
-                                });
-                            }
-                        }
-                    }
-                    crate::business::upsert_business_in(&bpath, profile)
-                })
-                .await
-                .map_err(|e| format!("업체 저장 작업 실패: {}", e))?;
+        final_parsed.reply = parsed.reply.clone();
+        if !parsed.suggested_followups.is_empty() {
+            final_parsed.suggested_followups = parsed.suggested_followups.clone();
+        }
+        final_parsed.suggest_run_now |= parsed.suggest_run_now;
+        final_parsed.add_pending_request = parsed.add_pending_request.clone().or(final_parsed.add_pending_request);
+        final_parsed.update_goal = parsed.update_goal.clone().or(final_parsed.update_goal);
 
-                match res {
-                    Ok(saved_biz) => {
-                        agent.business_id = saved_biz.id.clone();
-                        if agent.name == "새 콘텐츠 에이전트" || agent.name == "콘텐츠 총괄 에이전트" {
-                            agent.name = format!("{} 총괄 에이전트", saved_biz.name);
-                        }
-                        let _ = app.emit("businesses-updated", &saved_biz.id);
-                        actions_summary.push(format!("업체 연결: {}", saved_biz.name));
-                        tool_results.push(AgentToolResult {
-                            tool: "create_or_update_business".to_string(),
-                            status: "ok".to_string(),
-                            title: format!("업체 등록·연결 완료: {}", saved_biz.name),
-                            detail: format!(
-                                "{} · 참고 사진 {}장",
-                                if saved_biz.category.is_empty() {
-                                    "업종 미지정"
-                                } else {
-                                    saved_biz.category.as_str()
-                                },
-                                saved_biz.images.len()
-                            ),
-                            ..Default::default()
-                        });
-                    }
-                    Err(err) => {
-                        tool_results.push(AgentToolResult {
-                            tool: "create_or_update_business".to_string(),
-                            status: "error".to_string(),
-                            title: "업체 등록 실패".to_string(),
-                            detail: err,
-                            ..Default::default()
-                        });
-                    }
-                }
+        if parsed.tool_calls.is_empty() || tool_results.len() >= MAX_TOTAL_TOOLS {
+            final_parsed.done = true;
+            break;
+        }
+
+        let remaining_budget = MAX_TOTAL_TOOLS - tool_results.len();
+        let batch: Vec<AgentToolCall> = parsed.tool_calls.iter().take(remaining_budget).cloned().collect();
+        let batch_len = batch.len().max(1);
+        let mut had_issue = false;
+        let mut had_inspection = false;
+
+        for (t_idx, tc) in batch.iter().enumerate() {
+            let base_pct = 18 + step * 16;
+            let pct = (base_pct + (((t_idx + 1) * 55) / batch_len)).min(92) as u8;
+            if is_inspection_only_tool(tc) {
+                had_inspection = true;
             }
-            "update_agent_config" => {
-                if let Some(m) = args_obj.get("autonomy_mode").and_then(Value::as_str) {
-                    agent.config.autonomy_mode = normalize_autonomy_mode(m);
-                }
-                if let Some(b) = args_obj.get("enable_blog").and_then(Value::as_bool) {
-                    agent.config.enable_blog = b;
-                }
-                if let Some(b) = args_obj.get("enable_cardnews").and_then(Value::as_bool) {
-                    agent.config.enable_cardnews = b;
-                }
-                if let Some(p) = args_obj.get("blog_platform").and_then(Value::as_str) {
-                    agent.config.blog_platform = if p.trim().eq_ignore_ascii_case("tistory") {
-                        "tistory".to_string()
-                    } else {
-                        "naver".to_string()
-                    };
-                }
-                if let Some(u) = args_obj.get("blog_url").and_then(Value::as_str) {
-                    agent.config.blog_url = clean_opt(Some(u));
-                }
-                if let Some(n) = args_obj.get("blog_image_count").and_then(Value::as_u64) {
-                    agent.config.blog_image_count = (n as usize).min(5);
-                }
-                if let Some(m) = args_obj.get("cardnews_mode_id").and_then(Value::as_str) {
-                    if !m.trim().is_empty() {
-                        agent.config.cardnews_mode_id = m.trim().to_string();
-                    }
-                }
-                if let Some(n) = args_obj.get("cardnews_slide_count").and_then(Value::as_u64) {
-                    agent.config.cardnews_slide_count = (n as usize).clamp(3, 10);
-                }
-                if let Some(n) = args_obj.get("min_interval_hours").and_then(Value::as_u64) {
-                    agent.config.min_interval_hours = (n as u32).clamp(6, 336);
-                }
-                if let Some(n) = args_obj.get("max_interval_hours").and_then(Value::as_u64) {
-                    agent.config.max_interval_hours = (n as u32).clamp(6, 336);
-                }
-                if let Some(t) = args_obj.get("preferred_time").and_then(Value::as_str) {
-                    if scheduler::parse_hhmm(t).is_some() {
-                        agent.config.preferred_time = t.trim().to_string();
-                    }
-                }
-                if let Some(arr) = args_obj.get("active_weekdays").and_then(Value::as_array) {
-                    let wds: Vec<u8> = arr
-                        .iter()
-                        .filter_map(|v| v.as_u64())
-                        .map(|n| n as u8)
-                        .filter(|d| (1..=7).contains(d))
-                        .collect();
-                    if !wds.is_empty() {
-                        agent.config.active_weekdays = wds;
-                    }
-                }
-                if let Some(g) = args_obj.get("goal").and_then(Value::as_str) {
-                    agent.config.goal = g.trim().to_string();
-                }
-                if let Some(v) = args_obj.get("brand_voice").and_then(Value::as_str) {
-                    agent.config.brand_voice = v.trim().to_string();
-                }
-                if let Some(en) = args_obj.get("enabled").and_then(Value::as_bool) {
-                    agent.enabled = en;
-                }
-                agent.config = normalize_agent_config(agent.config);
-                actions_summary.push("에이전트 운영 설정 변경".to_string());
-                tool_results.push(AgentToolResult {
-                    tool: "update_agent_config".to_string(),
-                    status: "ok".to_string(),
-                    title: "운영 설정 업데이트 완료".to_string(),
-                    detail: format!(
-                        "자율성: {} · 선호 시각: {}",
-                        agent.config.autonomy_mode, agent.config.preferred_time
-                    ),
-                    ..Default::default()
-                });
+            let res = Box::pin(dispatch_agent_tool(
+                app,
+                agent_id,
+                &mut agent,
+                tc,
+                pct,
+                &agy_path,
+                model.as_deref(),
+                &clean_attached,
+                trimmed,
+                &mut actions_summary,
+            ))
+            .await?;
+            if res.status == "error" || res.status == "warn" {
+                had_issue = true;
             }
-            "analyze_trend" => {
-                emit_agent_progress(
-                    app,
-                    agent_id,
-                    "trend",
-                    pct,
-                    "네이버·구글 트렌드 분석 중...",
-                    "",
-                    &mut dummy_ctx,
-                )
-                .await;
-                let app_state = app.state::<AppState>();
-                let exec_guard = app_state.scheduler_exec_lock.try_lock();
-                if exec_guard.is_err() {
-                    tool_results.push(AgentToolResult {
-                        tool: "analyze_trend".to_string(),
-                        status: "warn".to_string(),
-                        title: "트렌드 분석 대기".to_string(),
-                        detail: "다른 자동 작업이 실행 중이어서 완료 후 다시 요청해 주세요.".to_string(),
-                        ..Default::default()
-                    });
-                    continue;
-                }
-                let (biz_now, trend_settings) = tokio::task::spawn_blocking({
-                    let bid = agent.business_id.clone();
-                    move || {
-                        let b = if bid.is_empty() {
-                            None
-                        } else {
-                            load_businesses_from(&env_check::businesses_file_path())
-                                .unwrap_or_default()
-                                .into_iter()
-                                .find(|x| x.id == bid)
-                        };
-                        let ts = trend::load_trend_settings_from(&env_check::trend_settings_file_path())
-                            .unwrap_or_default();
-                        (b, ts)
-                    }
-                })
-                .await
-                .unwrap_or((None, Default::default()));
+            tool_results.push(res);
+        }
 
-                let seed = args_obj
-                    .get("prompt")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| {
-                        if let Some(ref b) = biz_now {
-                            format!("{} {} 최신 트렌드 분석", b.name, b.category)
-                        } else {
-                            trimmed.to_string()
-                        }
-                    });
-                let manual_kws: Vec<String> = args_obj
-                    .get("manual_keywords")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .take(10)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let range = args_obj
-                    .get("range")
-                    .and_then(Value::as_str)
-                    .unwrap_or("3m")
-                    .to_string();
-
-                let treq = TrendAnalyzeRequest {
-                    prompt: seed,
-                    manual_keywords: manual_kws,
-                    range,
-                    geo: "KR".to_string(),
-                    business_id: clean_opt(Some(&agent.business_id)),
-                    business_context: scheduler::build_business_context(
-                        biz_now.as_ref(),
-                        &agent.config.image_ref_mode,
-                    ),
-                    model: model.clone(),
-                };
-                match trend::analyze_trend_pipeline(&agy_path, &trend_settings, &treq, |_, _| {}).await {
-                    Ok(report) => {
-                        let saved_rep = tokio::task::spawn_blocking(move || {
-                            trend::upsert_trend_report_in(&env_check::trend_reports_file_path(), report)
-                        })
-                        .await
-                        .map_err(|e| e.to_string())
-                        .and_then(|r| r);
-                        if let Ok(rep) = saved_rep {
-                            let _ = app.emit("trend-reports-updated", &rep.id);
-                            agent.last_trend_report_id = Some(rep.id.clone());
-                            agent.last_trend_at = Some(rep.updated_at);
-                            actions_summary.push(format!("트렌드 분석: {}", rep.title));
-                            tool_results.push(AgentToolResult {
-                                tool: "analyze_trend".to_string(),
-                                status: "ok".to_string(),
-                                title: rep.title.clone(),
-                                detail: format!(
-                                    "키워드 {}개 · 추천 주제 {}개 도출",
-                                    rep.keywords.len(),
-                                    rep.recommendations.len()
-                                ),
-                                trend_report_id: Some(rep.id),
-                                ..Default::default()
-                            });
-                        }
-                    }
-                    Err(err) => {
-                        tool_results.push(AgentToolResult {
-                            tool: "analyze_trend".to_string(),
-                            status: "error".to_string(),
-                            title: "트렌드 분석 실패".to_string(),
-                            detail: err,
-                            ..Default::default()
-                        });
-                    }
-                }
-                drop(exec_guard);
-            }
-            "generate_blog_post" => {
-                emit_agent_progress(
-                    app,
-                    agent_id,
-                    "produce_blog",
-                    pct,
-                    "블로그 글 · 이미지를 생성하는 중...",
-                    "",
-                    &mut dummy_ctx,
-                )
-                .await;
-                let app_state = app.state::<AppState>();
-                let exec_guard = app_state.scheduler_exec_lock.try_lock();
-                if exec_guard.is_err() {
-                    tool_results.push(AgentToolResult {
-                        tool: "generate_blog_post".to_string(),
-                        status: "warn".to_string(),
-                        title: "블로그 생성 대기".to_string(),
-                        detail: "다른 자동 작업이 실행 중입니다.".to_string(),
-                        ..Default::default()
-                    });
-                    continue;
-                }
-                let topic = args_obj
-                    .get("topic")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| trimmed.to_string());
-                let extra_inst = args_obj
-                    .get("instructions")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let auto_pub_flag = args_obj
-                    .get("auto_publish")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-
-                let (biz_now, presets) = tokio::task::spawn_blocking({
-                    let bid = agent.business_id.clone();
-                    move || {
-                        let b = if bid.is_empty() {
-                            None
-                        } else {
-                            load_businesses_from(&env_check::businesses_file_path())
-                                .unwrap_or_default()
-                                .into_iter()
-                                .find(|x| x.id == bid)
-                        };
-                        let pr = load_presets_from(&env_check::presets_file_path()).unwrap_or_default();
-                        (b, pr)
-                    }
-                })
-                .await
-                .unwrap_or((None, Vec::new()));
-
-                let eff_preset = scheduler::resolve_effective_preset(&presets, None, None, biz_now.as_ref());
-                let merged_inst = scheduler::compose_instructions(
-                    eff_preset.as_ref().map(|p| p.text.as_str()),
-                    &agent.config.brand_voice,
-                    extra_inst,
-                );
-                let blog_cfg = BlogJobConfig {
-                    model: model.clone(),
-                    auto_image_count: agent.config.blog_image_count.min(5),
-                    image_provider: agent.config.image_provider.clone(),
-                    image_model: agent.config.image_model.clone(),
-                    image_ref_mode: agent.config.image_ref_mode.clone(),
-                    auto_confirm: auto_pub_flag || agent.config.autonomy_mode != "approval",
-                };
-                let mut temp_run = RunningJobInfo {
-                    job_id: scheduler::agent_schedule_job_id(agent_id),
-                    job_name: agent.name.clone(),
-                    action: ScheduleActionKind::RunContentAgent,
-                    stage: "블로그 글 작성 중...".to_string(),
-                    pct,
-                    topic: Some(topic.clone()),
-                    title: None,
-                    business_id: clean_opt(Some(&agent.business_id)),
-                    post_id: None,
-                    started_at: now_epoch_ms(),
-                };
-                match scheduler::generate_blog_post_for_job(
-                    app,
-                    &mut temp_run,
-                    &agy_path,
-                    &topic,
-                    merged_inst,
-                    biz_now.as_ref(),
-                    &blog_cfg,
-                )
-                .await
-                {
-                    Ok((saved_post, title)) => {
-                        let _ = app.emit("scheduler-posts-updated", &saved_post.id);
-                        let mut pub_url: Option<String> = None;
-                        let mut inb_id: Option<String> = None;
-                        let should_pub = auto_pub_flag || agent.config.autonomy_mode == "full_auto";
-                        let should_draft = !should_pub && agent.config.autonomy_mode == "draft_auto";
-
-                        if should_pub || should_draft {
-                            let up_cfg = UploadJobConfig {
-                                platform: agent.config.blog_platform.clone(),
-                                profile_id: agent.config.blog_profile_id.clone(),
-                                blog_url: agent.config.blog_url.clone(),
-                                blog_name: agent.config.blog_name.clone(),
-                                mode: if should_pub { PublishMode::Publish } else { PublishMode::Draft },
-                                visibility: agent.config.blog_visibility.clone(),
-                                category: agent.config.blog_category.clone(),
-                            };
-                            if let Ok(rec) = scheduler::publish_saved_post_for_job(
-                                app,
-                                &saved_post,
-                                clean_opt(Some(&agent.business_id)).as_deref(),
-                                &up_cfg,
-                            )
-                            .await
-                            {
-                                let _ = app.emit("scheduler-posts-updated", &saved_post.id);
-                                if should_pub {
-                                    pub_url = rec.post_url.clone();
-                                    if let Some(ref u) = pub_url {
-                                        let norm_u = u.trim().trim_end_matches('/').to_ascii_lowercase();
-                                        if !agent.tracked_posts.iter().any(|t| {
-                                            t.url.trim().trim_end_matches('/').to_ascii_lowercase() == norm_u
-                                        }) {
-                                            agent.tracked_posts.insert(0, TrackedContentItem {
-                                                id: format!("trk_{}", rec.uploaded_at),
-                                                channel: "blog".to_string(),
-                                                platform: normalize_platform(&rec.platform).to_string(),
-                                                source_id: Some(saved_post.id.clone()),
-                                                profile_id: rec.profile_id.clone(),
-                                                url: u.clone(),
-                                                title: title.clone(),
-                                                content_excerpt: strip_html_to_excerpt(&saved_post.html, 700),
-                                                published_at: rec.uploaded_at,
-                                                checkpoints_days: agent.config.audit_checkpoints_days.clone(),
-                                                audited_checkpoints: Vec::new(),
-                                                ..Default::default()
-                                            });
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if pub_url.is_none() && !should_draft {
-                            let now_i = now_epoch_ms();
-                            let new_iid = format!("inb_pub_{}", now_i);
-                            if ensure_inbox_item_dedup(
-                                &mut agent.inbox,
-                                AgentInboxItem {
-                                    id: new_iid.clone(),
-                                    kind: "approval_publish".to_string(),
-                                    status: "open".to_string(),
-                                    title: format!("발행 승인 대기: {}", title),
-                                    summary: strip_html_to_excerpt(&saved_post.html, 160),
-                                    post_id: Some(saved_post.id.clone()),
-                                    question: Some("초안을 검토하고 발행할까요?".to_string()),
-                                    created_at: now_i,
-                                    ..Default::default()
-                                },
-                            ) {
-                                inb_id = Some(new_iid);
-                            }
-                        }
-                        actions_summary.push(format!("블로그 글 생성: {}", title));
-                        tool_results.push(AgentToolResult {
-                            tool: "generate_blog_post".to_string(),
-                            status: "ok".to_string(),
-                            title: title.clone(),
-                            detail: if let Some(ref u) = pub_url {
-                                format!("자동 발행 완료 ({})", u)
-                            } else if should_draft {
-                                format!("{} 임시저장 완료 (이미지 {}장)", agent.config.blog_platform, saved_post.images.len())
-                            } else {
-                                format!("초안 생성 완료 (이미지 {}장 · 발행 승인 대기)", saved_post.images.len())
-                            },
-                            post_id: Some(saved_post.id),
-                            inbox_id: inb_id,
-                            url: pub_url,
-                            ..Default::default()
-                        });
-                    }
-                    Err(err) => {
-                        tool_results.push(AgentToolResult {
-                            tool: "generate_blog_post".to_string(),
-                            status: "error".to_string(),
-                            title: "블로그 생성 실패".to_string(),
-                            detail: err,
-                            ..Default::default()
-                        });
-                    }
-                }
-                drop(exec_guard);
-            }
-            "generate_cardnews" => {
-                emit_agent_progress(
-                    app,
-                    agent_id,
-                    "produce_cardnews",
-                    pct,
-                    "카드뉴스 스토리보드 · 이미지를 생성하는 중...",
-                    "",
-                    &mut dummy_ctx,
-                )
-                .await;
-                let app_state = app.state::<AppState>();
-                let exec_guard = app_state.scheduler_exec_lock.try_lock();
-                if exec_guard.is_err() {
-                    tool_results.push(AgentToolResult {
-                        tool: "generate_cardnews".to_string(),
-                        status: "warn".to_string(),
-                        title: "카드뉴스 생성 대기".to_string(),
-                        detail: "다른 자동 작업이 실행 중입니다.".to_string(),
-                        ..Default::default()
-                    });
-                    continue;
-                }
-                let topic = args_obj
-                    .get("topic")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| trimmed.to_string());
-                let extra_inst = args_obj
-                    .get("instructions")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let req_mode = args_obj
-                    .get("mode_id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != "auto");
-                let slides_n = args_obj
-                    .get("slide_count")
-                    .and_then(Value::as_u64)
-                    .map(|n| (n as usize).clamp(3, 10))
-                    .unwrap_or(agent.config.cardnews_slide_count);
-
-                let (biz_now, presets, cn_cfg) = tokio::task::spawn_blocking({
-                    let bid = agent.business_id.clone();
-                    move || {
-                        let b = if bid.is_empty() {
-                            None
-                        } else {
-                            load_businesses_from(&env_check::businesses_file_path())
-                                .unwrap_or_default()
-                                .into_iter()
-                                .find(|x| x.id == bid)
-                        };
-                        let pr = load_presets_from(&env_check::presets_file_path()).unwrap_or_default();
-                        let cfg = load_cardnews_config_from(&env_check::cardnews_config_file_path()).ok();
-                        (b, pr, cfg)
-                    }
-                })
-                .await
-                .unwrap_or((None, Vec::new(), None));
-
-                let resolved_mode = req_mode
-                    .or_else(|| {
-                        if agent.config.cardnews_mode_id == "auto" {
-                            None
-                        } else {
-                            Some(agent.config.cardnews_mode_id.as_str())
-                        }
-                    })
-                    .filter(|cand| {
-                        cn_cfg
-                            .as_ref()
-                            .map(|c| c.modes.iter().any(|m| m.id == *cand))
-                            .unwrap_or_else(|| {
-                                matches!(*cand, "info_card" | "swipe_comic" | "magazine_photo" | "checklist_tips")
-                            })
-                    })
-                    .unwrap_or("info_card")
-                    .to_string();
-
-                let eff_preset = scheduler::resolve_effective_preset(&presets, None, None, biz_now.as_ref());
-                let merged_inst = scheduler::compose_instructions(
-                    eff_preset.as_ref().map(|p| p.text.as_str()),
-                    &agent.config.brand_voice,
-                    extra_inst,
-                );
-                let cn_job_cfg = CardNewsJobConfig {
-                    mode_id: resolved_mode,
-                    spec_id: agent.config.cardnews_spec_id.clone(),
-                    slide_count: slides_n,
-                    layout_mode: "single".to_string(),
-                    enrich_story: true,
-                    generate_images: agent.config.cardnews_generate_images,
-                    image_provider: agent.config.image_provider.clone(),
-                    image_model: agent.config.image_model.clone(),
-                    model: model.clone(),
-                };
-                let mut temp_run = RunningJobInfo {
-                    job_id: scheduler::agent_schedule_job_id(agent_id),
-                    job_name: agent.name.clone(),
-                    action: ScheduleActionKind::RunContentAgent,
-                    stage: "카드뉴스 제작 중...".to_string(),
-                    pct,
-                    topic: Some(topic.clone()),
-                    title: None,
-                    business_id: clean_opt(Some(&agent.business_id)),
-                    post_id: None,
-                    started_at: now_epoch_ms(),
-                };
-                match scheduler::generate_cardnews_for_job(
-                    app,
-                    &mut temp_run,
-                    &agy_path,
-                    &topic,
-                    merged_inst,
-                    biz_now.as_ref(),
-                    &cn_job_cfg,
-                )
-                .await
-                {
-                    Ok(mut deck) => {
-                        let mut qc_note = String::new();
-                        if agent.config.cardnews_run_consistency_qc {
-                            let ready_imgs = deck
-                                .slides
-                                .iter()
-                                .filter(|s| s.image_path.as_deref().map(|p| !p.is_empty()).unwrap_or(false))
-                                .count();
-                            if ready_imgs >= 2 {
-                                if let Ok(rep) = review_cardnews_consistency(
-                                    &agy_path,
-                                    &deck,
-                                    model.as_deref(),
-                                    &env_check::cardnews_images_dir(),
-                                    &[],
-                                )
-                                .await
-                                {
-                                    qc_note = format!(" · 일관성 {}점", rep.overall_score);
-                                    deck.consistency = Some(rep);
-                                    let d2 = deck.clone();
-                                    if let Ok(Ok(sd)) = tokio::task::spawn_blocking(move || {
-                                        upsert_deck_in(&env_check::cardnews_decks_file_path(), d2)
-                                    })
-                                    .await
-                                    {
-                                        deck = sd;
-                                    }
-                                }
-                            }
-                        }
-                        let _ = app.emit("scheduler-cardnews-updated", &deck.id);
-                        let now_i = now_epoch_ms();
-                        let new_iid = format!("inb_cn_{}", now_i);
-                        let inbox_opt = if ensure_inbox_item_dedup(
-                            &mut agent.inbox,
-                            AgentInboxItem {
-                                id: new_iid.clone(),
-                                kind: "cardnews_ready".to_string(),
-                                status: "open".to_string(),
-                                title: format!("카드뉴스 제작 완료: {}", deck.title),
-                                summary: format!("{}장 슬라이드{}", deck.slides.len(), qc_note),
-                                deck_id: Some(deck.id.clone()),
-                                question: Some("SNS 업로드 후 URL을 등록하면 성과를 자동 추적합니다.".to_string()),
-                                created_at: now_i,
-                                ..Default::default()
-                            },
-                        ) {
-                            Some(new_iid)
-                        } else {
-                            None
-                        };
-                        actions_summary.push(format!("카드뉴스 제작: {}", deck.title));
-                        tool_results.push(AgentToolResult {
-                            tool: "generate_cardnews".to_string(),
-                            status: "ok".to_string(),
-                            title: deck.title.clone(),
-                            detail: format!("{}장 제작 완료{}", deck.slides.len(), qc_note),
-                            deck_id: Some(deck.id),
-                            inbox_id: inbox_opt,
-                            ..Default::default()
-                        });
-                    }
-                    Err(err) => {
-                        tool_results.push(AgentToolResult {
-                            tool: "generate_cardnews".to_string(),
-                            status: "error".to_string(),
-                            title: "카드뉴스 제작 실패".to_string(),
-                            detail: err,
-                            ..Default::default()
-                        });
-                    }
-                }
-                drop(exec_guard);
-            }
-            "publish_blog_post" => {
-                emit_agent_progress(
-                    app,
-                    agent_id,
-                    "publish",
-                    pct,
-                    "블로그 글을 업로드하는 중...",
-                    "",
-                    &mut dummy_ctx,
-                )
-                .await;
-                let app_state = app.state::<AppState>();
-                let exec_guard = app_state.scheduler_exec_lock.try_lock();
-                if exec_guard.is_err() {
-                    tool_results.push(AgentToolResult {
-                        tool: "publish_blog_post".to_string(),
-                        status: "warn".to_string(),
-                        title: "블로그 업로드 대기".to_string(),
-                        detail: "다른 자동 작업이 실행 중입니다.".to_string(),
-                        ..Default::default()
-                    });
-                    continue;
-                }
-                let target_pid = args_obj
-                    .get("post_id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let mode_str = args_obj
-                    .get("mode")
-                    .and_then(Value::as_str)
-                    .unwrap_or("publish");
-                let pub_mode = if mode_str.eq_ignore_ascii_case("draft") {
-                    PublishMode::Draft
-                } else {
-                    PublishMode::Publish
-                };
-
-                let post_opt = tokio::task::spawn_blocking({
-                    let bid = agent.business_id.clone();
-                    let pid = target_pid.clone();
-                    move || {
-                        let posts = load_posts_from(&env_check::posts_file_path()).unwrap_or_default();
-                        if let Some(id) = pid {
-                            posts.into_iter().find(|p| p.id == id)
-                        } else if !bid.is_empty() {
-                            posts.into_iter().find(|p| p.business_id.as_deref() == Some(bid.as_str()))
-                        } else {
-                            posts.into_iter().next()
-                        }
-                    }
-                })
-                .await
-                .unwrap_or(None);
-
-                let Some(post) = post_opt else {
-                    tool_results.push(AgentToolResult {
-                        tool: "publish_blog_post".to_string(),
-                        status: "warn".to_string(),
-                        title: "업로드할 글 없음".to_string(),
-                        detail: "발행할 저장된 블로그 글을 찾지 못했습니다.".to_string(),
-                        ..Default::default()
-                    });
-                    continue;
-                };
-
-                let up_cfg = UploadJobConfig {
-                    platform: agent.config.blog_platform.clone(),
-                    profile_id: agent.config.blog_profile_id.clone(),
-                    blog_url: agent.config.blog_url.clone(),
-                    blog_name: agent.config.blog_name.clone(),
-                    mode: pub_mode.clone(),
-                    visibility: agent.config.blog_visibility.clone(),
-                    category: agent.config.blog_category.clone(),
-                };
-                match scheduler::publish_saved_post_for_job(
-                    app,
-                    &post,
-                    clean_opt(Some(&agent.business_id)).as_deref(),
-                    &up_cfg,
-                )
-                .await
-                {
-                    Ok(rec) => {
-                        let pid = post.id.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            set_post_confirmed_in(&env_check::posts_file_path(), &pid, true)
-                        })
-                        .await;
-                        let _ = app.emit("scheduler-posts-updated", &post.id);
-                        if matches!(pub_mode, PublishMode::Publish) {
-                            if let Some(ref u) = rec.post_url {
-                                let norm_u = u.trim().trim_end_matches('/').to_ascii_lowercase();
-                                if !agent.tracked_posts.iter().any(|t| {
-                                    t.url.trim().trim_end_matches('/').to_ascii_lowercase() == norm_u
-                                }) {
-                                    agent.tracked_posts.insert(0, TrackedContentItem {
-                                        id: format!("trk_{}", rec.uploaded_at),
-                                        channel: "blog".to_string(),
-                                        platform: normalize_platform(&rec.platform).to_string(),
-                                        source_id: Some(post.id.clone()),
-                                        profile_id: rec.profile_id.clone(),
-                                        url: u.clone(),
-                                        title: post.title.clone(),
-                                        content_excerpt: strip_html_to_excerpt(&post.html, 700),
-                                        published_at: rec.uploaded_at,
-                                        checkpoints_days: agent.config.audit_checkpoints_days.clone(),
-                                        audited_checkpoints: Vec::new(),
-                                        ..Default::default()
-                                    });
-                                }
-                            }
-                        }
-                        for inb in &mut agent.inbox {
-                            if inb.status == "open"
-                                && inb.kind == "approval_publish"
-                                && inb.post_id.as_deref() == Some(post.id.as_str())
-                            {
-                                inb.status = "resolved".to_string();
-                                inb.resolved_at = Some(now_epoch_ms());
-                                inb.url = rec.post_url.clone();
-                            }
-                        }
-                        actions_summary.push(format!("블로그 업로드: {}", post.title));
-                        tool_results.push(AgentToolResult {
-                            tool: "publish_blog_post".to_string(),
-                            status: "ok".to_string(),
-                            title: post.title,
-                            detail: rec
-                                .post_url
-                                .clone()
-                                .unwrap_or_else(|| format!("{} 업로드 완료", rec.platform)),
-                            post_id: Some(post.id),
-                            url: rec.post_url,
-                            ..Default::default()
-                        });
-                    }
-                    Err(err) => {
-                        tool_results.push(AgentToolResult {
-                            tool: "publish_blog_post".to_string(),
-                            status: "error".to_string(),
-                            title: "블로그 업로드 실패".to_string(),
-                            detail: err,
-                            post_id: Some(post.id),
-                            ..Default::default()
-                        });
-                    }
-                }
-                drop(exec_guard);
-            }
-            "audit_performance" => {
-                emit_agent_progress(
-                    app,
-                    agent_id,
-                    "observe",
-                    pct,
-                    "게시물 성과를 수집·진단하는 중...",
-                    "",
-                    &mut dummy_ctx,
-                )
-                .await;
-                let app_state = app.state::<AppState>();
-                let exec_guard = app_state.scheduler_exec_lock.try_lock();
-                if exec_guard.is_err() {
-                    tool_results.push(AgentToolResult {
-                        tool: "audit_performance".to_string(),
-                        status: "warn".to_string(),
-                        title: "성과 점검 대기".to_string(),
-                        detail: "다른 자동 작업이 실행 중입니다.".to_string(),
-                        ..Default::default()
-                    });
-                    continue;
-                }
-                let force_all = args_obj
-                    .get("force_all")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                agent.updated_at = now_epoch_ms();
-                agent = save_agent_snapshot(app, agent).await?;
-                match run_due_audits_inner(app, agent_id, force_all).await {
-                    Ok(sum) => {
-                        agent = load_agent_by_id(app, agent_id).await?;
-                        let latest_aid = agent
-                            .tracked_posts
-                            .iter()
-                            .filter_map(|t| t.last_audit_id.clone())
-                            .next();
-                        actions_summary.push(format!("성과 점검 {}건 완료", sum.audited_count));
-                        tool_results.push(AgentToolResult {
-                            tool: "audit_performance".to_string(),
-                            status: "ok".to_string(),
-                            title: format!("성과 점검 {}건 완료", sum.audited_count),
-                            detail: format!(
-                                "개선 지침 {}건 자동 반영 · 새 인박스 {}건",
-                                sum.applied_directives_count, sum.new_inbox_count
-                            ),
-                            audit_id: latest_aid,
-                            ..Default::default()
-                        });
-                    }
-                    Err(err) => {
-                        tool_results.push(AgentToolResult {
-                            tool: "audit_performance".to_string(),
-                            status: "warn".to_string(),
-                            title: "성과 점검 안내".to_string(),
-                            detail: err,
-                            ..Default::default()
-                        });
-                    }
-                }
-                drop(exec_guard);
-            }
-            "record_feedback" => {
-                emit_agent_progress(
-                    app,
-                    agent_id,
-                    "observe",
-                    pct,
-                    "피드백 수치를 반영해 재진단하는 중...",
-                    "",
-                    &mut dummy_ctx,
-                )
-                .await;
-                let req_aid = args_obj
-                    .get("audit_id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let views_opt = args_obj.get("views").and_then(Value::as_u64);
-                let conv_opt = args_obj
-                    .get("conversion_status")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .map(str::to_ascii_lowercase)
-                    .filter(|s| s == "yes" || s == "no");
-                let note_opt = args_obj
-                    .get("note")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .to_string();
-
-                let target_audit_opt = tokio::task::spawn_blocking({
-                    let bid = agent.business_id.clone();
-                    let aid = req_aid.clone();
-                    move || {
-                        let qs = load_quality_store_from(&env_check::quality_store_file_path())
-                            .unwrap_or_default();
-                        let found = if let Some(id) = aid {
-                            qs.audits.iter().find(|a| a.id == id).cloned()
-                        } else if !bid.is_empty() {
-                            qs.audits
-                                .iter()
-                                .find(|a| a.business_id.as_deref() == Some(bid.as_str()))
-                                .cloned()
-                        } else {
-                            qs.audits.first().cloned()
-                        };
-                        let hist: Vec<QualityAudit> = found
-                            .as_ref()
-                            .map(|t| {
-                                qs.audits
-                                    .into_iter()
-                                    .filter(|a| {
-                                        a.id != t.id
-                                            && a.business_id == t.business_id
-                                            && a.channel == t.channel
-                                            && a.diagnosis.is_some()
-                                    })
-                                    .take(5)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        (found, hist)
-                    }
-                })
-                .await
-                .unwrap_or((None, Vec::new()));
-
-                let (Some(mut target_audit), hist) = target_audit_opt else {
-                    tool_results.push(AgentToolResult {
-                        tool: "record_feedback".to_string(),
-                        status: "warn".to_string(),
-                        title: "피드백 대상 진단 없음".to_string(),
-                        detail: "먼저 게시물 URL을 추적 등록하거나 성과 점검을 실행해 주세요.".to_string(),
-                        ..Default::default()
-                    });
-                    continue;
-                };
-
-                let now_f = now_epoch_ms();
-                if let Some(v) = views_opt {
-                    target_audit.metrics.views = Some(v);
-                    target_audit.metrics.collected_at = now_f;
-                }
-                if let Some(ref c) = conv_opt {
-                    target_audit.conversion_feedback.status = c.clone();
-                    target_audit.conversion_feedback.note = note_opt.clone();
-                    target_audit.conversion_feedback.answered_at = Some(now_f);
-                }
-
-                match evaluate_quality_with_ai(
-                    &agy_path,
-                    &target_audit,
-                    biz_opt.as_ref(),
-                    &hist,
-                    model.as_deref(),
-                )
-                .await
-                {
-                    Ok(diag) => {
-                        if diag.verdict_code == "ask_conversion"
-                            && target_audit.conversion_feedback.status == "unasked"
-                        {
-                            target_audit.conversion_feedback.status = "pending".to_string();
-                        }
-                        target_audit.diagnosis = Some(diag.clone());
-                        target_audit.updated_at = now_epoch_ms();
-                        let should_apply = diag.verdict_code != "ask_conversion"
-                            && !diag.suggested_directives.is_empty();
-                        let saved_aud = tokio::task::spawn_blocking({
-                            let to_s = target_audit.clone();
-                            let sug = diag.suggested_directives.clone();
-                            move || {
-                                let qp = env_check::quality_store_file_path();
-                                let out = upsert_audit_in(&qp, to_s)?;
-                                if should_apply {
-                                    apply_suggested_directives_in(
-                                        &qp,
-                                        &out.id,
-                                        out.business_id.as_deref(),
-                                        &out.channel,
-                                        &sug,
-                                    )?;
-                                }
-                                Ok::<_, String>(out)
-                            }
-                        })
-                        .await
-                        .map_err(|e| e.to_string())
-                        .and_then(|r| r);
-
-                        if let Ok(sa) = saved_aud {
-                            let _ = app.emit("quality-store-updated", &sa.id);
-                            for trk in &mut agent.tracked_posts {
-                                if trk.last_audit_id.as_deref() == Some(sa.id.as_str()) {
-                                    trk.last_views = sa.metrics.views;
-                                    trk.last_verdict_code = Some(diag.verdict_code.clone());
-                                    trk.last_score = Some(diag.score);
-                                    trk.last_audited_at = Some(sa.updated_at);
-                                }
-                            }
-                            for inb in &mut agent.inbox {
-                                if inb.status == "open"
-                                    && inb.audit_id.as_deref() == Some(sa.id.as_str())
-                                    && ((views_opt.is_some() && inb.kind == "need_views")
-                                        || (conv_opt.is_some() && inb.kind == "ask_conversion"))
-                                {
-                                    inb.status = "resolved".to_string();
-                                    inb.resolved_at = Some(now_epoch_ms());
-                                }
-                            }
-                            actions_summary.push(format!("성과 재진단 완료: {}", diag.verdict_label));
-                            tool_results.push(AgentToolResult {
-                                tool: "record_feedback".to_string(),
-                                status: "ok".to_string(),
-                                title: format!("재진단 완료: {} ({}점)", diag.verdict_label, diag.score),
-                                detail: diag.summary,
-                                audit_id: Some(sa.id),
-                                ..Default::default()
-                            });
-                        }
-                    }
-                    Err(err) => {
-                        tool_results.push(AgentToolResult {
-                            tool: "record_feedback".to_string(),
-                            status: "error".to_string(),
-                            title: "피드백 재진단 실패".to_string(),
-                            detail: err,
-                            ..Default::default()
-                        });
-                    }
-                }
-            }
-            "register_tracked_url" => {
-                let raw_url = args_obj
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                let title_opt = args_obj.get("title").and_then(Value::as_str);
-                let ch_opt = args_obj.get("channel").and_then(Value::as_str);
-                match crate::validate_external_url(raw_url) {
-                    Ok(validated) => {
-                        let (det_plat, det_ch) = quality::detect_platform_from_url(&validated);
-                        let eff_ch = ch_opt.map(normalize_channel).unwrap_or(det_ch);
-                        let now_t = now_epoch_ms();
-                        let norm_u = validated.trim().trim_end_matches('/').to_ascii_lowercase();
-                        if !agent
-                            .tracked_posts
-                            .iter()
-                            .any(|t| t.url.trim().trim_end_matches('/').to_ascii_lowercase() == norm_u)
-                        {
-                            agent.tracked_posts.insert(
-                                0,
-                                TrackedContentItem {
-                                    id: format!("trk_ext_{}", now_t),
-                                    channel: eff_ch.to_string(),
-                                    platform: det_plat.to_string(),
-                                    url: validated.clone(),
-                                    title: title_opt
-                                        .map(str::trim)
-                                        .filter(|s| !s.is_empty())
-                                        .unwrap_or("외부 게시물")
-                                        .to_string(),
-                                    published_at: now_t,
-                                    checkpoints_days: agent.config.audit_checkpoints_days.clone(),
-                                    ..Default::default()
-                                },
-                            );
-                        }
-                        actions_summary.push(format!("URL 추적 등록: {}", validated));
-                        tool_results.push(AgentToolResult {
-                            tool: "register_tracked_url".to_string(),
-                            status: "ok".to_string(),
-                            title: "외부 URL 추적 등록 완료".to_string(),
-                            detail: validated.clone(),
-                            url: Some(validated),
-                            ..Default::default()
-                        });
-                    }
-                    Err(err) => {
-                        tool_results.push(AgentToolResult {
-                            tool: "register_tracked_url".to_string(),
-                            status: "error".to_string(),
-                            title: "URL 등록 실패".to_string(),
-                            detail: err,
-                            ..Default::default()
-                        });
-                    }
-                }
-            }
-            "add_quality_directive" => {
-                let rule_text = args_obj
-                    .get("rule_text")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .to_string();
-                if !rule_text.is_empty() {
-                    let ch = args_obj
-                        .get("channel")
-                        .and_then(Value::as_str)
-                        .map(normalize_channel)
-                        .unwrap_or("blog")
-                        .to_string();
-                    let cat = args_obj
-                        .get("category")
-                        .and_then(Value::as_str)
-                        .map(normalize_category)
-                        .unwrap_or("custom")
-                        .to_string();
-                    let reason = args_obj
-                        .get("reason")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .unwrap_or("대화 지시로 추가")
-                        .to_string();
-                    let now_d = now_epoch_ms();
-                    let d_obj = QualityDirective {
-                        id: format!("qdir_chat_{}", now_d),
-                        business_id: clean_opt(Some(&agent.business_id)),
-                        channel: ch.clone(),
-                        category: cat,
-                        rule_text: rule_text.clone(),
-                        reason,
-                        source_audit_id: None,
-                        active: true,
-                        created_at: now_d,
-                        updated_at: now_d,
-                    };
-                    let _ = tokio::task::spawn_blocking(move || {
-                        upsert_directive_in(&env_check::quality_store_file_path(), d_obj)
-                    })
-                    .await;
-                    let _ = app.emit("quality-store-updated", "");
-                    actions_summary.push(format!("개선 지침({}) 추가: {}", ch, rule_text));
-                    tool_results.push(AgentToolResult {
-                        tool: "add_quality_directive".to_string(),
-                        status: "ok".to_string(),
-                        title: format!(
-                            "개선 지침({}) 추가 완료",
-                            if ch == "sns" { "SNS" } else { "블로그" }
-                        ),
-                        detail: rule_text,
-                        ..Default::default()
-                    });
-                }
-            }
-            "schedule_next_run" => {
-                let delay = args_obj
-                    .get("delay_hours")
-                    .and_then(Value::as_u64)
-                    .map(|n| n as u32)
-                    .unwrap_or(agent.config.min_interval_hours);
-                let hhmm = args_obj
-                    .get("time_hhmm")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| scheduler::parse_hhmm(s).is_some());
-                if let Some(t) = hhmm {
-                    agent.config.preferred_time = t.to_string();
-                }
-                if let Some(arr) = args_obj.get("weekdays").and_then(Value::as_array) {
-                    let wds: Vec<u8> = arr
-                        .iter()
-                        .filter_map(|v| v.as_u64())
-                        .map(|n| n as u8)
-                        .filter(|d| (1..=7).contains(d))
-                        .collect();
-                    if !wds.is_empty() {
-                        agent.config.active_weekdays = wds;
-                    }
-                }
-                let next_ts = compute_agent_next_run_at(Local::now(), delay, hhmm, &agent.config);
-                agent.enabled = true;
-                agent.next_run_at = Some(next_ts);
-                if let Some(prev) = args_obj.get("next_focus_preview").and_then(Value::as_str) {
-                    agent.next_focus_preview = prev.trim().to_string();
-                }
-                if let Some(rsn) = args_obj.get("reason").and_then(Value::as_str) {
-                    agent.next_schedule_reason = rsn.trim().to_string();
-                }
-                actions_summary.push("다음 실행 스케줄 예약".to_string());
-                tool_results.push(AgentToolResult {
-                    tool: "schedule_next_run".to_string(),
-                    status: "ok".to_string(),
-                    title: "다음 실행 스케줄 예약 완료".to_string(),
-                    detail: agent.next_schedule_reason.clone(),
-                    next_run_at: Some(next_ts),
-                    ..Default::default()
-                });
-            }
-            "run_full_cycle" => {
-                emit_agent_progress(
-                    app,
-                    agent_id,
-                    "strategize",
-                    pct,
-                    "전체 자율 사이클을 실행하는 중...",
-                    "",
-                    &mut dummy_ctx,
-                )
-                .await;
-                let app_state = app.state::<AppState>();
-                let exec_guard = app_state.scheduler_exec_lock.try_lock();
-                if exec_guard.is_err() {
-                    tool_results.push(AgentToolResult {
-                        tool: "run_full_cycle".to_string(),
-                        status: "warn".to_string(),
-                        title: "풀 사이클 실행 대기".to_string(),
-                        detail: "다른 자동 작업이 실행 중입니다.".to_string(),
-                        ..Default::default()
-                    });
-                    continue;
-                }
-                agent.updated_at = now_epoch_ms();
-                agent = save_agent_snapshot(app, agent).await?;
-                match execute_agent_cycle_inner(app, agent_id, None, true).await {
-                    Ok(run) => {
-                        agent = load_agent_by_id(app, agent_id).await?;
-                        if let Ok(mut g) = app.state::<AppState>().running_agent_id.lock() {
-                            *g = Some(agent_id.to_string());
-                        }
-                        actions_summary.push(format!("풀 사이클 완료: {}", run.summary));
-                        tool_results.push(AgentToolResult {
-                            tool: "run_full_cycle".to_string(),
-                            status: if run.status == "error" { "error" } else { "ok" }.to_string(),
-                            title: format!("자율 1사이클 완료: {}", run.summary),
-                            detail: run.strategy_focus,
-                            post_id: run.created_post_id,
-                            deck_id: run.created_deck_id,
-                            trend_report_id: run.trend_report_id,
-                            url: run.published_url,
-                            next_run_at: run.next_run_at,
-                            ..Default::default()
-                        });
-                    }
-                    Err(err) => {
-                        if let Ok(mut g) = app.state::<AppState>().running_agent_id.lock() {
-                            *g = Some(agent_id.to_string());
-                        }
-                        tool_results.push(AgentToolResult {
-                            tool: "run_full_cycle".to_string(),
-                            status: "error".to_string(),
-                            title: "풀 사이클 실행 실패".to_string(),
-                            detail: err,
-                            ..Default::default()
-                        });
-                    }
-                }
-                drop(exec_guard);
-            }
-            other => {
-                tool_results.push(AgentToolResult {
-                    tool: other.to_string(),
-                    status: "warn".to_string(),
-                    title: format!("알 수 없는 도구 요청: {}", other),
-                    detail: "지원되지 않는 도구 이름입니다.".to_string(),
-                    ..Default::default()
-                });
-            }
+        let should_continue = (!parsed.done || had_issue || had_inspection)
+            && step + 1 < MAX_REACT_STEPS
+            && tool_results.len() < MAX_TOTAL_TOOLS;
+        if !should_continue {
+            final_parsed.done = true;
+            break;
         }
     }
 
     let final_ts = now_epoch_ms();
-    agent.messages.push(AgentMessage {
+    let assistant_msg = AgentMessage {
         id: format!("msg_a_{}", final_ts),
         role: "agent".to_string(),
-        text: parsed.reply.clone(),
+        text: final_parsed.reply.clone(),
         actions_summary,
         attached_images: Vec::new(),
         tool_results,
-        suggested_followups: parsed.suggested_followups.clone(),
+        suggested_followups: final_parsed.suggested_followups.clone(),
         created_at: final_ts,
-    });
+    };
+
+    conv_log.messages.push(assistant_msg);
+    compact_conversation_log(&mut conv_log, MAX_HISTORY_MESSAGES);
+    conv_log.updated_at = final_ts;
+
+    let recent_for_store: Vec<AgentMessage> = if conv_log.messages.len() > MAX_AGENT_MESSAGES {
+        conv_log.messages[conv_log.messages.len() - MAX_AGENT_MESSAGES..].to_vec()
+    } else {
+        conv_log.messages.clone()
+    };
+
+    tokio::task::spawn_blocking({
+        let aid = agent_id.to_string();
+        let log_to_save = conv_log;
+        move || save_agent_history_to(&env_check::agent_history_file_path(&aid), &log_to_save)
+    })
+    .await
+    .map_err(|e| format!("대화 기록 저장 작업 실패: {}", e))??;
+
+    agent.messages = recent_for_store;
     agent.updated_at = final_ts;
 
     let saved = save_agent_snapshot(app, agent).await?;
     let _ = sync_agent_with_scheduler(app, &saved).await;
     let _ = app.emit("agent-store-updated", agent_id);
     _run_guard.finish();
-    Ok((saved, parsed))
+    Ok((saved, final_parsed))
 }
 
 #[cfg(test)]
@@ -5158,5 +7499,176 @@ mod tests {
         let sanitized = sanitize_agent(ag).unwrap();
         assert_eq!(sanitized.business_id, "");
         assert_eq!(sanitized.name, "새 콘텐츠 에이전트");
+    }
+
+    #[test]
+    fn chat_and_dispatch_futures_stay_small_for_tokio_stack() {
+        fn future_bytes<F: std::future::Future>(f: impl FnOnce() -> F) -> usize {
+            let _ = f;
+            std::mem::size_of::<F>()
+        }
+
+        #[allow(unreachable_code)]
+        let chat_bytes = future_bytes(|| {
+            let app: &tauri::AppHandle = unreachable!();
+            chat_with_agent(app, "ag_1", "hello", &[])
+        });
+        #[allow(unreachable_code)]
+        let dispatch_bytes = future_bytes(|| {
+            let app: &tauri::AppHandle = unreachable!();
+            let ag: &mut ContentAgent = unreachable!();
+            let tc: &AgentToolCall = unreachable!();
+            let sum: &mut Vec<String> = unreachable!();
+            dispatch_agent_tool(app, "ag_1", ag, tc, 50, "agy", None, &[], "hi", sum)
+        });
+        assert!(
+            chat_bytes < 16 * 1024,
+            "chat_with_agent future too large for Tokio stack: {} bytes",
+            chat_bytes
+        );
+        assert!(
+            dispatch_bytes < 16 * 1024,
+            "dispatch_agent_tool future too large for Tokio stack: {} bytes",
+            dispatch_bytes
+        );
+    }
+
+    #[test]
+    fn conversation_log_persists_and_compacts_rolling_summary() {
+        let dir = std::env::temp_dir().join(format!("bp_agent_hist_{}", now_epoch_ms()));
+        let path = dir.join("ag_hist.json");
+
+        let empty = load_agent_history_from(&path, "ag_hist").unwrap();
+        assert_eq!(empty.agent_id, "ag_hist");
+        assert!(empty.messages.is_empty());
+
+        let mut log = empty;
+        for i in 0..8 {
+            log.messages.push(AgentMessage {
+                id: format!("m_{}", i),
+                role: if i % 2 == 0 { "user" } else { "agent" }.to_string(),
+                text: format!("대화 메시지 번호 {} — 매장 신메뉴 홍보 테스트", i),
+                actions_summary: if i % 2 == 1 {
+                    vec![format!("글 생성 #{}", i)]
+                } else {
+                    Vec::new()
+                },
+                tool_results: if i % 2 == 1 {
+                    vec![AgentToolResult {
+                        tool: "generate_blog_post".to_string(),
+                        status: "ok".to_string(),
+                        title: format!("신메뉴 소개 {}", i),
+                        post_id: Some(format!("post_{}", i)),
+                        ..Default::default()
+                    }]
+                } else {
+                    Vec::new()
+                },
+                created_at: 1000 + i as i64,
+                ..Default::default()
+            });
+        }
+
+        compact_conversation_log(&mut log, 4);
+        assert_eq!(log.messages.len(), 4);
+        assert_eq!(log.archived_count, 4);
+        assert!(log.rolling_summary.contains("신메뉴 홍보"));
+        assert!(log.rolling_summary.contains("post=post_1"));
+
+        save_agent_history_to(&path, &log).unwrap();
+        let reloaded = load_agent_history_from(&path, "ag_hist").unwrap();
+        assert_eq!(reloaded.archived_count, 4);
+        assert_eq!(reloaded.messages.len(), 4);
+        assert_eq!(reloaded.rolling_summary, log.rolling_summary);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_chat_prompt_preserves_long_history_tool_ids_and_omits_secrets() {
+        let agent = ContentAgent {
+            id: "ag_p".to_string(),
+            name: "테스트 에이전트".to_string(),
+            ..Default::default()
+        };
+        let long_marker = "LONG_MEMORY_TOKEN_9876543210";
+        let long_text = format!("{} {}", "가나다라마바사아자차카타파하 ".repeat(35), long_marker);
+        let history = vec![AgentMessage {
+            id: "m_long".to_string(),
+            role: "agent".to_string(),
+            text: long_text,
+            actions_summary: vec!["이미지 생성".to_string()],
+            tool_results: vec![AgentToolResult {
+                tool: "generate_images".to_string(),
+                status: "ok".to_string(),
+                title: "매장 전경".to_string(),
+                post_id: Some("post_777".to_string()),
+                image_paths: vec!["/tmp/a.png".to_string()],
+                ..Default::default()
+            }],
+            created_at: 1000,
+            ..Default::default()
+        }];
+        let ctx = GlobalAppContext {
+            scheduler_enabled: true,
+            image_provider: "deapi".to_string(),
+            has_deapi_key: true,
+            has_kie_key: false,
+            has_naver_keys: true,
+            ..Default::default()
+        };
+
+        let prompt = build_chat_prompt(
+            &agent,
+            None,
+            &[],
+            None,
+            &[],
+            &[],
+            &[],
+            "- 이전 대화 요약: 연남 카페 런칭 준비",
+            &history,
+            &ctx,
+            "방금 만든 이미지를 확인해줘",
+        );
+
+        assert!(prompt.contains("[누적 대화 요약]"));
+        assert!(prompt.contains("연남 카페 런칭 준비"));
+        assert!(prompt.contains(long_marker));
+        assert!(prompt.contains("post_id=post_777"));
+        assert!(prompt.contains("generate_images"));
+        assert!(prompt.contains("manage_scheduler"));
+        assert!(prompt.contains("navigate_app"));
+        assert!(prompt.contains("deAPI키=연동됨"));
+    }
+
+    #[test]
+    fn react_followup_prompt_and_done_flag_parse_correctly() {
+        let agent = ContentAgent {
+            id: "ag_r".to_string(),
+            name: "리액트 테스트".to_string(),
+            ..Default::default()
+        };
+        let obs = vec![AgentToolResult {
+            tool: "manage_posts".to_string(),
+            status: "ok".to_string(),
+            title: "블로그 글 1건 조회".to_string(),
+            detail: "id=post_99 | \"가을 신메뉴\"".to_string(),
+            post_id: Some("post_99".to_string()),
+            ..Default::default()
+        }];
+        let followup = build_react_followup_prompt(&agent, "최근 글 발행해줘", 1, MAX_REACT_STEPS, &obs);
+        assert!(followup.contains("완료 단계 1/4"));
+        assert!(followup.contains("post_id=post_99"));
+
+        let parsed_continue = parse_chat_reply_json(
+            r#"{"reply":"목록을 확인했습니다.","tool_calls":[{"tool":"publish_blog_post","args":{"post_id":"post_99"}}],"done":false}"#,
+        )
+        .unwrap();
+        assert!(!parsed_continue.done);
+        assert_eq!(parsed_continue.tool_calls.len(), 1);
+
+        let parsed_done_default = parse_chat_reply_json(r#"{"reply":"완료했습니다.","tool_calls":[]}"#).unwrap();
+        assert!(parsed_done_default.done);
     }
 }
