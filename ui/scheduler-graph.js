@@ -296,6 +296,26 @@
         model: "",
       }),
     },
+    content_agent: {
+      type: "content_agent",
+      category: "action",
+      title: "AI 총괄 에이전트",
+      shortLabel: "AI 에이전트",
+      description: "성과 점검·트렌드·블로그/카드뉴스·다음 스케줄까지 AI 에이전트가 총괄 실행",
+      icon: "✦",
+      color: "#8b5cf6",
+      width: 280,
+      inputs: [
+        { id: "exec", label: "실행", type: "exec" },
+        { id: "business", label: "업체(자동)", type: "business" },
+      ],
+      outputs: [],
+      defaultData: () => ({
+        agent_id: "",
+        autonomy_mode: "approval",
+        note: "",
+      }),
+    },
   };
 
   function getCatalogByCategory() {
@@ -645,6 +665,18 @@
       return graph;
     }
 
+    if (job.action === "run_content_agent") {
+      const nAgent = createNode("content_agent", 380, 140, {
+        agent_id: job.agent_id || (job.id?.startsWith("sched_agent_") ? job.id.slice("sched_agent_".length) : ""),
+        autonomy_mode: "approval",
+        note: job.last_message || "",
+      });
+      graph.nodes.push(nAgent);
+      addEdge(graph, nTrig.id, "exec", nAgent.id, "exec");
+      addEdge(graph, nBiz.id, "business", nAgent.id, "business");
+      return graph;
+    }
+
     if (job.action === "analyze_trend") {
       const nAnalyze = createNode("analyze_trend", 380, 140, {
         prompt: job.trend_config?.prompt || job.topic || "",
@@ -792,15 +824,20 @@
     let confirmedNode = null;
     let uploadNode = null;
     let analyzeTrendNode = null;
+    let contentAgentNode = null;
     let trendBeforeGen = false;
 
+    const directAgent = execTargets.find((n) => n.type === "content_agent");
     const directTrend = execTargets.find((n) => n.type === "analyze_trend");
     const directCn = execTargets.find((n) => n.type === "gen_cardnews");
     const directBlog = execTargets.find((n) => n.type === "gen_blog");
     const directConfirmed = execTargets.find((n) => n.type === "confirmed_source");
     const directUpload = execTargets.find((n) => n.type === "upload_blog");
 
-    if (directTrend) {
+    if (directAgent) {
+      contentAgentNode = directAgent;
+      action = "run_content_agent";
+    } else if (directTrend) {
       analyzeTrendNode = directTrend;
       const trendOutTargets = findDownstreamNodes(graph, analyzeTrendNode.id, "prompt_data");
       const linkedBlog = trendOutTargets.find((n) => n.type === "gen_blog");
@@ -880,6 +917,9 @@
     if (!bizNode && confirmedNode) bizNode = findInputSourceNode(graph, confirmedNode.id, "business");
     if (!bizNode && analyzeTrendNode) {
       bizNode = findInputSourceNode(graph, analyzeTrendNode.id, "business");
+    }
+    if (!bizNode && contentAgentNode) {
+      bizNode = findInputSourceNode(graph, contentAgentNode.id, "business");
     }
 
     let promptNode = null;
@@ -992,7 +1032,7 @@
           analyzeTrendNode.id
         );
       }
-    } else if (action !== "upload_confirmed_blog") {
+    } else if (action !== "upload_confirmed_blog" && action !== "run_content_agent") {
       if (useQueue && queueItems.length === 0) {
         return fail(
           isTrendSource
@@ -1030,6 +1070,10 @@
       queue_loop: Boolean(pqData.queue_loop),
       queue: queueItems,
       trend_report_id: isTrendSource ? String(pqData.report_id || "").trim() || null : null,
+      agent_id:
+        action === "run_content_agent"
+          ? String(contentAgentNode?.data?.agent_id || existingJob?.agent_id || "").trim() || null
+          : existingJob?.agent_id || null,
       blog_config: {
         model: String(gbData.model || "").trim() || fallbackModel,
         auto_image_count: Math.min(5, Math.max(0, parseInt(gbData.auto_image_count ?? 2, 10) || 0)),
@@ -1094,6 +1138,7 @@
         : "즉석 생성 + 업로드",
       upload_confirmed_blog: "승인 글 순차 업로드",
       analyze_trend: "트렌드 분석 · 저장",
+      run_content_agent: "AI 총괄 에이전트 자동 사이클",
     };
 
     return {

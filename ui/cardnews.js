@@ -234,6 +234,10 @@
     providerSelect: document.getElementById("cn-provider-select"),
     modelSelect: document.getElementById("cn-model-select"),
     priceBadge: document.getElementById("cn-price-badge"),
+    qualityBar: document.getElementById("cn-quality-bar"),
+    qualityApplyChk: document.getElementById("cn-quality-apply-chk"),
+    qualityBarText: document.getElementById("cn-quality-bar-text"),
+    qualityManageBtn: document.getElementById("cn-quality-manage-btn"),
     planBtn: document.getElementById("cn-plan-btn"),
     cancelBtn: document.getElementById("cn-cancel-btn"),
     statusText: document.getElementById("cn-status-text"),
@@ -760,7 +764,10 @@
       for (const spec of cnState.config.specs) {
         const opt = document.createElement("option");
         opt.value = spec.id;
-        opt.textContent = `${spec.name} (${spec.width}×${spec.height})`;
+        const dimStr = `${spec.width}×${spec.height}`;
+        opt.textContent = String(spec.name || "").includes(dimStr)
+          ? spec.name
+          : `${spec.name} (${dimStr})`;
         selectEl.appendChild(opt);
       }
       if (selectedId && cnState.config.specs.some((s) => s.id === selectedId)) {
@@ -788,6 +795,28 @@
       els.businessSelect.appendChild(opt);
     }
     els.businessSelect.value = (sharedState.businesses || []).some((b) => b.id === prev) ? prev : "";
+    syncQualityBar();
+  }
+
+  function getActiveSnsQualityDirectives() {
+    if (els.qualityApplyChk && !els.qualityApplyChk.checked) return [];
+    const pure = window.QualityPure;
+    if (!pure?.buildDirectivePromptLines) return [];
+    const list = bridge.getQualityDirectives?.() || sharedState.qualityDirectives || [];
+    return pure.buildDirectivePromptLines(list, cnState.deck?.business_id || null, "sns");
+  }
+
+  function syncQualityBar() {
+    if (!els.qualityBar) return;
+    const pure = window.QualityPure;
+    const list = bridge.getQualityDirectives?.() || sharedState.qualityDirectives || [];
+    const lines = pure?.buildDirectivePromptLines
+      ? pure.buildDirectivePromptLines(list, cnState.deck?.business_id || null, "sns")
+      : [];
+    els.qualityBar.classList.toggle("hidden", lines.length === 0);
+    if (els.qualityBarText && lines.length > 0) {
+      els.qualityBarText.textContent = `SNS 품질 개선 지침 ${lines.length}건 자동 적용 (${lines[0].slice(0, 34)}${lines[0].length > 34 ? "…" : ""})`;
+    }
   }
 
   async function syncProviderAndModels() {
@@ -889,6 +918,7 @@
     }
     if (els.enrichStoryCheckbox) els.enrichStoryCheckbox.checked = deck.enrich_story === false;
     if (els.businessSelect) els.businessSelect.value = deck.business_id || "";
+    syncQualityBar();
     if (els.specSelect) els.specSelect.value = deck.spec_id || "ig_4_5";
     if (els.slideCountSelect && deck.slides.length >= 3) {
       els.slideCountSelect.value = String(Math.min(10, Math.max(3, deck.slides.length)));
@@ -1916,7 +1946,12 @@
       if (slide.generation_mode) {
         const modePill = document.createElement("span");
         modePill.className = "pill pill-ok";
-        modePill.textContent = slide.generation_mode;
+        modePill.textContent =
+          slide.generation_mode === "ai_render"
+            ? "AI 디자인"
+            : slide.generation_mode === "canvas_overlay"
+              ? "오버레이"
+              : slide.generation_mode;
         badgeWrap.appendChild(modePill);
       }
       if ((slide.anchor_label || "").trim()) {
@@ -1933,7 +1968,55 @@
       }
 
       const actions = document.createElement("div");
-      actions.className = "row-actions";
+      actions.className = "row-actions cn-slide-head-actions";
+
+      const reindexSlides = () => {
+        deck.slides.forEach((s, i) => {
+          s.index = i;
+        });
+        cnState.activeSlideIndex = Math.max(0, Math.min(deck.slides.length - 1, cnState.activeSlideIndex));
+        scheduleDeckAutoSave();
+        renderStoryboard();
+        void renderPreview();
+      };
+
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = "btn btn-ghost btn-sm";
+      upBtn.textContent = "↑";
+      upBtn.title = "앞으로 이동";
+      upBtn.disabled = cnState.busy || idx === 0;
+      upBtn.onclick = () => {
+        if (idx <= 0 || cnState.busy) return;
+        const [moved] = deck.slides.splice(idx, 1);
+        deck.slides.splice(idx - 1, 0, moved);
+        reindexSlides();
+      };
+
+      const downBtn = document.createElement("button");
+      downBtn.type = "button";
+      downBtn.className = "btn btn-ghost btn-sm";
+      downBtn.textContent = "↓";
+      downBtn.title = "뒤로 이동";
+      downBtn.disabled = cnState.busy || idx >= deck.slides.length - 1;
+      downBtn.onclick = () => {
+        if (idx >= deck.slides.length - 1 || cnState.busy) return;
+        const [moved] = deck.slides.splice(idx, 1);
+        deck.slides.splice(idx + 1, 0, moved);
+        reindexSlides();
+      };
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-ghost btn-sm";
+      delBtn.textContent = "삭제";
+      delBtn.title = "이 슬라이드 삭제";
+      delBtn.disabled = cnState.busy || deck.slides.length <= 1;
+      delBtn.onclick = () => {
+        if (deck.slides.length <= 1 || cnState.busy) return;
+        deck.slides.splice(idx, 1);
+        reindexSlides();
+      };
 
       const regenBtn = document.createElement("button");
       regenBtn.type = "button";
@@ -1941,7 +2024,7 @@
       regenBtn.textContent = slide.image_path ? "이 장 재생성" : "이 장만 생성";
       regenBtn.disabled = cnState.busy;
       regenBtn.onclick = () => regenerateSpecificSlides([slide.index]);
-      actions.appendChild(regenBtn);
+      actions.append(upBtn, downBtn, delBtn, regenBtn);
 
       head.append(badgeWrap, actions);
       card.appendChild(head);
@@ -2218,7 +2301,7 @@
 
         const deltaIn = document.createElement("input");
         deltaIn.type = "text";
-        deltaIn.placeholder = "이전 장과의 시각적 변화 (delta_from_prev)";
+        deltaIn.placeholder = "이전 장과의 시각적 변화 (구도·동작·배경 변화)";
         deltaIn.value = slide.delta_from_prev || "";
         deltaIn.oninput = () => {
           slide.delta_from_prev = deltaIn.value;
@@ -2240,6 +2323,49 @@
 
       els.storyboardList.appendChild(card);
     });
+
+    const addBar = document.createElement("div");
+    addBar.className = "cn-storyboard-add-bar";
+    const addSlideBtn = document.createElement("button");
+    addSlideBtn.type = "button";
+    addSlideBtn.className = "btn btn-secondary btn-sm";
+    addSlideBtn.textContent = "+ 슬라이드 추가";
+    addSlideBtn.disabled = cnState.busy || deck.slides.length >= 16;
+    addSlideBtn.onclick = () => {
+      if (cnState.busy || deck.slides.length >= 16) return;
+      const nextIdx = deck.slides.length;
+      deck.slides.push({
+        index: nextIdx,
+        role: "body",
+        layout: "single",
+        panel_style: "",
+        panels: [],
+        headline: "",
+        body_text: "",
+        speech_bubble: "",
+        speech_bubbles: [],
+        camera_shot: "Medium shot",
+        scene_action: "",
+        delta_from_prev: "",
+        visual_prompt: "",
+        continuity_note: "",
+        biz_ref_index: null,
+        deck_ref_index: null,
+        anchor_label: "",
+        scene_continuity: "new_scene",
+        image_path: null,
+        provider: null,
+        model: null,
+        generation_mode: null,
+        qc_status: null,
+        qc_note: null,
+      });
+      scheduleDeckAutoSave();
+      renderStoryboard();
+      void renderPreview();
+    };
+    addBar.appendChild(addSlideBtn);
+    els.storyboardList.appendChild(addBar);
   }
 
   function renderQcDashboard() {
@@ -2784,6 +2910,7 @@
           deck_ref_images: deckRefs,
           extra_instructions: null,
           part_context: partContext,
+          quality_directives: getActiveSnsQualityDirectives(),
         },
       });
 
@@ -2969,6 +3096,7 @@
           prev_part_ending: prevPartEnding || null,
           prev_story_recap: origSequelRecap || null,
           shared_style_bible: sharedStyleBible,
+          quality_directives: getActiveSnsQualityDirectives(),
         },
       });
 
@@ -3894,7 +4022,11 @@
   els.businessSelect?.addEventListener("change", () => {
     if (!cnState.deck) return;
     cnState.deck.business_id = els.businessSelect.value || null;
+    syncQualityBar();
     void renderPreview();
+  });
+  els.qualityManageBtn?.addEventListener("click", () => {
+    bridge.openQualityDirectives?.(cnState.deck?.business_id || "", "sns");
   });
   els.slideCountSelect?.addEventListener("change", updatePriceBadge);
   els.layoutModeSelect?.addEventListener("change", () => {
@@ -4119,12 +4251,14 @@
       await syncProviderAndModels();
       renderDecksSidebar();
       syncStepNav();
+      syncQualityBar();
       syncTopbarForActiveTab?.();
     },
     onSharedStateChanged() {
       if (!cnState.initialized) return;
       syncWarningBanner();
       syncBusinessSelector();
+      syncQualityBar();
       renderDecksSidebar();
       void syncProviderAndModels();
     },
@@ -4170,6 +4304,18 @@
         showCardNewsError(err, "카드뉴스 참고 이미지 추가 실패");
         return false;
       }
+    },
+    async openDeck(deckId) {
+      await initIfNeeded();
+      if (!deckId) return;
+      if (!(cnState.decks || []).some((d) => d.id === deckId)) {
+        try {
+          const decks = await invoke("load_cardnews_decks");
+          cnState.decks = Array.isArray(decks) ? decks : [];
+          renderDecksSidebar();
+        } catch (_) {}
+      }
+      selectDeck(deckId);
     },
   };
 })();

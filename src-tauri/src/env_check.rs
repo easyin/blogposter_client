@@ -172,6 +172,16 @@ pub fn trend_reports_file_path() -> PathBuf {
     app_data_dir().join("trend_reports.json")
 }
 
+/// Returns the path where content quality audits and active improvement directives are persisted.
+pub fn quality_store_file_path() -> PathBuf {
+    app_data_dir().join("quality_store.json")
+}
+
+/// Returns the path where autonomous content manager agents, tracked posts, inbox, and logs are persisted.
+pub fn agent_store_file_path() -> PathBuf {
+    app_data_dir().join("agent_store.json")
+}
+
 pub fn check_environment() -> EnvStatus {
     let os = current_os_name();
     let profile = dedicated_profile_dir();

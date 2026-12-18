@@ -334,7 +334,7 @@
       if (containerEl && typeof containerEl.scrollIntoView === "function") {
         containerEl.scrollIntoView({
           behavior: prefersReducedMotion() ? "auto" : "smooth",
-          block: "center",
+          block: "nearest",
         });
       }
     };

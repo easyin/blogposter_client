@@ -110,3 +110,65 @@ test("buildSvgChartModel builds overlay/naver/google series and respects hiddenK
   const tenModel = tp.buildSvgChartModel(tenKeywords, "naver");
   assert.equal(tenModel.series.length, 10);
 });
+
+test("buildSvgChartModel maps unevenly spaced dates linearly by calendar time", () => {
+  const keywords = [
+    {
+      keyword: "부산 신점",
+      is_primary: true,
+      naver_trend: [
+        { date: "2026-11-02", value: 48 },
+        { date: "2026-11-09", value: 55 },
+      ],
+      google_trend: [
+        { date: "2026-11-02", value: 0 },
+        { date: "2026-11-04", value: 0 },
+        { date: "2026-11-09", value: 0 },
+      ],
+    },
+  ];
+
+  const model = tp.buildSvgChartModel(keywords, "overlay", { width: 750, height: 230 });
+  assert.deepEqual(model.dates, ["2026-11-02", "2026-11-04", "2026-11-09"]);
+  // 2026-11-04 is 2 days after 11-02 across a 7-day span -> 2/7 of plotW
+  const xStart = model.xPositions[0].x;
+  const xMid = model.xPositions[1].x;
+  const xEnd = model.xPositions[2].x;
+  assert.ok(Math.abs((xMid - xStart) - (2 / 7) * (xEnd - xStart)) < 1e-6);
+});
+
+test("sampleSeriesAtX returns exact values on matching dates, interpolates mid-week, and returns null outside range", () => {
+  const keywords = [
+    {
+      keyword: "전화 신점",
+      is_primary: true,
+      naver_trend: [
+        { date: "2026-11-02", value: 60 },
+        { date: "2026-11-09", value: 95 },
+      ],
+      google_trend: [
+        { date: "2026-10-30", value: 0 },
+        { date: "2026-11-04", value: 12 },
+        { date: "2026-11-12", value: 0 },
+      ],
+    },
+  ];
+
+  const model = tp.buildSvgChartModel(keywords, "overlay");
+  const naverSeries = model.series.find((s) => s.source === "naver");
+  const xNov02 = model.xPositions.find((p) => p.date === "2026-11-02").x;
+  const xNov04 = model.xPositions.find((p) => p.date === "2026-11-04").x;
+  const xOct30 = model.xPositions.find((p) => p.date === "2026-10-30").x;
+  const xNov12 = model.xPositions.find((p) => p.date === "2026-11-12").x;
+
+  const exact = tp.sampleSeriesAtX(naverSeries, xNov02, "2026-11-02");
+  assert.equal(exact.interpolated, false);
+  assert.equal(exact.value, 60);
+
+  const mid = tp.sampleSeriesAtX(naverSeries, xNov04, "2026-11-04");
+  assert.equal(mid.interpolated, true);
+  assert.ok(Math.abs(mid.value - 70) < 1e-6); // 60 + (2/7) * (95 - 60) = 70
+
+  assert.equal(tp.sampleSeriesAtX(naverSeries, xOct30, "2026-10-30"), null);
+  assert.equal(tp.sampleSeriesAtX(naverSeries, xNov12, "2026-11-12"), null);
+});

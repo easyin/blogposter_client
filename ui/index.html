@@ -130,6 +130,15 @@
       <!-- Minimalist Studio Rail over Aero Vibrancy -->
       <nav class="icon-rail" aria-label="스튜디오 메뉴" data-tauri-drag-region>
         <div class="rail-top" data-tauri-drag-region>
+          <button id="nav-studio-agent" type="button" class="rail-btn rail-nav-btn" title="AI 콘텐츠 총괄 에이전트" aria-label="AI 에이전트">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/>
+              <path d="M12 7l1.4 3.6L17 12l-3.6 1.4L12 17l-1.4-3.6L7 12l3.6-1.4L12 7z"/>
+            </svg>
+            <span class="rail-label">AI 에이전트</span>
+            <span id="agent-nav-count" class="rail-count-pill hidden">0</span>
+            <span id="agent-running-dot" class="rail-dot-live rail-dot-running hidden" aria-hidden="true"></span>
+          </button>
           <button id="nav-studio-blog" type="button" class="rail-btn rail-nav-btn active" title="블로그 자동 포스팅" aria-label="블로그">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 20h9"/>
@@ -143,6 +152,15 @@
               <polyline points="16 7 22 7 22 13"/>
             </svg>
             <span class="rail-label">트렌드</span>
+          </button>
+          <button id="nav-studio-quality" type="button" class="rail-btn rail-nav-btn" title="배포 게시물 품질 판단 · 성과 개선 루프" aria-label="콘텐츠 품질·성과">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 20V10"/>
+              <path d="M18 20V4"/>
+              <path d="M6 20v-4"/>
+            </svg>
+            <span class="rail-label">품질·성과</span>
+            <span id="quality-nav-count" class="rail-count-pill hidden">0</span>
           </button>
           <button id="nav-studio-cardnews" type="button" class="rail-btn rail-nav-btn" title="카드뉴스 스튜디오" aria-label="카드뉴스 스튜디오">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -417,6 +435,13 @@
                   <button id="cancel-save-preset-btn" type="button" class="btn btn-secondary btn-sm">취소</button>
                 </div>
                 <textarea id="instructions-input" rows="2" placeholder="예: 초보자도 이해하기 쉽게 친근한 말투로, 핵심 요약 포함 (Cmd/Ctrl+Enter로 다음 단계)"></textarea>
+                <div id="blog-quality-bar" class="quality-inject-bar hidden">
+                  <label class="check-option check-option-sm">
+                    <input id="blog-quality-apply-chk" type="checkbox" checked />
+                    <span id="blog-quality-bar-text">품질 개선 지침 0건 자동 적용</span>
+                  </label>
+                  <button id="blog-quality-manage-btn" type="button" class="btn btn-ghost btn-sm">지침 보기·편집</button>
+                </div>
               </div>
 
               <details id="blog-advanced-options" class="profile-disclosure">
@@ -895,6 +920,14 @@
                   </div>
                 </div>
               </details>
+
+              <div id="cn-quality-bar" class="quality-inject-bar hidden">
+                <label class="check-option check-option-sm">
+                  <input id="cn-quality-apply-chk" type="checkbox" checked />
+                  <span id="cn-quality-bar-text">SNS 품질 개선 지침 0건 자동 적용</span>
+                </label>
+                <button id="cn-quality-manage-btn" type="button" class="btn btn-ghost btn-sm">지침 보기·편집</button>
+              </div>
 
               <div class="cn-action-row">
                 <button id="cn-plan-btn" type="button" class="btn btn-primary btn-lg">스토리보드 기획하기</button>
@@ -1379,6 +1412,671 @@
             </div>
           </section>
 
+          <!-- Content Quality Evaluation & Auto-Improvement Studio -->
+          <section id="quality-view" class="quality-view hidden" aria-label="콘텐츠 품질 · 성과 분석">
+            <div class="trend-shell">
+              <aside id="quality-sidebar" class="trend-sidebar">
+                <div class="sidebar-head">
+                  <div class="sidebar-title-wrap">
+                    <h2>평가 기록</h2>
+                    <span id="quality-audits-count" class="count-badge">0</span>
+                  </div>
+                </div>
+                <button id="quality-new-audit-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 배포 게시물 품질 평가">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"/>
+                    <line x1="5" y1="12" x2="19" y2="12"/>
+                  </svg>
+                  <span>새 게시물 평가</span>
+                </button>
+                <div class="quality-filter-pills" role="tablist">
+                  <button type="button" class="tab-pill active" data-quality-filter="all">전체</button>
+                  <button type="button" class="tab-pill" data-quality-filter="blog">블로그</button>
+                  <button type="button" class="tab-pill" data-quality-filter="sns">SNS</button>
+                  <button type="button" class="tab-pill" data-quality-filter="pending">전환 확인</button>
+                </div>
+                <div class="quality-sidebar-biz">
+                  <select id="quality-sidebar-biz-select" aria-label="업체별 평가 필터">
+                    <option value="__all__">모든 업체</option>
+                  </select>
+                </div>
+                <div class="sidebar-search">
+                  <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"/>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  </svg>
+                  <input id="quality-audit-search" type="text" placeholder="제목·URL·판정 검색..." aria-label="품질 평가 검색" />
+                </div>
+                <div id="quality-audits-list" class="trend-reports-list"></div>
+              </aside>
+
+              <div class="trend-main quality-main">
+                <div class="quality-subtabs-bar">
+                  <div class="trend-chart-tabs" role="tablist">
+                    <button id="quality-subtab-audit-btn" type="button" class="tab-pill active" data-quality-subtab="audit">게시물 품질 평가</button>
+                    <button id="quality-subtab-directives-btn" type="button" class="tab-pill" data-quality-subtab="directives">
+                      자동 적용 지침 관리 <span id="quality-active-dir-badge" class="pill pill-neutral">0</span>
+                    </button>
+                  </div>
+                  <span id="quality-status-text" class="hint"></span>
+                </div>
+
+                <!-- Subtab 1: Post Quality Audit -->
+                <div id="quality-pane-audit" class="quality-pane">
+                  <div class="cn-card">
+                    <div class="cn-card-head">
+                      <div>
+                        <h2 class="cn-card-title">1. 배포 게시물 불러오기 · 성과 수집</h2>
+                        <p class="hint">발행한 블로그 글이나 카드뉴스/인스타 게시물 링크를 선택해 전용 Chrome(CDP)으로 성과를 자동 수집하거나 수치를 직접 입력합니다.</p>
+                      </div>
+                      <button id="quality-delete-audit-btn" type="button" class="btn btn-ghost btn-sm hidden">이 평가 삭제</button>
+                    </div>
+
+                    <div class="quality-source-grid">
+                      <div class="field">
+                        <label for="quality-pick-blog-select">발행된 블로그 글에서 불러오기</label>
+                        <select id="quality-pick-blog-select">
+                          <option value="">선택하면 URL·제목·본문 자동 채움...</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="quality-pick-cn-select">제작한 카드뉴스에서 불러오기</label>
+                        <select id="quality-pick-cn-select">
+                          <option value="">선택하면 제목·캡션 자동 채움...</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="quality-meta-grid">
+                      <div class="field">
+                        <label for="quality-channel-select">채널</label>
+                        <select id="quality-channel-select">
+                          <option value="blog">블로그 (네이버·티스토리)</option>
+                          <option value="sns">SNS (인스타·스레드·카드뉴스)</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="quality-platform-select">플랫폼</label>
+                        <select id="quality-platform-select">
+                          <option value="naver">네이버 블로그</option>
+                          <option value="tistory">티스토리</option>
+                          <option value="instagram">인스타그램</option>
+                          <option value="threads">스레드</option>
+                          <option value="cardnews">카드뉴스 (SNS)</option>
+                          <option value="other">기타</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="quality-business-select">업체 연동 (지침 적용 범위)</label>
+                        <select id="quality-business-select">
+                          <option value="">업체 미선택 (공통)</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="quality-published-date">발행일 <span id="quality-elapsed-badge" class="pill pill-neutral">미상</span></label>
+                        <input id="quality-published-date" type="date" />
+                      </div>
+                    </div>
+
+                    <div class="field">
+                      <label for="quality-url-input">게시물 URL</label>
+                      <div class="quality-url-row">
+                        <input id="quality-url-input" type="url" placeholder="https://blog.naver.com/... 또는 https://www.instagram.com/p/..." />
+                        <button id="quality-collect-btn" type="button" class="btn btn-secondary">CDP 자동 수집</button>
+                        <button id="quality-open-chrome-btn" type="button" class="btn btn-ghost" title="로그인이 필요한 인스타그램/블로그 페이지 열기">전용 Chrome 열기</button>
+                      </div>
+                    </div>
+
+                    <div class="field">
+                      <label for="quality-title-input">게시물 제목 / 헤드라인</label>
+                      <input id="quality-title-input" type="text" placeholder="배포된 글 제목 또는 카드뉴스 표지 제목" />
+                    </div>
+
+                    <div id="quality-cdp-notes" class="quality-notes-box hidden"></div>
+
+                    <div class="quality-metrics-grid">
+                      <div class="field">
+                        <label for="quality-views-input">조회수</label>
+                        <input id="quality-views-input" type="number" min="0" placeholder="예: 350" />
+                      </div>
+                      <div class="field">
+                        <label for="quality-likes-input">좋아요 / 공감</label>
+                        <input id="quality-likes-input" type="number" min="0" placeholder="예: 24" />
+                      </div>
+                      <div class="field">
+                        <label for="quality-comments-input">댓글</label>
+                        <input id="quality-comments-input" type="number" min="0" placeholder="예: 5" />
+                      </div>
+                      <div class="field">
+                        <label for="quality-saves-input">저장 (SNS)</label>
+                        <input id="quality-saves-input" type="number" min="0" placeholder="예: 12" />
+                      </div>
+                      <div class="field">
+                        <label for="quality-shares-input">공유</label>
+                        <input id="quality-shares-input" type="number" min="0" placeholder="예: 3" />
+                      </div>
+                    </div>
+
+                    <details class="profile-disclosure">
+                      <summary>본문 · 캡션 요약 (AI 품질 진단에 함께 전달됨)</summary>
+                      <div class="profile-disclosure-body">
+                        <textarea id="quality-excerpt-input" rows="4" placeholder="CDP 수집 시 자동 채워지며, 직접 붙여넣어 보완할 수 있습니다."></textarea>
+                      </div>
+                    </details>
+
+                    <div class="quality-eval-actions">
+                      <label class="check-option check-option-sm">
+                        <input id="quality-auto-apply-chk" type="checkbox" checked />
+                        <span>판정 후 추천 개선 지침을 다음 생성에 자동 적용</span>
+                      </label>
+                      <div class="row-actions">
+                        <button id="quality-save-draft-btn" type="button" class="btn btn-secondary">저장만</button>
+                        <button id="quality-cancel-btn" type="button" class="btn btn-secondary hidden">중단</button>
+                        <button id="quality-evaluate-btn" type="button" class="btn btn-primary">✦ AI 품질 평가 실행</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Diagnosis Result Card -->
+                  <div id="quality-diagnosis-card" class="cn-card hidden">
+                    <div class="cn-card-head">
+                      <div class="quality-verdict-head">
+                        <span id="quality-score-badge" class="quality-score-badge">0점</span>
+                        <div>
+                          <div class="row-actions">
+                            <span id="quality-verdict-pill" class="pill pill-neutral">판정</span>
+                            <span id="quality-evaluated-at" class="hint"></span>
+                          </div>
+                          <h2 id="quality-verdict-title" class="cn-card-title">진단 결과</h2>
+                        </div>
+                      </div>
+                    </div>
+                    <p id="quality-summary-text" class="quality-summary-text"></p>
+
+                    <!-- Interactive Conversion Question Box -->
+                    <div id="quality-conversion-box" class="quality-conversion-box hidden">
+                      <div class="quality-conversion-q">
+                        <strong>문의전환 확인</strong>
+                        <p id="quality-conversion-question">조회수와 소셜 반응이 모두 좋습니다. 실제 문의전환이 많이 되나요?</p>
+                      </div>
+                      <div class="quality-conversion-controls">
+                        <input id="quality-conversion-note" type="text" placeholder="선택 메모 (예: 카톡 문의 3건 / 예약 문의는 0건 등)" />
+                        <div class="row-actions">
+                          <button id="quality-conv-yes-btn" type="button" class="btn btn-success btn-sm">예, 잘 돼요 (강점 유지)</button>
+                          <button id="quality-conv-no-btn" type="button" class="btn btn-primary btn-sm">아니요, 부족해요 (전환·이벤트 개선)</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="quality-diag-cols">
+                      <div class="quality-diag-col">
+                        <h3>발견된 문제점</h3>
+                        <ul id="quality-problems-list" class="quality-bullet-list"></ul>
+                      </div>
+                      <div class="quality-diag-col">
+                        <h3>개선 방향</h3>
+                        <ul id="quality-improvements-list" class="quality-bullet-list"></ul>
+                      </div>
+                    </div>
+
+                    <div id="quality-event-ideas-wrap" class="quality-event-ideas-wrap hidden">
+                      <div class="label-row">
+                        <h3>전환율 향상 · 이벤트성 게시물 기획 제안</h3>
+                        <span class="hint">클릭하면 스튜디오로 바로 이동합니다</span>
+                      </div>
+                      <div id="quality-event-ideas-list" class="quality-event-ideas-list"></div>
+                    </div>
+
+                    <div id="quality-suggested-wrap" class="quality-suggested-wrap hidden">
+                      <div class="label-row">
+                        <h3>다음 생성 자동 적용 추천 지침</h3>
+                        <button id="quality-apply-all-dir-btn" type="button" class="btn btn-secondary btn-sm">모두 활성 지침에 적용</button>
+                      </div>
+                      <div id="quality-suggested-list" class="quality-directives-list"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Subtab 2: Active Directives Playbook -->
+                <div id="quality-pane-directives" class="quality-pane hidden">
+                  <div class="cn-card">
+                    <div class="cn-card-head">
+                      <div>
+                        <h2 class="cn-card-title">자동 적용 지침 플레이북</h2>
+                        <p class="hint">여기서 활성화된 지침은 선택한 업체 × 채널(블로그/SNS)의 다음 AI 생성 및 자동 스케줄러 프롬프트에 자동 반영됩니다.</p>
+                      </div>
+                    </div>
+
+                    <div class="quality-dir-scope-row">
+                      <div class="field">
+                        <label for="quality-dir-biz-select">대상 업체</label>
+                        <select id="quality-dir-biz-select">
+                          <option value="">공통 (업체 미지정)</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="quality-dir-channel-select">대상 채널</label>
+                        <select id="quality-dir-channel-select">
+                          <option value="blog">블로그 (글 생성 · 스케줄러)</option>
+                          <option value="sns">SNS (카드뉴스 · 스케줄러)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="quality-prompt-preview">
+                      <div class="label-row">
+                        <strong>다음 생성 시 주입될 지침 미리보기</strong>
+                        <span id="quality-dir-active-count" class="hint">0건 활성</span>
+                      </div>
+                      <pre id="quality-dir-preview-pre" class="quality-preview-pre">현재 활성화된 개선 지침이 없습니다.</pre>
+                    </div>
+
+                    <div id="quality-dir-list" class="quality-directives-list"></div>
+
+                    <div class="quality-add-dir-box">
+                      <h3>지침 직접 추가</h3>
+                      <div class="quality-add-dir-row">
+                        <select id="quality-add-dir-cat">
+                          <option value="title_thumbnail">제목·썸네일</option>
+                          <option value="content_quality">본문 품질</option>
+                          <option value="conversion_cta">문의전환·CTA</option>
+                          <option value="event_promo">이벤트 기획</option>
+                          <option value="keep_strength">강점 유지</option>
+                          <option value="custom">맞춤 지침</option>
+                        </select>
+                        <input id="quality-add-dir-text" type="text" placeholder="예: 첫 문단에 매장 예약 링크와 당일 방문 혜택을 명확히 안내하세요." />
+                        <button id="quality-add-dir-btn" type="button" class="btn btn-primary btn-sm">+ 지침 추가</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Prompt-First Conversational AI Content Manager Studio View -->
+          <section id="agent-view" class="agent-view hidden" aria-label="AI 콘텐츠 총괄 에이전트">
+            <div class="trend-shell agent-layout">
+              <aside class="trend-sidebar agent-sidebar" aria-label="대화형 AI 에이전트 목록">
+                <div class="sidebar-head">
+                  <div class="sidebar-title-wrap">
+                    <h2>AI 에이전트</h2>
+                    <span id="agent-count-badge" class="count-badge">0</span>
+                  </div>
+                </div>
+                <button id="agent-new-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 대화형 AI 총괄 에이전트 시작">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"/>
+                    <line x1="5" y1="12" x2="19" y2="12"/>
+                  </svg>
+                  <span>새 대화 시작</span>
+                </button>
+                <div id="agent-list" class="trend-reports-list agent-list"></div>
+              </aside>
+
+              <div class="agent-chat-stage">
+                <!-- Compact Command Topbar -->
+                <header class="agent-topbar">
+                  <div class="agent-topbar-left">
+                    <h2 id="agent-hdr-name" class="agent-topbar-title">새 콘텐츠 에이전트</h2>
+                    <select id="agent-top-biz-select" class="agent-top-select" aria-label="연결된 업체 선택">
+                      <option value="">업체 미연결 — 대화로 알려주세요</option>
+                    </select>
+                    <select id="agent-top-autonomy" class="agent-top-select" aria-label="자율성 모드">
+                      <option value="approval">승인 후 발행</option>
+                      <option value="draft_auto">자동 임시저장</option>
+                      <option value="full_auto">완전 자동</option>
+                    </select>
+                    <label class="check-option check-option-sm" title="백그라운드 자율 스케줄러 활성화">
+                      <input id="agent-hdr-enabled" type="checkbox" checked />
+                      <span>자동 스케줄</span>
+                    </label>
+                  </div>
+                  <div class="agent-topbar-right">
+                    <span id="agent-next-run-chip" class="hint agent-next-chip"></span>
+                    <button id="agent-run-now-btn" type="button" class="btn btn-primary btn-sm" title="성과점검·트렌드·제작·다음 스케줄까지 1사이클 실행">⚡ 1사이클</button>
+                    <button id="agent-drawer-toggle-btn" type="button" class="btn btn-secondary btn-sm">
+                      ⚙ 설정 · 추적 <span id="agent-drawer-badge" class="pill pill-neutral hidden">0</span>
+                    </button>
+                  </div>
+                </header>
+
+                <!-- Collapsible Open Inbox Strip -->
+                <div id="agent-inbox-strip" class="agent-inbox-strip hidden">
+                  <div class="agent-inbox-strip-head">
+                    <div class="row-actions">
+                      <span class="pill pill-warn">확인 대기</span>
+                      <strong id="agent-inbox-strip-title">처리할 항목이 있습니다</strong>
+                    </div>
+                    <button id="agent-inbox-strip-toggle" type="button" class="btn btn-ghost btn-sm">접기</button>
+                  </div>
+                  <div id="agent-inbox-list" class="agent-inbox-list"></div>
+                </div>
+
+                <!-- Main Conversational Feed -->
+                <div id="agent-chat-feed" class="agent-chat-feed">
+                  <div id="agent-chat-welcome" class="agent-chat-welcome">
+                    <div class="agent-welcome-badge">✦ AI 콘텐츠 총괄 디렉터</div>
+                    <h3>무엇을 도와드릴까요? 업체정보만 알려주시면 콘텐츠를 총괄 관리합니다.</h3>
+                    <p class="hint">자연어로 말하면 업체 등록, 네이버·구글 트렌드 분석, 블로그·카드뉴스 제작 및 발행, 성과 진단, 다음 스케줄 예약까지 바로 실행합니다.</p>
+                    <div class="agent-starter-grid">
+                      <button type="button" class="agent-starter-card" data-prompt="우리 업체 정보를 알려줄게. 트렌드 분석부터 블로그·카드뉴스 제작, 성과 개선, 스케줄까지 총괄해줘." data-fill-only="true">
+                        <strong>🏪 새 업체 등록 &amp; 총괄 시작</strong>
+                        <span>업체명·특징·사진을 알려주면 바로 연결하고 운영을 시작합니다</span>
+                      </button>
+                      <button type="button" class="agent-starter-card" data-prompt="우리 업체 업종 기준으로 지금 네이버·구글에서 뜨는 블루오션 트렌드 키워드를 분석해줘.">
+                        <strong>🔍 트렌드 분석</strong>
+                        <span>네이버 검색광고·데이터랩·구글 트렌드 기회 키워드 도출</span>
+                      </button>
+                      <button type="button" class="agent-starter-card" data-prompt="지금 바로 성과 점검 → 트렌드 분석 → 블로그·카드뉴스 제작 → 다음 스케줄까지 1사이클 실행해줘.">
+                        <strong>🚀 풀 사이클 실행</strong>
+                        <span>트렌드·제작·일관성 검수·발행 게이트·일정 조정 원스톱</span>
+                      </button>
+                      <button type="button" class="agent-starter-card" data-prompt="지금까지 발행한 게시물 성과를 수집해서 진단하고 다음 글 개선 지침을 업데이트해줘.">
+                        <strong>📊 성과 점검 · 개선</strong>
+                        <span>조회수·반응 진단 후 다음 생성 프롬프트 지침 자동 반영</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div id="agent-chat-messages" class="agent-chat-messages"></div>
+
+                  <!-- Live Inline Progress Bubble -->
+                  <div id="agent-progress-card" class="agent-progress-bubble hidden">
+                    <div class="agent-progress-top">
+                      <div class="row-actions">
+                        <span id="agent-prog-phase" class="pill pill-info">실행 중</span>
+                        <strong id="agent-prog-stage">준비 중...</strong>
+                      </div>
+                      <div class="row-actions">
+                        <span id="agent-prog-pct" class="hint">0%</span>
+                        <button id="agent-cancel-run-btn" type="button" class="btn btn-danger btn-sm">⏹ 중단</button>
+                      </div>
+                    </div>
+                    <div class="progress-track">
+                      <div id="agent-prog-fill" class="progress-fill"></div>
+                    </div>
+                    <p id="agent-prog-detail" class="hint"></p>
+                  </div>
+                </div>
+
+                <!-- Bottom Prompt Composer -->
+                <div class="agent-composer">
+                  <div id="agent-attach-list" class="agent-attach-list hidden"></div>
+                  <textarea
+                    id="agent-chat-input"
+                    rows="2"
+                    placeholder="업체 정보, 글/카드뉴스 제작, 트렌드 분석, 성과 피드백, 스케줄 변경 무엇이든 말해보세요... (Enter 전송 · Shift+Enter 줄바꿈)"
+                  ></textarea>
+                  <div class="agent-composer-bar">
+                    <div class="row-actions">
+                      <button id="agent-attach-img-btn" type="button" class="btn btn-secondary btn-sm">📎 사진 첨부</button>
+                      <span class="hint">첨부한 사진은 업체 기초자료(img2img)에 자동 반영됩니다</span>
+                    </div>
+                    <div class="row-actions">
+                      <button id="agent-audit-now-btn" type="button" class="btn btn-ghost btn-sm">📊 성과 점검</button>
+                      <button id="agent-chat-send-btn" type="button" class="btn btn-primary btn-sm">전송</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Slide-over Detail Drawer (Settings / Tracking / Timeline) -->
+                <aside id="agent-drawer" class="agent-drawer hidden" aria-label="에이전트 상세 패널">
+                  <div class="agent-drawer-head">
+                    <div class="trend-chart-tabs" role="tablist">
+                      <button type="button" class="tab-pill active" data-agent-subtab="settings">운영 설정</button>
+                      <button type="button" class="tab-pill" data-agent-subtab="tracking">성과 추적</button>
+                      <button type="button" class="tab-pill" data-agent-subtab="timeline">실행 이력</button>
+                    </div>
+                    <button id="agent-drawer-close-btn" type="button" class="btn btn-ghost btn-sm" aria-label="닫기">×</button>
+                  </div>
+
+                  <div class="agent-drawer-body">
+                    <!-- Drawer Tab 1: Settings -->
+                    <div id="agent-pane-settings" class="agent-pane">
+                      <div class="agent-drawer-actions-top">
+                        <span class="hint">대화에서도 말투·자율성·일정 등을 바로 바꿀 수 있습니다.</span>
+                        <button id="agent-delete-btn" type="button" class="btn btn-danger-soft btn-sm">에이전트 삭제</button>
+                      </div>
+
+                      <div class="agent-2col">
+                        <div class="field">
+                          <label for="agent-cfg-name">에이전트 이름</label>
+                          <input id="agent-cfg-name" type="text" />
+                        </div>
+                        <div class="field">
+                          <label for="agent-cfg-autonomy">자율성 모드</label>
+                          <select id="agent-cfg-autonomy">
+                            <option value="approval">승인 후 발행 (인박스 확인 후 발행)</option>
+                            <option value="draft_auto">자동 임시저장</option>
+                            <option value="full_auto">완전 자동 (바로 공개발행)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div class="agent-2col">
+                        <div class="field">
+                          <label>운영 채널</label>
+                          <div class="agent-checks-row">
+                            <label class="check-option check-option-sm">
+                              <input id="agent-cfg-enable-blog" type="checkbox" />
+                              <span>블로그</span>
+                            </label>
+                            <label class="check-option check-option-sm">
+                              <input id="agent-cfg-enable-cardnews" type="checkbox" />
+                              <span>카드뉴스</span>
+                            </label>
+                          </div>
+                        </div>
+                        <div class="field">
+                          <label for="agent-cfg-text-model">AI 텍스트 모델</label>
+                          <input id="agent-cfg-text-model" type="text" placeholder="비우면 빠른 기본 모델" />
+                        </div>
+                      </div>
+
+                      <div class="agent-2col">
+                        <div class="field">
+                          <label for="agent-cfg-blog-platform">블로그 플랫폼</label>
+                          <select id="agent-cfg-blog-platform">
+                            <option value="naver">네이버 블로그</option>
+                            <option value="tistory">티스토리</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="agent-cfg-blog-profile">계정 프로필</label>
+                          <select id="agent-cfg-blog-profile">
+                            <option value="">기본 프로필</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div class="agent-2col">
+                        <div class="field">
+                          <label for="agent-cfg-blog-visibility">공개 범위</label>
+                          <select id="agent-cfg-blog-visibility">
+                            <option value="public">전체 공개</option>
+                            <option value="buddy">이웃 공개</option>
+                            <option value="mutual_buddy">서로이웃 공개</option>
+                            <option value="private">비공개</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="agent-cfg-blog-img-count">블로그 본문 이미지</label>
+                          <select id="agent-cfg-blog-img-count">
+                            <option value="0">이미지 없음</option>
+                            <option value="1">1장</option>
+                            <option value="2">2장</option>
+                            <option value="3">3장</option>
+                            <option value="4">4장</option>
+                            <option value="5">5장</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div class="agent-2col">
+                        <div class="field">
+                          <label id="agent-cfg-blog-url-label" for="agent-cfg-blog-url">블로그 URL</label>
+                          <input id="agent-cfg-blog-url" type="url" placeholder="https://blog.naver.com/..." />
+                        </div>
+                        <div class="field">
+                          <label for="agent-cfg-blog-category">블로그 카테고리</label>
+                          <input id="agent-cfg-blog-category" type="text" placeholder="예: 매장 소식" />
+                        </div>
+                      </div>
+
+                      <div class="agent-2col">
+                        <div class="field">
+                          <label for="agent-cfg-img-provider">이미지 생성 엔진</label>
+                          <select id="agent-cfg-img-provider">
+                            <option value="antigravity">Antigravity CLI (내장)</option>
+                            <option value="deapi">deAPI</option>
+                            <option value="kie">Kie.ai</option>
+                            <option value="web">웹 이미지 검색 (블로그 전용)</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="agent-cfg-img-ref-mode">업체 사진 참조 전략</label>
+                          <select id="agent-cfg-img-ref-mode">
+                            <option value="auto">AI 자동 판단</option>
+                            <option value="always_img2img">항상 업체 사진 기반 (img2img)</option>
+                            <option value="txt2img_only">새 이미지 생성만 (txt2img)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div class="agent-2col">
+                        <div class="field">
+                          <label for="agent-cfg-cn-mode">카드뉴스 기본 모드</label>
+                          <select id="agent-cfg-cn-mode">
+                            <option value="auto">AI 자동 선택 (추천)</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="agent-cfg-cn-spec">카드뉴스 규격</label>
+                          <select id="agent-cfg-cn-spec">
+                            <option value="ig_4_5">인스타 피드 (4:5)</option>
+                            <option value="ig_1_1">정사각형 (1:1)</option>
+                            <option value="ig_9_16">세로 릴스/스토리 (9:16)</option>
+                            <option value="ig_3_4">세로형 (3:4)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div class="agent-2col">
+                        <div class="field">
+                          <label for="agent-cfg-cn-slides">카드뉴스 장수</label>
+                          <input id="agent-cfg-cn-slides" type="number" min="3" max="10" value="6" />
+                        </div>
+                        <div class="field">
+                          <label>카드뉴스 옵션</label>
+                          <div class="agent-checks-row">
+                            <label class="check-option check-option-sm">
+                              <input id="agent-cfg-cn-gen-imgs" type="checkbox" />
+                              <span>이미지 생성</span>
+                            </label>
+                            <label class="check-option check-option-sm">
+                              <input id="agent-cfg-cn-qc" type="checkbox" />
+                              <span>일관성 검수</span>
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="agent-2col">
+                        <div class="field">
+                          <label for="agent-cfg-min-hours">최소 간격 (시간)</label>
+                          <input id="agent-cfg-min-hours" type="number" min="6" max="336" value="24" />
+                        </div>
+                        <div class="field">
+                          <label for="agent-cfg-max-hours">최대 간격 (시간)</label>
+                          <input id="agent-cfg-max-hours" type="number" min="6" max="336" value="168" />
+                        </div>
+                      </div>
+
+                      <div class="agent-2col">
+                        <div class="field">
+                          <label for="agent-cfg-pref-time">선호 실행 시각</label>
+                          <input id="agent-cfg-pref-time" type="time" value="10:00" />
+                        </div>
+                        <div class="field">
+                          <label for="agent-cfg-trend-days">트렌드 갱신 주기 (일)</label>
+                          <input id="agent-cfg-trend-days" type="number" min="1" max="30" value="7" />
+                        </div>
+                      </div>
+
+                      <div class="field">
+                        <label>실행 허용 요일</label>
+                        <div id="agent-cfg-weekdays" class="agent-weekdays-row">
+                          <label class="check-option check-option-sm"><input type="checkbox" value="1" /> <span>월</span></label>
+                          <label class="check-option check-option-sm"><input type="checkbox" value="2" /> <span>화</span></label>
+                          <label class="check-option check-option-sm"><input type="checkbox" value="3" /> <span>수</span></label>
+                          <label class="check-option check-option-sm"><input type="checkbox" value="4" /> <span>목</span></label>
+                          <label class="check-option check-option-sm"><input type="checkbox" value="5" /> <span>금</span></label>
+                          <label class="check-option check-option-sm"><input type="checkbox" value="6" /> <span>토</span></label>
+                          <label class="check-option check-option-sm"><input type="checkbox" value="7" /> <span>일</span></label>
+                        </div>
+                      </div>
+
+                      <div class="field">
+                        <label for="agent-cfg-checkpoints">성과 점검 시점 (발행 후 일수)</label>
+                        <input id="agent-cfg-checkpoints" type="text" placeholder="3, 7" value="3, 7" />
+                      </div>
+
+                      <div class="field">
+                        <label for="agent-cfg-goal">핵심 운영 목표</label>
+                        <textarea id="agent-cfg-goal" rows="2" placeholder="예: 지역 키워드 상위 노출 및 네이버 예약 전환 극대화"></textarea>
+                      </div>
+                      <div class="field">
+                        <label for="agent-cfg-voice">브랜드 말투 · 가이드</label>
+                        <textarea id="agent-cfg-voice" rows="2" placeholder="예: 친근한 존댓말, 기초자료 사실 기반 작성"></textarea>
+                      </div>
+
+                      <div class="row-actions">
+                        <button id="agent-cfg-save-btn" type="button" class="btn btn-primary">운영 설정 저장</button>
+                      </div>
+                    </div>
+
+                    <!-- Drawer Tab 2: Performance Tracking & Directives -->
+                    <div id="agent-pane-tracking" class="agent-pane hidden">
+                      <div class="agent-drawer-section">
+                        <h4>외부 게시물 URL 추적 등록</h4>
+                        <div class="agent-track-add-row">
+                          <input id="agent-track-url-input" type="url" placeholder="https://www.instagram.com/p/... 또는 블로그 URL" />
+                          <input id="agent-track-title-input" type="text" placeholder="제목 (선택)" />
+                          <button id="agent-track-add-btn" type="button" class="btn btn-primary btn-sm">+ 등록</button>
+                        </div>
+                      </div>
+
+                      <div class="agent-drawer-section">
+                        <div class="label-row">
+                          <h4>추적 중인 게시물 (D+3 / D+7)</h4>
+                          <button id="agent-drawer-audit-btn" type="button" class="btn btn-secondary btn-sm">지금 점검</button>
+                        </div>
+                        <div id="agent-tracked-list" class="agent-tracked-list"></div>
+                      </div>
+
+                      <div class="agent-drawer-section">
+                        <div class="label-row">
+                          <h4>적용 중인 개선 지침</h4>
+                          <div class="row-actions">
+                            <button id="agent-open-blog-dir-btn" type="button" class="btn btn-ghost btn-sm">블로그 지침</button>
+                            <button id="agent-open-sns-dir-btn" type="button" class="btn btn-ghost btn-sm">SNS 지침</button>
+                          </div>
+                        </div>
+                        <div id="agent-directives-preview" class="agent-directives-preview"></div>
+                      </div>
+                    </div>
+
+                    <!-- Drawer Tab 3: Run History -->
+                    <div id="agent-pane-timeline" class="agent-pane hidden">
+                      <div id="agent-runs-list" class="agent-runs-list"></div>
+                    </div>
+                  </div>
+                </aside>
+              </div>
+            </div>
+          </section>
+
           <!-- Background Automation Scheduler View (ComfyUI-style Node Graph Studio) -->
           <section id="scheduler-view" class="scheduler-view wf-studio-view hidden" aria-label="자동 스케줄러 워크플로우">
             <div class="wf-topbar">
@@ -1733,14 +2431,14 @@
 
   <!-- Single Image Lightbox Modal -->
   <div id="si-lightbox-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="si-lightbox-title">
-    <div class="modal-card modal-card-lg">
+    <div class="modal-card modal-card-xl">
       <div class="modal-head">
         <h2 id="si-lightbox-title">이미지 미리보기</h2>
-        <div class="row-actions">
+        <div class="row-actions si-lightbox-actions">
           <button id="si-lightbox-to-blog-btn" type="button" class="btn btn-secondary btn-sm">블로그 첨부</button>
           <button id="si-lightbox-to-cn-btn" type="button" class="btn btn-secondary btn-sm">카드뉴스 참고</button>
           <button id="si-lightbox-save-btn" type="button" class="btn btn-primary btn-sm">저장</button>
-          <button id="si-lightbox-close-btn" type="button" class="btn btn-ghost btn-sm" aria-label="닫기">×</button>
+          <button id="si-lightbox-close-btn" type="button" class="btn btn-ghost btn-sm modal-close-circle" aria-label="닫기">×</button>
         </div>
       </div>
       <img id="si-lightbox-img" class="si-lightbox-img" alt="생성된 이미지 미리보기" />
@@ -1790,7 +2488,7 @@
 
   <!-- Scheduler Sequential Queue Editor Modal -->
   <div id="sched-queue-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sched-queue-modal-title">
-    <div class="modal-card modal-card-lg">
+    <div class="modal-card modal-card-xl">
       <div class="modal-head">
         <h2 id="sched-queue-modal-title">순차 데이터쌍 대기열 편집</h2>
         <button id="sched-queue-modal-close" type="button" class="btn btn-ghost btn-sm" aria-label="닫기">×</button>
@@ -1845,7 +2543,9 @@
   <script src="cardnews.js"></script>
   <script src="single-image.js"></script>
   <script src="trend.js"></script>
+  <script src="quality.js"></script>
   <script src="scheduler-graph.js"></script>
   <script src="scheduler.js"></script>
+  <script src="agent.js"></script>
 </body>
 </html>

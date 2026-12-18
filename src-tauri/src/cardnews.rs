@@ -435,6 +435,8 @@ pub struct PlanCardNewsRequest {
     pub extra_instructions: Option<String>,
     #[serde(default)]
     pub part_context: Option<SeriesPartContext>,
+    #[serde(default)]
+    pub quality_directives: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -488,6 +490,8 @@ pub struct SplitSeriesRequest {
     pub prev_story_recap: Option<String>,
     #[serde(default)]
     pub shared_style_bible: Option<StyleBible>,
+    #[serde(default)]
+    pub quality_directives: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1097,6 +1101,22 @@ fn append_plan_context_blocks(p: &mut String, req: &PlanCardNewsRequest, is_comi
         } else {
             "참고 이미지의 색감·제품·공간·디자인 톤을 반영하고 필요한 슬라이드에 `deck_ref_index`를 지정하세요 (불필요하면 null).\n"
         });
+    }
+
+    let directives: Vec<&str> = req
+        .quality_directives
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !directives.is_empty() {
+        p.push_str("\n[이전 SNS 게시물 품질 분석 기반 자동 개선 지침 — 반드시 반영]\n");
+        for rule in directives {
+            p.push_str(&format!("- {}\n", rule));
+        }
+        p.push_str(
+            "위 개선 지침을 첫 장 표지 훅·썸네일 비주얼, 슬라이드 본문 구성, 캡션, 마지막 장 CTA에 자연스럽게 반영하세요.\n",
+        );
     }
 }
 
@@ -4349,6 +4369,18 @@ pub fn build_series_split_prompt(
     if !req.deck_ref_images.is_empty() {
         p.push_str(&format!("첨부 참고 이미지 {}장 존재 (시리즈 전체에서 화풍·피사체 일관 유지)\n", req.deck_ref_images.len()));
     }
+    let directives: Vec<&str> = req
+        .quality_directives
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !directives.is_empty() {
+        p.push_str("\n[이전 SNS 게시물 품질 분석 기반 자동 개선 지침 — 반드시 반영]\n");
+        for rule in directives {
+            p.push_str(&format!("- {}\n", rule));
+        }
+    }
 
     p.push_str(&format!(
         "\n[시리즈 분할 핵심 원칙 — 화수 증가 시 밀도 유지 필수]\n\
@@ -4539,6 +4571,7 @@ pub async fn split_cardnews_series(
                     business_context: req.business_context.clone(),
                     deck_ref_images: req.deck_ref_images.clone(),
                     extra_instructions: None,
+                    quality_directives: req.quality_directives.clone(),
                     part_context: Some(SeriesPartContext {
                         part_number: part.part_number,
                         total_parts: total_series_parts,
@@ -5236,6 +5269,7 @@ mod tests {
             deck_ref_images: Vec::new(),
             extra_instructions: None,
             part_context: None,
+            quality_directives: Vec::new(),
         };
         let prompt = build_cardnews_plan_prompt(&req, &mode, &spec);
         assert!(prompt.contains("웹툰·만화 2컷 분할 레이아웃 규칙"));
@@ -5536,6 +5570,7 @@ mod tests {
                     negative_rules: "cute chibi".to_string(),
                 }),
             }),
+            quality_directives: Vec::new(),
         };
 
         let prompt = build_cardnews_plan_prompt(&req, &mode, &spec);
@@ -5689,6 +5724,7 @@ mod tests {
             deck_ref_images: Vec::new(),
             extra_instructions: None,
             part_context: None,
+            quality_directives: Vec::new(),
         };
         let plan_prompt = build_cardnews_plan_prompt(&req, &mode, &spec);
         assert!(plan_prompt.contains("\"scene_continuity\""));
@@ -5719,6 +5755,7 @@ mod tests {
                 "4컷이 표지 썸네일 반복이 아니라 기(출근길 다짐)→승(점심 직후 졸음)→전(카페 앞 유혹과 주문)→결(아아 한 모금의 행복)으로 시각적 장소·앵글·행동이 완전히 달라지도록 기획".to_string(),
             ),
             part_context: None,
+            quality_directives: Vec::new(),
         };
 
         let plan = plan_cardnews_deck(&agy_path, &req, &cfg)
@@ -5895,6 +5932,7 @@ mod tests {
             business_context: None,
             deck_ref_images: Vec::new(),
             extra_instructions: None,
+            quality_directives: Vec::new(),
             part_context: Some(SeriesPartContext {
                 part_number: 4,
                 total_parts: 4,
@@ -6253,6 +6291,7 @@ mod tests {
             business_context: None,
             deck_ref_images: Vec::new(),
             extra_instructions: None,
+            quality_directives: Vec::new(),
             part_context: None,
         };
         let prompt = build_cardnews_plan_prompt(&req, &mode, &spec);
@@ -6426,6 +6465,7 @@ mod tests {
             business_context: None,
             deck_ref_images: Vec::new(),
             extra_instructions: None,
+            quality_directives: Vec::new(),
             part_context: None,
         };
 
@@ -6639,6 +6679,7 @@ mod tests {
             business_context: None,
             deck_ref_images: Vec::new(),
             extra_instructions: None,
+            quality_directives: Vec::new(),
             part_context: None,
         };
         let non_comic_plan_prompt = build_cardnews_plan_prompt(&non_comic_req, loaded_custom, &spec);
@@ -6703,5 +6744,40 @@ mod tests {
         assert!(comic_slide_prompt.contains(watercolor_style));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cardnews_plan_and_split_prompts_inject_quality_directives() {
+        let mode = builtin_modes().into_iter().next().unwrap();
+        let spec = builtin_specs().into_iter().next().unwrap();
+        let req = PlanCardNewsRequest {
+            topic: "신규 오픈 브런치 이벤트".to_string(),
+            mode_id: mode.id.clone(),
+            spec_id: spec.id.clone(),
+            slide_count: 4,
+            layout_mode: "single".to_string(),
+            enrich_story: false,
+            text_mode: Some("ai_render".to_string()),
+            model: None,
+            business_context: None,
+            deck_ref_images: Vec::new(),
+            extra_instructions: None,
+            part_context: None,
+            quality_directives: vec!["[문의전환·CTA] 마지막 슬라이드에 예약 링크 안내를 넣으세요.".to_string()],
+        };
+        let plan_prompt = build_cardnews_plan_prompt(&req, &mode, &spec);
+        assert!(plan_prompt.contains("[이전 SNS 게시물 품질 분석 기반 자동 개선 지침 — 반드시 반영]"));
+        assert!(plan_prompt.contains("예약 링크 안내를 넣으세요."));
+
+        let split_req = SplitSeriesRequest {
+            topic: "브랜드 스토리".to_string(),
+            mode_id: mode.id.clone(),
+            spec_id: spec.id.clone(),
+            slides_per_part: 4,
+            quality_directives: vec!["[제목·썸네일] 첫 장에 호기심을 끄는 질문을 배치하세요.".to_string()],
+            ..Default::default()
+        };
+        let split_prompt = build_series_split_prompt(&split_req, &mode, &spec);
+        assert!(split_prompt.contains("첫 장에 호기심을 끄는 질문을 배치하세요."));
     }
 }

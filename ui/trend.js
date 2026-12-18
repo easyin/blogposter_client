@@ -88,6 +88,13 @@
     });
   }
 
+  function parseDateMs(dateStr) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || "").trim());
+    if (!m) return NaN;
+    const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return Number.isFinite(ms) ? ms : NaN;
+  }
+
   /**
    * Builds normalized SVG chart coordinates for up to 10 keywords across Naver/Google/overlay modes.
    */
@@ -138,8 +145,19 @@
 
     const dates = Array.from(dateSet).sort();
     const dateCount = dates.length;
+    const dateMs = dates.map(parseDateMs);
+    const useTimeScale =
+      dateCount > 1 &&
+      dateMs.every(Number.isFinite) &&
+      dateMs[dateCount - 1] > dateMs[0];
+    const minMs = useTimeScale ? dateMs[0] : 0;
+    const spanMs = useTimeScale ? dateMs[dateCount - 1] - minMs : 1;
+
     const xForIndex = (i) => {
       if (dateCount <= 1) return pad.left + plotW / 2;
+      if (useTimeScale) {
+        return pad.left + ((dateMs[i] - minMs) / spanMs) * plotW;
+      }
       return pad.left + (i / (dateCount - 1)) * plotW;
     };
     const yForValue = (val) => {
@@ -147,16 +165,20 @@
       return pad.top + plotH - (clamped / 100) * plotH;
     };
 
-    const dateIndex = new Map(dates.map((d, i) => [d, i]));
+    const xPositions = dates.map((d, i) => ({ date: d, x: xForIndex(i) }));
     const series = seriesSpecs.map((spec) => {
       const valueByDate = new Map();
-      const points = [];
       for (const p of spec.rawPoints) {
-        if (!p?.date || !dateIndex.has(p.date)) continue;
-        const i = dateIndex.get(p.date);
+        if (!p?.date) continue;
         const val = Math.max(0, Math.min(100, Number(p.value) || 0));
         valueByDate.set(p.date, val);
-        points.push({ date: p.date, value: val, x: xForIndex(i), y: yForValue(val) });
+      }
+      const points = [];
+      for (let i = 0; i < dates.length; i += 1) {
+        const d = dates[i];
+        if (!valueByDate.has(d)) continue;
+        const val = valueByDate.get(d);
+        points.push({ date: d, value: val, x: xPositions[i].x, y: yForValue(val) });
       }
       const pathD = points
         .map((pt, i) => `${i === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
@@ -178,8 +200,36 @@
       dates,
       series,
       yTicks: [0, 25, 50, 75, 100].map((v) => ({ value: v, y: yForValue(v) })),
-      xPositions: dates.map((d, i) => ({ date: d, x: xForIndex(i) })),
+      xPositions,
     };
+  }
+
+  /**
+   * Samples a series at SVG X coordinate (exact point on matching date, otherwise linear interpolation along the drawn segment).
+   */
+  function sampleSeriesAtX(series, x, date) {
+    if (!series || !Array.isArray(series.points) || series.points.length === 0) return null;
+    if (date && series.valueByDate?.has(date)) {
+      const pt = series.points.find((p) => p.date === date);
+      if (pt) return { value: pt.value, y: pt.y, interpolated: false };
+    }
+    const pts = series.points;
+    if (x < pts[0].x || x > pts[pts.length - 1].x) return null;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const p0 = pts[i];
+      const p1 = pts[i + 1];
+      if (x >= p0.x && x <= p1.x) {
+        if (x === p0.x) return { value: p0.value, y: p0.y, interpolated: false };
+        if (x === p1.x) return { value: p1.value, y: p1.y, interpolated: false };
+        const t = p1.x > p0.x ? (x - p0.x) / (p1.x - p0.x) : 0;
+        return {
+          value: p0.value + t * (p1.value - p0.value),
+          y: p0.y + t * (p1.y - p0.y),
+          interpolated: true,
+        };
+      }
+    }
+    return null;
   }
 
   return {
@@ -190,6 +240,7 @@
     parseManualKeywords,
     sortKeywordMetrics,
     buildSvgChartModel,
+    sampleSeriesAtX,
   };
 });
 
@@ -704,8 +755,17 @@
     hoverLine.setAttribute("class", "trend-hover-line hidden");
     svg.appendChild(hoverLine);
 
+    const hoverDots = document.createElementNS(SVG_NS, "g");
+    hoverDots.setAttribute("class", "trend-hover-dots");
+    svg.appendChild(hoverDots);
+
     const tooltip = document.createElement("div");
     tooltip.className = "trend-chart-tooltip hidden";
+
+    const formatTooltipVal = (sample) => {
+      const rounded = Math.round(sample.value * 10) / 10;
+      return `${sample.interpolated ? "~" : ""}${rounded}`;
+    };
 
     svg.addEventListener("pointermove", (e) => {
       const rect = svg.getBoundingClientRect();
@@ -721,9 +781,33 @@
         }
       }
       if (!nearest) return;
+
+      const sampled = [];
+      for (const s of activeSeries) {
+        const sample = pure.sampleSeriesAtX(s, nearest.x, nearest.date);
+        if (sample) sampled.push({ series: s, sample });
+      }
+      if (sampled.length === 0) {
+        hoverLine.classList.add("hidden");
+        hoverDots.innerHTML = "";
+        tooltip.classList.add("hidden");
+        return;
+      }
+
       hoverLine.setAttribute("x1", String(nearest.x));
       hoverLine.setAttribute("x2", String(nearest.x));
       hoverLine.classList.remove("hidden");
+
+      hoverDots.innerHTML = "";
+      for (const { series: s, sample } of sampled) {
+        const dot = document.createElementNS(SVG_NS, "circle");
+        dot.setAttribute("cx", String(nearest.x));
+        dot.setAttribute("cy", String(sample.y));
+        dot.setAttribute("r", s.dashed ? "3" : "3.5");
+        dot.setAttribute("fill", s.color);
+        dot.setAttribute("class", "trend-hover-dot");
+        hoverDots.appendChild(dot);
+      }
 
       tooltip.innerHTML = "";
       const head = document.createElement("div");
@@ -731,34 +815,74 @@
       head.textContent = nearest.date;
       tooltip.appendChild(head);
 
-      let anyVal = false;
-      for (const s of activeSeries) {
-        const val = s.valueByDate.get(nearest.date);
-        if (typeof val !== "number") continue;
-        anyVal = true;
-        const row = document.createElement("div");
-        row.className = "trend-tooltip-row";
-        const dot = document.createElement("span");
-        dot.className = "trend-legend-dot";
-        dot.style.background = s.color;
-        const lbl = document.createElement("span");
-        lbl.textContent = `${s.label}: `;
-        const vEl = document.createElement("strong");
-        vEl.textContent = String(Math.round(val * 10) / 10);
-        row.append(dot, lbl, vEl);
-        tooltip.appendChild(row);
+      if (tState.chartMode === "overlay") {
+        const byKw = new Map();
+        for (const item of sampled) {
+          const kw = item.series.keyword;
+          let entry = byKw.get(kw);
+          if (!entry) {
+            entry = { keyword: kw, color: item.series.color, naver: null, google: null };
+            byKw.set(kw, entry);
+          }
+          if (item.series.source === "naver") entry.naver = item.sample;
+          else entry.google = item.sample;
+        }
+        for (const entry of byKw.values()) {
+          const row = document.createElement("div");
+          row.className = "trend-tooltip-row";
+          const dot = document.createElement("span");
+          dot.className = "trend-legend-dot";
+          dot.style.background = entry.color;
+          const lbl = document.createElement("span");
+          lbl.textContent = entry.keyword;
+          const vals = document.createElement("span");
+          vals.className = "trend-tooltip-vals";
+          const parts = [];
+          if (entry.naver) parts.push(["네이버 ", formatTooltipVal(entry.naver)]);
+          if (entry.google) parts.push(["구글 ", formatTooltipVal(entry.google)]);
+          parts.forEach(([prefix, valText], idx) => {
+            if (idx > 0) vals.appendChild(document.createTextNode(" · "));
+            vals.appendChild(document.createTextNode(prefix));
+            const strong = document.createElement("strong");
+            strong.textContent = valText;
+            vals.appendChild(strong);
+          });
+          row.append(dot, lbl, vals);
+          tooltip.appendChild(row);
+        }
+      } else {
+        for (const { series: s, sample } of sampled) {
+          const row = document.createElement("div");
+          row.className = "trend-tooltip-row";
+          const dot = document.createElement("span");
+          dot.className = "trend-legend-dot";
+          dot.style.background = s.color;
+          const lbl = document.createElement("span");
+          lbl.textContent = s.label;
+          const vals = document.createElement("span");
+          vals.className = "trend-tooltip-vals";
+          const vEl = document.createElement("strong");
+          vEl.textContent = formatTooltipVal(sample);
+          vals.appendChild(vEl);
+          row.append(dot, lbl, vals);
+          tooltip.appendChild(row);
+        }
       }
-      if (!anyVal) {
-        tooltip.classList.add("hidden");
-        return;
-      }
+
       tooltip.classList.remove("hidden");
-      const pctX = Math.min(72, Math.max(4, ((nearest.x - model.pad.left) / model.plotW) * 100));
-      tooltip.style.left = `${pctX}%`;
+      const cursorPct = (nearest.x / model.width) * 100;
+      if (nearest.x <= model.width * 0.55) {
+        tooltip.style.left = `${Math.min(62, Math.max(2, cursorPct + 2))}%`;
+        tooltip.style.right = "auto";
+      } else {
+        tooltip.style.left = "auto";
+        tooltip.style.right = `${Math.min(62, Math.max(2, 100 - cursorPct + 2))}%`;
+      }
     });
 
     svg.addEventListener("pointerleave", () => {
       hoverLine.classList.add("hidden");
+      hoverDots.innerHTML = "";
       tooltip.classList.add("hidden");
     });
 
@@ -967,7 +1091,11 @@
             t.textContent = b.title;
             const m = document.createElement("span");
             m.className = "hint";
-            m.textContent = `${b.blogger || "블로그"} · ${b.postdate || ""}`;
+            const rawDate = String(b.postdate || "").trim();
+            const fmtDate = /^\d{8}$/.test(rawDate)
+              ? `${rawDate.slice(0, 4)}.${rawDate.slice(4, 6)}.${rawDate.slice(6, 8)}`
+              : rawDate;
+            m.textContent = `${b.blogger || "블로그"}${fmtDate ? ` · ${fmtDate}` : ""}`;
             linkBtn.append(t, m);
             blogList.appendChild(linkBtn);
           }
@@ -1401,6 +1529,11 @@
     onSharedStateChanged() {
       syncNaverStatusChip();
       syncBusinessSelect();
+    },
+    async openReport(reportId) {
+      tState.initialized = true;
+      await loadReports();
+      if (reportId) selectReport(reportId);
     },
   };
 })();

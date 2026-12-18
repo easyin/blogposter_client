@@ -32,6 +32,7 @@ pub enum ScheduleActionKind {
     GenerateAndUploadBlog,
     UploadConfirmedBlog,
     AnalyzeTrend,
+    RunContentAgent,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -334,6 +335,8 @@ pub struct ScheduleJob {
     #[serde(default)]
     pub trend_report_id: Option<String>,
     #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
     pub next_run_at: Option<i64>,
     #[serde(default)]
     pub last_run_at: Option<i64>,
@@ -510,7 +513,7 @@ fn format_upcoming_schedule_body(notice: &UpcomingScheduleNotice) -> String {
     }
 }
 
-async fn emit_running_progress(app: &tauri::AppHandle, info: &RunningJobInfo) {
+pub(crate) async fn emit_running_progress(app: &tauri::AppHandle, info: &RunningJobInfo) {
     let state = app.state::<AppState>();
     {
         let mut running = state.running_job.lock().await;
@@ -520,7 +523,11 @@ async fn emit_running_progress(app: &tauri::AppHandle, info: &RunningJobInfo) {
     let _ = app.emit("scheduler-progress", build_progress_event(info, false, None));
 }
 
-async fn clear_running_progress(app: &tauri::AppHandle, info: &RunningJobInfo, status: String) {
+pub(crate) async fn clear_running_progress(
+    app: &tauri::AppHandle,
+    info: &RunningJobInfo,
+    status: String,
+) {
     let state = app.state::<AppState>();
     {
         let mut running = state.running_job.lock().await;
@@ -535,7 +542,7 @@ async fn clear_running_progress(app: &tauri::AppHandle, info: &RunningJobInfo, s
     );
 }
 
-fn emit_running_progress_sync(app: &tauri::AppHandle, info: &RunningJobInfo) {
+pub(crate) fn emit_running_progress_sync(app: &tauri::AppHandle, info: &RunningJobInfo) {
     let state = app.state::<AppState>();
     if let Ok(mut running) = state.running_job.try_lock() {
         *running = Some(info.clone());
@@ -544,7 +551,7 @@ fn emit_running_progress_sync(app: &tauri::AppHandle, info: &RunningJobInfo) {
     let _ = app.emit("scheduler-progress", build_progress_event(info, false, None));
 }
 
-pub fn now_epoch_ms() -> i64 {
+pub(crate) fn now_epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -816,7 +823,10 @@ pub fn pick_next_confirmed_unuploaded_post(
     eligible.first().map(|p| (*p).clone())
 }
 
-fn build_business_context(biz: Option<&BusinessProfile>, ref_mode: &str) -> Option<BusinessContext> {
+pub(crate) fn build_business_context(
+    biz: Option<&BusinessProfile>,
+    ref_mode: &str,
+) -> Option<BusinessContext> {
     let b = biz?;
     Some(BusinessContext {
         name: b.name.clone(),
@@ -843,7 +853,7 @@ fn build_business_context(biz: Option<&BusinessProfile>, ref_mode: &str) -> Opti
     })
 }
 
-fn resolve_effective_preset(
+pub(crate) fn resolve_effective_preset(
     presets: &[InstructionPreset],
     item_preset_id: Option<&str>,
     job_preset_id: Option<&str>,
@@ -868,6 +878,7 @@ pub fn normalize_job(mut job: ScheduleJob, now_ms: i64) -> ScheduleJob {
     job.topic = job.topic.trim().to_string();
     job.custom_prompt = job.custom_prompt.trim().to_string();
     job.trend_report_id = clean_opt(job.trend_report_id.as_deref());
+    job.agent_id = clean_opt(job.agent_id.as_deref());
     job.trend_config.prompt = job.trend_config.prompt.trim().to_string();
     job.trend_config.manual_keywords = job
         .trend_config
@@ -896,7 +907,7 @@ pub fn normalize_job(mut job: ScheduleJob, now_ms: i64) -> ScheduleJob {
     job
 }
 
-async fn generate_blog_post_for_job(
+pub(crate) async fn generate_blog_post_for_job(
     app: &tauri::AppHandle,
     progress_ctx: &mut RunningJobInfo,
     agy_path: &str,
@@ -920,6 +931,19 @@ async fn generate_blog_post_for_job(
     progress_ctx.pct = 18;
     emit_running_progress(app, progress_ctx).await;
 
+    let quality_directives = tokio::task::spawn_blocking({
+        let biz_id = biz.map(|b| b.id.clone());
+        move || {
+            crate::quality::load_active_directive_lines(
+                &env_check::quality_store_file_path(),
+                biz_id.as_deref(),
+                "blog",
+            )
+        }
+    })
+    .await
+    .unwrap_or_default();
+
     let req = GenerateRequest {
         topic: topic.to_string(),
         instructions,
@@ -931,6 +955,7 @@ async fn generate_blog_post_for_job(
             0
         },
         business_context: biz_ctx,
+        quality_directives,
     };
 
     let generated = gemini::generate_with_cli(agy_path, &req).await?;
@@ -1049,7 +1074,7 @@ async fn generate_blog_post_for_job(
     Ok((saved, title))
 }
 
-async fn generate_cardnews_for_job(
+pub(crate) async fn generate_cardnews_for_job(
     app: &tauri::AppHandle,
     progress_ctx: &mut RunningJobInfo,
     agy_path: &str,
@@ -1072,6 +1097,19 @@ async fn generate_cardnews_for_job(
     progress_ctx.pct = 20;
     emit_running_progress(app, progress_ctx).await;
 
+    let quality_directives = tokio::task::spawn_blocking({
+        let biz_id = biz.map(|b| b.id.clone());
+        move || {
+            crate::quality::load_active_directive_lines(
+                &env_check::quality_store_file_path(),
+                biz_id.as_deref(),
+                "sns",
+            )
+        }
+    })
+    .await
+    .unwrap_or_default();
+
     let plan_req = PlanCardNewsRequest {
         topic: topic.to_string(),
         mode_id: mode.id.clone(),
@@ -1085,6 +1123,7 @@ async fn generate_cardnews_for_job(
         deck_ref_images: Vec::new(),
         extra_instructions: instructions,
         part_context: None,
+        quality_directives,
     };
 
     let planned = cardnews::plan_cardnews_deck(agy_path, &plan_req, &config).await?;
@@ -1232,7 +1271,7 @@ async fn generate_cardnews_for_job(
     Ok(deck)
 }
 
-async fn publish_saved_post_for_job(
+pub(crate) async fn publish_saved_post_for_job(
     app: &tauri::AppHandle,
     saved_post: &SavedPost,
     business_id: Option<&str>,
@@ -1491,6 +1530,7 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
     let mut queue_item_idx: Option<usize> = None;
     let queue_item: Option<&ScheduleQueueItem> = if job.use_queue
         && job.action != ScheduleActionKind::UploadConfirmedBlog
+        && job.action != ScheduleActionKind::RunContentAgent
     {
         match pick_next_queue_item_index(&job.queue) {
             Some(idx) => {
@@ -1566,6 +1606,7 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
             ScheduleActionKind::GenerateCardnews => "카드뉴스 기획 준비 중...".to_string(),
             ScheduleActionKind::UploadConfirmedBlog => "승인 글 업로드 준비 중...".to_string(),
             ScheduleActionKind::AnalyzeTrend => "트렌드 데이터 분석 준비 중...".to_string(),
+            ScheduleActionKind::RunContentAgent => "AI 총괄 에이전트 사이클 시작 중...".to_string(),
         },
         pct: 12,
         topic: if effective_topic.is_empty() {
@@ -2015,7 +2056,214 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
                 ),
             }
         }
+        ScheduleActionKind::RunContentAgent => {
+            let resolved_agent_id = clean_opt(job.agent_id.as_deref())
+                .or_else(|| job.id.strip_prefix("sched_agent_").map(str::to_string))
+                .unwrap_or_default();
+            if resolved_agent_id.is_empty() {
+                return (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "error".to_string(),
+                        message: "연결된 AI 에이전트 ID를 찾지 못했습니다.".to_string(),
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                );
+            }
+            match crate::agent::execute_agent_cycle_inner(
+                app,
+                &resolved_agent_id,
+                Some(&mut progress_ctx),
+                false,
+            )
+            .await
+            {
+                Ok(run) => (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: if run.status == "error" {
+                            "error".to_string()
+                        } else {
+                            "success".to_string()
+                        },
+                        message: run.summary,
+                        started_at,
+                        finished_at: run.finished_at,
+                        post_id: run.created_post_id,
+                        deck_id: run.created_deck_id,
+                        post_url: run.published_url,
+                    },
+                    None,
+                ),
+                Err(err) => (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "error".to_string(),
+                        message: err,
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                ),
+            }
+        }
     }
+}
+
+pub fn agent_schedule_job_id(agent_id: &str) -> String {
+    format!("sched_agent_{}", agent_id.trim())
+}
+
+pub(crate) fn upsert_agent_schedule_job_in(
+    path: &Path,
+    agent_id: &str,
+    business_id: &str,
+    agent_name: &str,
+    enabled: bool,
+    next_run_at: Option<i64>,
+    preferred_time: &str,
+    active_weekdays: &[u8],
+) -> Result<(), String> {
+    let clean_agent_id = agent_id.trim();
+    if clean_agent_id.is_empty() {
+        return Err("INVALID_INPUT|에이전트 ID가 비어 있습니다.".to_string());
+    }
+    let job_id = agent_schedule_job_id(clean_agent_id);
+    let mut store = load_scheduler_store_from(path)?;
+    let now_ms = now_epoch_ms();
+    let weekdays: Vec<u8> = {
+        let mut w: Vec<u8> = active_weekdays
+            .iter()
+            .copied()
+            .filter(|d| (1..=7).contains(d))
+            .collect();
+        w.sort_unstable();
+        w.dedup();
+        if w.is_empty() {
+            vec![1, 2, 3, 4, 5]
+        } else {
+            w
+        }
+    };
+    let fixed_time = if parse_hhmm(preferred_time).is_some() {
+        preferred_time.trim().to_string()
+    } else {
+        "10:00".to_string()
+    };
+    let display_name = if agent_name.trim().is_empty() {
+        "[AI 에이전트] 자동 운영".to_string()
+    } else if agent_name.trim().starts_with("[AI 에이전트]") {
+        agent_name.trim().to_string()
+    } else {
+        format!("[AI 에이전트] {}", agent_name.trim())
+    };
+    let timing = ScheduleTiming {
+        cadence: CadenceKind::Weekdays,
+        weekdays,
+        interval_days: 1,
+        time_mode: TimeWindowKind::Fixed,
+        fixed_time,
+        range_start: "09:00".to_string(),
+        range_end: "18:00".to_string(),
+    };
+
+    if let Some(existing) = store.jobs.iter_mut().find(|j| j.id == job_id) {
+        existing.name = display_name;
+        existing.enabled = enabled;
+        existing.action = ScheduleActionKind::RunContentAgent;
+        existing.business_id = clean_opt(Some(business_id));
+        existing.agent_id = Some(clean_agent_id.to_string());
+        existing.timing = timing;
+        existing.next_run_at = if enabled { next_run_at } else { None };
+        existing.updated_at = now_ms;
+    } else {
+        store.jobs.insert(
+            0,
+            ScheduleJob {
+                id: job_id,
+                name: display_name,
+                enabled,
+                action: ScheduleActionKind::RunContentAgent,
+                business_id: clean_opt(Some(business_id)),
+                preset_id: None,
+                topic: String::new(),
+                custom_prompt: String::new(),
+                use_queue: false,
+                queue_loop: false,
+                queue: Vec::new(),
+                blog_config: BlogJobConfig::default(),
+                cardnews_config: CardNewsJobConfig::default(),
+                upload_config: UploadJobConfig::default(),
+                trend_config: TrendJobConfig::default(),
+                timing,
+                graph: None,
+                trend_report_id: None,
+                agent_id: Some(clean_agent_id.to_string()),
+                next_run_at: if enabled { next_run_at } else { None },
+                last_run_at: None,
+                last_status: None,
+                last_message: None,
+                created_at: now_ms,
+                updated_at: now_ms,
+            },
+        );
+    }
+    save_scheduler_store_to(path, &store)
+}
+
+pub(crate) fn remove_agent_schedule_job_in(path: &Path, agent_id: &str) -> Result<(), String> {
+    let job_id = agent_schedule_job_id(agent_id);
+    let mut store = load_scheduler_store_from(path)?;
+    let before = store.jobs.len();
+    store
+        .jobs
+        .retain(|j| j.id != job_id && j.agent_id.as_deref() != Some(agent_id.trim()));
+    if store.jobs.len() != before {
+        save_scheduler_store_to(path, &store)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_agent_schedule_jobs_for_ids_in(
+    path: &Path,
+    agent_ids: &[String],
+) -> Result<(), String> {
+    if agent_ids.is_empty() {
+        return Ok(());
+    }
+    let mut store = load_scheduler_store_from(path)?;
+    let before = store.jobs.len();
+    let job_ids: std::collections::HashSet<String> =
+        agent_ids.iter().map(|id| agent_schedule_job_id(id)).collect();
+    store.jobs.retain(|j| {
+        !job_ids.contains(&j.id)
+            && !j
+                .agent_id
+                .as_deref()
+                .map(|aid| agent_ids.iter().any(|id| id == aid))
+                .unwrap_or(false)
+    });
+    if store.jobs.len() != before {
+        save_scheduler_store_to(path, &store)?;
+    }
+    Ok(())
 }
 
 pub async fn run_job_and_record(
@@ -2040,6 +2288,7 @@ pub async fn run_job_and_record(
         if store.jobs[idx].use_queue
             && store.jobs[idx].queue.is_empty()
             && store.jobs[idx].action != ScheduleActionKind::UploadConfirmedBlog
+            && store.jobs[idx].action != ScheduleActionKind::RunContentAgent
         {
             if let Some(ref report_id) = store.jobs[idx].trend_report_id {
                 if let Ok(reports) =
@@ -2105,7 +2354,23 @@ pub async fn run_job_and_record(
                 }
             }
 
-            if !manual && target.enabled {
+            if target.action == ScheduleActionKind::RunContentAgent {
+                if target.enabled {
+                    let agent_id_opt = clean_opt(target.agent_id.as_deref())
+                        .or_else(|| target.id.strip_prefix("sched_agent_").map(str::to_string));
+                    if let Some(ref aid) = agent_id_opt {
+                        if let Ok(agent_store) = crate::agent::load_agent_store_from(
+                            &env_check::agent_store_file_path(),
+                        ) {
+                            if let Some(ag) = agent_store.agents.iter().find(|a| a.id == *aid) {
+                                target.next_run_at = ag.next_run_at;
+                            }
+                        }
+                    }
+                } else {
+                    target.next_run_at = None;
+                }
+            } else if !manual && target.enabled {
                 let mut rng = rand::thread_rng();
                 target.next_run_at = compute_next_run_at(
                     &target.timing,
@@ -2209,12 +2474,16 @@ pub fn spawn_scheduler_loop(app: tauri::AppHandle) {
                                         changed_store = true;
                                     } else {
                                         // Advance next_run_at right away so it cannot double-fire
-                                        job.next_run_at = compute_next_run_at(
-                                            &job.timing,
-                                            now_dt,
-                                            Some(now_ms),
-                                            &mut rng,
-                                        );
+                                        job.next_run_at = if job.action == ScheduleActionKind::RunContentAgent {
+                                            Some(now_ms + 3_600_000)
+                                        } else {
+                                            compute_next_run_at(
+                                                &job.timing,
+                                                now_dt,
+                                                Some(now_ms),
+                                                &mut rng,
+                                            )
+                                        };
                                         due_job_ids.push(job.id.clone());
                                         changed_store = true;
                                     }
@@ -2248,6 +2517,19 @@ pub fn spawn_scheduler_loop(app: tauri::AppHandle) {
 
             for job_id in due_job_ids {
                 let _ = run_job_and_record(&app, &job_id, false).await;
+            }
+
+            let due_audit_agents = tokio::task::spawn_blocking(move || {
+                crate::agent::find_due_audit_agent_ids_from(
+                    &env_check::agent_store_file_path(),
+                    &env_check::posts_file_path(),
+                    now_ms,
+                )
+            })
+            .await
+            .unwrap_or_default();
+            for agent_id in due_audit_agents {
+                let _ = crate::agent::run_due_audits_scheduled(&app, &agent_id).await;
             }
 
             let notify = {
@@ -2504,6 +2786,7 @@ mod tests {
             timing: ScheduleTiming::default(),
             graph: Some(serde_json::json!({ "nodes": [], "edges": [] })),
             trend_report_id: None,
+            agent_id: None,
             next_run_at: Some(99999),
             last_run_at: None,
             last_status: None,
@@ -2562,6 +2845,7 @@ mod tests {
             timing: ScheduleTiming::default(),
             graph: None,
             trend_report_id: None,
+            agent_id: None,
             next_run_at,
             last_run_at: None,
             last_status: None,
@@ -2604,5 +2888,56 @@ mod tests {
         let disabled = collect_upcoming_notifications(&store, now_ms + 30_000, &mut notified);
         assert!(disabled.is_empty());
         assert!(notified.is_empty());
+    }
+
+    #[test]
+    fn agent_schedule_job_upsert_and_remove_round_trip() {
+        let dir = std::env::temp_dir().join(format!("bp_sched_agent_test_{}", now_epoch_ms()));
+        let file = dir.join("scheduler.json");
+
+        upsert_agent_schedule_job_in(
+            &file,
+            "ag_1",
+            "biz_1",
+            "카페 에이전트",
+            true,
+            Some(1_800_000_000_000),
+            "10:30",
+            &[1, 3, 5],
+        )
+        .unwrap();
+
+        let store = load_scheduler_store_from(&file).unwrap();
+        assert_eq!(store.jobs.len(), 1);
+        assert_eq!(store.jobs[0].id, "sched_agent_ag_1");
+        assert_eq!(store.jobs[0].action, ScheduleActionKind::RunContentAgent);
+        assert_eq!(store.jobs[0].agent_id.as_deref(), Some("ag_1"));
+        assert_eq!(store.jobs[0].business_id.as_deref(), Some("biz_1"));
+        assert_eq!(store.jobs[0].timing.fixed_time, "10:30");
+        assert_eq!(store.jobs[0].timing.weekdays, vec![1, 3, 5]);
+        assert_eq!(store.jobs[0].next_run_at, Some(1_800_000_000_000));
+
+        // Update existing job with disabled flag clears next_run_at
+        upsert_agent_schedule_job_in(
+            &file,
+            "ag_1",
+            "biz_1",
+            "카페 에이전트 수정",
+            false,
+            Some(1_900_000_000_000),
+            "09:00",
+            &[2, 4],
+        )
+        .unwrap();
+        let store2 = load_scheduler_store_from(&file).unwrap();
+        assert_eq!(store2.jobs.len(), 1);
+        assert!(!store2.jobs[0].enabled);
+        assert_eq!(store2.jobs[0].next_run_at, None);
+
+        remove_agent_schedule_job_in(&file, "ag_1").unwrap();
+        let store3 = load_scheduler_store_from(&file).unwrap();
+        assert!(store3.jobs.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

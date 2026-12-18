@@ -277,6 +277,7 @@ const state = {
   onboardingProgressPct: 0,
   availableUpdate: null,
   updatingApp: false,
+  qualityDirectives: [],
 };
 
 const els = {
@@ -304,13 +305,23 @@ const els = {
   cardnewsView: document.getElementById("cardnews-view"),
   singleImageView: document.getElementById("single-image-view"),
   trendView: document.getElementById("trend-view"),
+  qualityView: document.getElementById("quality-view"),
+  agentView: document.getElementById("agent-view"),
   schedulerView: document.getElementById("scheduler-view"),
   blogSidebarPane: document.getElementById("blog-sidebar-pane"),
   cardnewsSidebarPane: document.getElementById("cardnews-sidebar-pane"),
   sidebarToggleBtn: document.getElementById("sidebar-toggle-btn"),
+  navStudioAgent: document.getElementById("nav-studio-agent"),
+  agentNavCount: document.getElementById("agent-nav-count"),
+  agentRunningDot: document.getElementById("agent-running-dot"),
   navStudioBlog: document.getElementById("nav-studio-blog"),
   navStudioTrend: document.getElementById("nav-studio-trend"),
+  navStudioQuality: document.getElementById("nav-studio-quality"),
   navStudioCardnews: document.getElementById("nav-studio-cardnews"),
+  blogQualityBar: document.getElementById("blog-quality-bar"),
+  blogQualityApplyChk: document.getElementById("blog-quality-apply-chk"),
+  blogQualityBarText: document.getElementById("blog-quality-bar-text"),
+  blogQualityManageBtn: document.getElementById("blog-quality-manage-btn"),
   navStudioSingleImage: document.getElementById("nav-studio-single-image"),
   businessTabBtn: document.getElementById("business-tab-btn"),
   navStudioScheduler: document.getElementById("nav-studio-scheduler"),
@@ -546,7 +557,7 @@ function getMotion() {
     },
     scrollAndFocus: (container, focusEl) => {
       focusEl?.focus({ preventScroll: true });
-      container?.scrollIntoView({ behavior: "smooth", block: "center" });
+      container?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     },
   };
 }
@@ -745,9 +756,10 @@ function renderFunnel({ animate = true, focus = true } = {}) {
   syncEditorCardVisibility();
 
   if (focus) {
-    const activeEl = els.funnelSteps[state.activeStep];
+    const sc = document.querySelector(".stage-content");
+    if (sc) sc.scrollTop = 0;
     const focusEl = getStepFocusTarget(state.activeStep);
-    getMotion().scrollAndFocus(activeEl, focusEl);
+    requestAnimationFrame(() => focusEl?.focus({ preventScroll: true }));
   }
 }
 
@@ -1175,7 +1187,7 @@ function renderStepGuide(guideEl, guide, extraAction = null) {
     ol.className = "guide-steps";
     for (const s of normalized.steps) {
       const li = document.createElement("li");
-      li.textContent = s;
+      li.textContent = String(s || "").replace(/^\s*\d+\.\s*/, "");
       ol.appendChild(li);
     }
     guideEl.appendChild(ol);
@@ -3330,6 +3342,8 @@ async function loadSavedPosts() {
     state.posts = Array.isArray(list) ? list : [];
     renderPostsSidebar();
     renderEditorSummary();
+    window.QualityStudio?.onSharedStateChanged?.();
+    window.AgentStudio?.onSharedStateChanged?.();
   } catch (err) {
     appendLog(`저장된 글 목록 불러오기 실패: ${err}`);
   }
@@ -3493,7 +3507,7 @@ function selectSavedPost(postId) {
     els.toggleLogBtn.textContent = "로그 보기";
   }
   els.resultBanner.classList.add("hidden");
-  setProgress(0, "불러온 글 준비됨 — 바로 포스팅하거나 '글·이미지 보기'로 편집할 수 있습니다.", "idle");
+  setProgress(0, "불러온 글 준비됨 — 바로 포스팅하거나 아래 편집기에서 내용을 수정할 수 있습니다.", "idle");
   renderFunnel({ animate: true, focus: true });
   setInlineStatus(els.publishStatus, `저장된 글을 불러왔습니다: '${post.title}'`);
 }
@@ -4185,29 +4199,37 @@ function setStageTab(tab) {
   const normalized =
     tab === "business"
       ? "business"
-      : tab === "trend"
-        ? "trend"
-        : tab === "cardnews"
-          ? "cardnews"
-          : tab === "single-image"
-            ? "single-image"
-            : tab === "scheduler"
-              ? "scheduler"
-              : "blog";
+      : tab === "agent"
+        ? "agent"
+        : tab === "trend"
+          ? "trend"
+          : tab === "quality"
+            ? "quality"
+            : tab === "cardnews"
+              ? "cardnews"
+              : tab === "single-image"
+                ? "single-image"
+                : tab === "scheduler"
+                  ? "scheduler"
+                  : "blog";
   state.stageTab = normalized;
   if (els.workspaceBody) {
     els.workspaceBody.dataset.studioMode = normalized;
   }
 
+  const isAgent = normalized === "agent";
   const isBlog = normalized === "blog";
   const isTrend = normalized === "trend";
+  const isQuality = normalized === "quality";
   const isBiz = normalized === "business";
   const isCard = normalized === "cardnews";
   const isSingleImage = normalized === "single-image";
   const isScheduler = normalized === "scheduler";
 
   els.workspaceMain?.classList.toggle("hidden", !isBlog);
+  els.agentView?.classList.toggle("hidden", !isAgent);
   els.trendView?.classList.toggle("hidden", !isTrend);
+  els.qualityView?.classList.toggle("hidden", !isQuality);
   els.businessView?.classList.toggle("hidden", !isBiz);
   els.cardnewsView?.classList.toggle("hidden", !isCard);
   els.singleImageView?.classList.toggle("hidden", !isSingleImage);
@@ -4215,8 +4237,10 @@ function setStageTab(tab) {
   els.blogSidebarPane?.classList.toggle("hidden", isCard);
   els.cardnewsSidebarPane?.classList.toggle("hidden", !isCard);
 
+  els.navStudioAgent?.classList.toggle("active", isAgent);
   els.navStudioBlog?.classList.toggle("active", isBlog);
   els.navStudioTrend?.classList.toggle("active", isTrend);
+  els.navStudioQuality?.classList.toggle("active", isQuality);
   els.navStudioCardnews?.classList.toggle("active", isCard);
   els.navStudioSingleImage?.classList.toggle("active", isSingleImage);
   els.businessTabBtn?.classList.toggle("active", isBiz);
@@ -4228,15 +4252,19 @@ function setStageTab(tab) {
   if (els.topbarSectionTitle) {
     els.topbarSectionTitle.textContent = isBiz
       ? "내 업체정보"
-      : isTrend
-        ? "트렌드 분석 스튜디오"
-        : isCard
-          ? "카드뉴스 스튜디오"
-          : isSingleImage
-            ? "단일 이미지 생성"
-            : isScheduler
-              ? "자동 스케줄러"
-              : "블로그 스튜디오";
+      : isAgent
+        ? "AI 총괄 에이전트"
+        : isTrend
+          ? "트렌드 분석 스튜디오"
+          : isQuality
+            ? "콘텐츠 품질 · 성과"
+            : isCard
+              ? "카드뉴스 스튜디오"
+              : isSingleImage
+                ? "단일 이미지 생성"
+                : isScheduler
+                  ? "자동 스케줄러"
+                  : "블로그 스튜디오";
   }
 
   if (isBiz) {
@@ -4244,8 +4272,14 @@ function setStageTab(tab) {
     renderBusinessProfileSection();
     renderBusinessPresetsSection();
   }
+  if (isAgent) {
+    window.AgentStudio?.onActivate?.();
+  }
   if (isTrend) {
     window.TrendStudio?.onActivate?.();
+  }
+  if (isQuality) {
+    window.QualityStudio?.onActivate?.();
   }
   if (isCard) {
     window.CardNewsStudio?.onActivate();
@@ -4340,6 +4374,9 @@ function syncBusinessSelectors() {
   window.CardNewsStudio?.onSharedStateChanged();
   window.SchedulerStudio?.onSharedStateChanged();
   window.TrendStudio?.onSharedStateChanged?.();
+  window.QualityStudio?.onSharedStateChanged?.();
+  window.AgentStudio?.onSharedStateChanged?.();
+  renderBlogQualityBar();
 }
 
 function setSelectedBusinessId(id, { applyDefaultPreset = true, autoCheckAuth = true } = {}) {
@@ -4355,6 +4392,7 @@ function setSelectedBusinessId(id, { applyDefaultPreset = true, autoCheckAuth = 
   renderPresetSelect();
   renderPlatformList();
   syncSelectionUi();
+  renderBlogQualityBar();
 
   const biz = getSelectedBusiness();
   if (applyDefaultPreset) {
@@ -5308,6 +5346,10 @@ async function generateForTarget(target, topic, model, idx, total, prevTitles, e
   }, 1000);
 
   try {
+    const qualityDirectives =
+      els.blogQualityApplyChk?.checked !== false && typeof window.QualityPure?.buildDirectivePromptLines === "function"
+        ? window.QualityPure.buildDirectivePromptLines(state.qualityDirectives, state.selectedBusinessId || null, "blog")
+        : [];
     const res = await invoke("generate_post", {
       req: {
         topic,
@@ -5316,6 +5358,7 @@ async function generateForTarget(target, topic, model, idx, total, prevTitles, e
         model: model || null,
         auto_image_count: shouldAutoAiImages ? state.autoImageCount : 0,
         business_context: businessContext,
+        quality_directives: qualityDirectives,
       },
     });
     clearInterval(itemTimer);
@@ -6574,7 +6617,9 @@ els.skipToManualBtn.addEventListener("click", () => {
   state.activeStep = 2;
   setEditorExpanded(true, { animate: false });
   renderFunnel({ animate: true, focus: false });
-  getMotion().scrollAndFocus(els.editorCard, els.postTitle);
+  const sc = document.querySelector(".stage-content");
+  if (sc) sc.scrollTop = 0;
+  requestAnimationFrame(() => els.postTitle?.focus({ preventScroll: true }));
 });
 
 document.querySelectorAll('input[name="pub-mode"]').forEach((radio) => {
@@ -7040,8 +7085,13 @@ els.deletePresetBtn.addEventListener("click", async () => {
   }
 });
 
+els.navStudioAgent?.addEventListener("click", () => setStageTab("agent"));
 els.navStudioBlog?.addEventListener("click", () => setStageTab("blog"));
 els.navStudioTrend?.addEventListener("click", () => setStageTab("trend"));
+els.navStudioQuality?.addEventListener("click", () => setStageTab("quality"));
+els.blogQualityManageBtn?.addEventListener("click", () => {
+  window.QualityStudio?.openDirectives?.(state.selectedBusinessId || "", "blog");
+});
 els.navStudioCardnews?.addEventListener("click", () => setStageTab("cardnews"));
 els.navStudioSingleImage?.addEventListener("click", () => setStageTab("single-image"));
 els.businessTabBtn?.addEventListener("click", () => setStageTab("business"));
@@ -7373,7 +7423,108 @@ window.BlogPosterBridge = {
     setStageTab("scheduler");
     void window.SchedulerStudio?.createWorkflowFromTrendReport?.(reportId, targetAction);
   },
+  getSavedPosts: () => state.posts,
+  getBusinesses: () => state.businesses,
+  getQualityDirectives: () => state.qualityDirectives,
+  refreshQualityDirectives: loadQualityDirectives,
+  openQualityDirectives(businessId = "", channel = "blog") {
+    window.QualityStudio?.openDirectives?.(businessId, channel);
+  },
+  async openSavedPost(postId) {
+    if (!postId) return;
+    if (!state.posts.some((p) => p.id === postId)) {
+      await loadSavedPosts();
+    }
+    selectSavedPost(postId);
+  },
+  openCardNewsDeck(deckId) {
+    setStageTab("cardnews");
+    void window.CardNewsStudio?.openDeck?.(deckId);
+  },
+  openTrendReport(reportId) {
+    setStageTab("trend");
+    void window.TrendStudio?.openReport?.(reportId);
+  },
+  openQualityAudit(auditId) {
+    setStageTab("quality");
+    void window.QualityStudio?.openAudit?.(auditId);
+  },
 };
+
+function renderBlogQualityBar() {
+  if (!els.blogQualityBar) return;
+  const lines =
+    typeof window.QualityPure?.buildDirectivePromptLines === "function"
+      ? window.QualityPure.buildDirectivePromptLines(
+          state.qualityDirectives,
+          state.selectedBusinessId || null,
+          "blog"
+        )
+      : [];
+  els.blogQualityBar.classList.toggle("hidden", lines.length === 0);
+  if (els.blogQualityBarText && lines.length > 0) {
+    els.blogQualityBarText.textContent = `품질 개선 지침 ${lines.length}건 자동 적용 (${lines[0].slice(0, 34)}${lines[0].length > 34 ? "…" : ""})`;
+  }
+}
+
+async function loadQualityDirectives() {
+  try {
+    const store = await invoke("load_quality_store");
+    const audits = Array.isArray(store?.audits) ? store.audits : [];
+    state.qualityDirectives = Array.isArray(store?.directives) ? store.directives : [];
+    const navCountEl = document.getElementById("quality-nav-count");
+    if (navCountEl) {
+      const pending = audits.filter(
+        (a) => a.conversion_feedback?.status === "pending" || a.diagnosis?.verdict_code === "ask_conversion"
+      ).length;
+      const activeCount = state.qualityDirectives.filter((d) => d.active).length;
+      const val = pending > 0 ? pending : activeCount;
+      navCountEl.textContent = String(val);
+      navCountEl.classList.toggle("hidden", val === 0);
+    }
+    renderBlogQualityBar();
+    window.CardNewsStudio?.onSharedStateChanged?.();
+    window.AgentStudio?.onSharedStateChanged?.();
+  } catch (_) {}
+}
+
+listen("quality-store-updated", () => {
+  void loadQualityDirectives();
+});
+
+async function loadAgentNavBadge() {
+  try {
+    const snap = await invoke("load_agent_store");
+    const agents = Array.isArray(snap?.store?.agents) ? snap.store.agents : [];
+    const openCount = agents.reduce(
+      (sum, ag) =>
+        sum + (Array.isArray(ag.inbox) ? ag.inbox.filter((i) => i.status === "open").length : 0),
+      0
+    );
+    if (els.agentNavCount) {
+      els.agentNavCount.textContent = String(openCount);
+      els.agentNavCount.classList.toggle("hidden", openCount === 0);
+    }
+    if (els.agentRunningDot) {
+      els.agentRunningDot.classList.toggle("hidden", !snap?.running_agent_id);
+    }
+  } catch (_) {}
+}
+
+listen("agent-store-updated", () => {
+  void loadAgentNavBadge();
+});
+
+listen("agent-progress", (event) => {
+  const p = event.payload || {};
+  if (els.agentRunningDot) {
+    els.agentRunningDot.classList.toggle("hidden", !p.running);
+  }
+});
+
+listen("businesses-updated", () => {
+  void loadBusinesses();
+});
 
 // ---------- In-App Auto Updater ----------
 
@@ -7499,5 +7650,7 @@ loadSavedPosts();
 loadImageSettings();
 loadTrendSettings();
 loadBusinesses();
+loadQualityDirectives();
+loadAgentNavBadge();
 runEnvironmentCheck({ autoEnter: true });
 setTimeout(() => void checkForAppUpdate({ silent: true }), 1500);

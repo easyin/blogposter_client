@@ -21,7 +21,7 @@ test("getCatalogByCategory returns the 3 Trigger/Serve/Action families with node
   );
   assert.deepEqual(
     catalog[2].nodes.map((n) => n.type),
-    ["gen_blog", "gen_cardnews", "upload_blog", "analyze_trend"]
+    ["gen_blog", "gen_cardnews", "upload_blog", "analyze_trend", "content_agent"]
   );
 });
 
@@ -336,4 +336,36 @@ test("analyze_trend action node compiles standalone, chained to gen_blog, and wi
   assert.equal(okExt.job.use_queue, true);
   assert.equal(okExt.job.queue.length, 1);
   assert.equal(okExt.job.trend_config.enabled_before_gen, true);
+});
+
+test("run_content_agent round-trips between schedule job and graph", () => {
+  const job = {
+    id: "job_agent_ag_123",
+    name: "온담한의원 콘텐츠 총괄",
+    enabled: true,
+    action: "run_content_agent",
+    agent_id: "ag_123",
+    business_id: "biz_1",
+    topic: "목디스크 관리",
+    trigger_kind: "interval",
+    interval_hours: 48,
+    cron_expr: "0 10 * * *",
+    weekdays: [1, 4],
+    time_of_day: "10:00",
+    headless: false,
+    platform: "naver",
+    visibility: "public",
+    graph: null,
+  };
+
+  const graph = sg.buildGraphFromScheduleJob(job);
+  const agentNode = graph.nodes.find((n) => n.type === "content_agent");
+  assert.ok(agentNode);
+  assert.equal(agentNode.data.agent_id, "ag_123");
+
+  const compiled = sg.compileGraphToScheduleJob(graph, job);
+  assert.equal(compiled.ok, true);
+  assert.equal(compiled.job.action, "run_content_agent");
+  assert.equal(compiled.job.agent_id, "ag_123");
+  assert.equal(compiled.job.business_id, "biz_1");
 });

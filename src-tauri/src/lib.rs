@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod business;
 pub mod cardnews;
 pub mod cdp;
@@ -7,6 +8,7 @@ pub mod gemini;
 pub mod image_fetch;
 pub mod image_gen;
 pub mod platforms;
+pub mod quality;
 pub mod scheduler;
 pub mod trend;
 
@@ -99,7 +101,9 @@ pub struct AppState {
     pub cancel_gen: tokio::sync::watch::Sender<u64>,
     pub scheduler_store_lock: Mutex<()>,
     pub scheduler_exec_lock: Mutex<()>,
+    pub agent_store_lock: Mutex<()>,
     pub running_job: Mutex<Option<scheduler::RunningJobInfo>>,
+    pub running_agent_id: std::sync::Mutex<Option<String>>,
     pub scheduler_notify: Arc<Notify>,
     pub minimize_to_tray: AtomicBool,
     pub allow_exit: AtomicBool,
@@ -114,7 +118,9 @@ impl Default for AppState {
             cancel_gen,
             scheduler_store_lock: Mutex::new(()),
             scheduler_exec_lock: Mutex::new(()),
+            agent_store_lock: Mutex::new(()),
             running_job: Mutex::new(None),
+            running_agent_id: std::sync::Mutex::new(None),
             scheduler_notify: Arc::new(Notify::new()),
             minimize_to_tray: AtomicBool::new(true),
             allow_exit: AtomicBool::new(false),
@@ -1050,8 +1056,13 @@ async fn upsert_business(
 }
 
 #[tauri::command]
-async fn delete_business(id: String) -> Result<Vec<business::BusinessProfile>, String> {
-    tokio::task::spawn_blocking(move || {
+async fn delete_business(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<business::BusinessProfile>, String> {
+    let biz_id = id.clone();
+    let remaining = tokio::task::spawn_blocking(move || {
         let remaining = business::delete_business_in(
             &env_check::businesses_file_path(),
             &env_check::business_images_dir(),
@@ -1059,10 +1070,38 @@ async fn delete_business(id: String) -> Result<Vec<business::BusinessProfile>, S
         )?;
         env_check::remove_business_chrome_profiles(&id);
         let _ = delete_presets_for_business_in(&env_check::presets_file_path(), &id);
-        Ok(remaining)
+        Ok::<_, String>(remaining)
     })
     .await
-    .map_err(|e| format!("업체정보 삭제 작업 실패: {}", e))?
+    .map_err(|e| format!("업체정보 삭제 작업 실패: {}", e))??;
+
+    let removed_agent_ids = {
+        let _ag_guard = state.agent_store_lock.lock().await;
+        let bid = biz_id.clone();
+        tokio::task::spawn_blocking(move || {
+            agent::remove_agents_for_business_in(&env_check::agent_store_file_path(), &bid)
+        })
+        .await
+        .map_err(|e| format!("연동 에이전트 정리 실패: {}", e))?
+        .unwrap_or_default()
+    };
+
+    if !removed_agent_ids.is_empty() {
+        let _sc_guard = state.scheduler_store_lock.lock().await;
+        let ids_copy = removed_agent_ids.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            scheduler::remove_agent_schedule_jobs_for_ids_in(
+                &env_check::scheduler_file_path(),
+                &ids_copy,
+            )
+        })
+        .await;
+        state.scheduler_notify.notify_one();
+        let _ = app.emit("agent-store-updated", "");
+        let _ = app.emit("scheduler-state-changed", "");
+    }
+
+    Ok(remaining)
 }
 
 #[tauri::command]
@@ -1884,6 +1923,551 @@ async fn analyze_trend(
 }
 
 #[tauri::command]
+async fn load_quality_store() -> Result<quality::QualityStore, String> {
+    tokio::task::spawn_blocking(|| {
+        quality::load_quality_store_from(&env_check::quality_store_file_path())
+    })
+    .await
+    .map_err(|e| format!("품질 평가 데이터 로드 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn upsert_quality_audit(
+    app: tauri::AppHandle,
+    audit: quality::QualityAudit,
+) -> Result<quality::QualityAudit, String> {
+    let saved = tokio::task::spawn_blocking(move || {
+        quality::upsert_audit_in(&env_check::quality_store_file_path(), audit)
+    })
+    .await
+    .map_err(|e| format!("품질 평가 저장 실패: {}", e))??;
+    let _ = app.emit("quality-store-updated", &saved.id);
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn delete_quality_audit(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<quality::QualityStore, String> {
+    let store = tokio::task::spawn_blocking(move || {
+        quality::delete_audit_in(&env_check::quality_store_file_path(), &id)
+    })
+    .await
+    .map_err(|e| format!("품질 평가 삭제 실패: {}", e))??;
+    let _ = app.emit("quality-store-updated", "");
+    Ok(store)
+}
+
+#[tauri::command]
+async fn collect_post_metrics(
+    state: State<'_, AppState>,
+    req: quality::CollectMetricsRequest,
+) -> Result<quality::CollectMetricsResult, String> {
+    let validated = validate_external_url(&req.url)?;
+    let env = check_env_async().await?;
+    let chrome_path = env.chrome.path.ok_or_else(|| {
+        "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다. 설치 가이드에 따라 Chrome을 설치해 주세요."
+            .to_string()
+    })?;
+    let profile_dir =
+        env_check::profile_dir_for(req.business_id.as_deref(), req.profile_id.as_deref());
+
+    let mut mgr = state.chrome.lock().await;
+    if let Some(port) = mgr.existing_port(&profile_dir).await {
+        return run_cancellable(
+            &state.cancel_gen,
+            quality::collect_metrics_on_port(port, &validated, req.platform_hint.as_deref()),
+        )
+        .await;
+    }
+
+    let ephemeral = cdp::EphemeralChrome::launch_headless(&chrome_path, &profile_dir).await?;
+    let res = run_cancellable(
+        &state.cancel_gen,
+        quality::collect_metrics_on_port(ephemeral.port, &validated, req.platform_hint.as_deref()),
+    )
+    .await;
+    ephemeral.close().await;
+    res
+}
+
+async fn load_biz_and_history_for_audit(
+    audit: &quality::QualityAudit,
+) -> Result<(Option<business::BusinessProfile>, Vec<quality::QualityAudit>), String> {
+    let biz_id = audit.business_id.clone();
+    let channel = quality::normalize_channel(&audit.channel).to_string();
+    let audit_id = audit.id.clone();
+    tokio::task::spawn_blocking(move || {
+        let biz = if let Some(ref bid) = biz_id {
+            business::load_businesses_from(&env_check::businesses_file_path())
+                .unwrap_or_default()
+                .into_iter()
+                .find(|b| &b.id == bid)
+        } else {
+            None
+        };
+        let store = quality::load_quality_store_from(&env_check::quality_store_file_path())
+            .unwrap_or_default();
+        let history: Vec<quality::QualityAudit> = store
+            .audits
+            .into_iter()
+            .filter(|a| {
+                a.id != audit_id
+                    && a.business_id == biz_id
+                    && quality::normalize_channel(&a.channel) == channel
+                    && a.diagnosis.is_some()
+            })
+            .take(5)
+            .collect();
+        Ok((biz, history))
+    })
+    .await
+    .map_err(|e| format!("품질 평가 컨텍스트 로드 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn evaluate_quality_audit(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    req: quality::EvaluateQualityRequest,
+) -> Result<quality::QualityAudit, String> {
+    let env = check_env_async().await?;
+    let agy_path = env.ai_cli.path.ok_or_else(|| {
+        "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 먼저 설치해 주세요."
+            .to_string()
+    })?;
+
+    let audit_to_save = req.audit.clone();
+    let mut saved = tokio::task::spawn_blocking(move || {
+        quality::upsert_audit_in(&env_check::quality_store_file_path(), audit_to_save)
+    })
+    .await
+    .map_err(|e| format!("품질 평가 초기 저장 실패: {}", e))??;
+
+    let (biz, history) = load_biz_and_history_for_audit(&saved).await?;
+    let diagnosis = run_cancellable(
+        &state.cancel_gen,
+        quality::evaluate_quality_with_ai(
+            &agy_path,
+            &saved,
+            biz.as_ref(),
+            &history,
+            req.model.as_deref(),
+        ),
+    )
+    .await?;
+
+    if diagnosis.verdict_code == "ask_conversion" && saved.conversion_feedback.status == "unasked"
+    {
+        saved.conversion_feedback.status = "pending".to_string();
+    }
+    saved.diagnosis = Some(diagnosis.clone());
+    saved.updated_at = quality::now_epoch_ms();
+
+    let should_apply = req.auto_apply_directives
+        && diagnosis.verdict_code != "ask_conversion"
+        && !diagnosis.suggested_directives.is_empty();
+    let to_update = saved.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        let store_path = env_check::quality_store_file_path();
+        let out = quality::upsert_audit_in(&store_path, to_update)?;
+        if should_apply {
+            quality::apply_suggested_directives_in(
+                &store_path,
+                &out.id,
+                out.business_id.as_deref(),
+                &out.channel,
+                &diagnosis.suggested_directives,
+            )?;
+        }
+        Ok::<_, String>(out)
+    })
+    .await
+    .map_err(|e| format!("품질 평가 결과 저장 실패: {}", e))??;
+
+    let _ = app.emit("quality-store-updated", &updated.id);
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn submit_conversion_feedback(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    req: quality::SubmitConversionRequest,
+) -> Result<quality::QualityAudit, String> {
+    let env = check_env_async().await?;
+    let agy_path = env.ai_cli.path.ok_or_else(|| {
+        "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 먼저 설치해 주세요."
+            .to_string()
+    })?;
+
+    let status_norm = match req.status.trim().to_ascii_lowercase().as_str() {
+        "yes" => "yes".to_string(),
+        "no" => "no".to_string(),
+        _ => return Err("INVALID_INPUT|문의전환 응답은 yes 또는 no여야 합니다.".to_string()),
+    };
+
+    let audit_id = req.audit_id.clone();
+    let note = req.note.trim().to_string();
+    let mut audit = tokio::task::spawn_blocking(move || {
+        let store_path = env_check::quality_store_file_path();
+        let store = quality::load_quality_store_from(&store_path)?;
+        let mut target = store
+            .audits
+            .into_iter()
+            .find(|a| a.id == audit_id)
+            .ok_or_else(|| format!("품질 평가 항목을 찾지 못했습니다: {}", audit_id))?;
+        target.conversion_feedback = quality::ConversionFeedback {
+            status: status_norm,
+            note,
+            answered_at: Some(quality::now_epoch_ms()),
+        };
+        target.updated_at = quality::now_epoch_ms();
+        quality::upsert_audit_in(&store_path, target)
+    })
+    .await
+    .map_err(|e| format!("문의전환 응답 저장 실패: {}", e))??;
+
+    let (biz, history) = load_biz_and_history_for_audit(&audit).await?;
+    let diagnosis = run_cancellable(
+        &state.cancel_gen,
+        quality::evaluate_quality_with_ai(
+            &agy_path,
+            &audit,
+            biz.as_ref(),
+            &history,
+            req.model.as_deref(),
+        ),
+    )
+    .await?;
+
+    audit.diagnosis = Some(diagnosis.clone());
+    audit.updated_at = quality::now_epoch_ms();
+    let should_apply = req.auto_apply_directives && !diagnosis.suggested_directives.is_empty();
+    let to_update = audit.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        let store_path = env_check::quality_store_file_path();
+        let out = quality::upsert_audit_in(&store_path, to_update)?;
+        if should_apply {
+            quality::apply_suggested_directives_in(
+                &store_path,
+                &out.id,
+                out.business_id.as_deref(),
+                &out.channel,
+                &diagnosis.suggested_directives,
+            )?;
+        }
+        Ok::<_, String>(out)
+    })
+    .await
+    .map_err(|e| format!("문의전환 재평가 저장 실패: {}", e))??;
+
+    let _ = app.emit("quality-store-updated", &updated.id);
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn upsert_quality_directive(
+    app: tauri::AppHandle,
+    directive: quality::QualityDirective,
+) -> Result<quality::QualityStore, String> {
+    let store = tokio::task::spawn_blocking(move || {
+        quality::upsert_directive_in(&env_check::quality_store_file_path(), directive)
+    })
+    .await
+    .map_err(|e| format!("개선 지침 저장 실패: {}", e))??;
+    let _ = app.emit("quality-store-updated", "");
+    Ok(store)
+}
+
+#[tauri::command]
+async fn toggle_quality_directive(
+    app: tauri::AppHandle,
+    id: String,
+    active: bool,
+) -> Result<quality::QualityStore, String> {
+    let store = tokio::task::spawn_blocking(move || {
+        quality::toggle_directive_in(&env_check::quality_store_file_path(), &id, active)
+    })
+    .await
+    .map_err(|e| format!("개선 지침 상태 변경 실패: {}", e))??;
+    let _ = app.emit("quality-store-updated", "");
+    Ok(store)
+}
+
+#[tauri::command]
+async fn delete_quality_directive(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<quality::QualityStore, String> {
+    let store = tokio::task::spawn_blocking(move || {
+        quality::delete_directive_in(&env_check::quality_store_file_path(), &id)
+    })
+    .await
+    .map_err(|e| format!("개선 지침 삭제 실패: {}", e))??;
+    let _ = app.emit("quality-store-updated", "");
+    Ok(store)
+}
+
+#[tauri::command]
+async fn apply_audit_directives(
+    app: tauri::AppHandle,
+    audit_id: String,
+    directives: Vec<quality::SuggestedDirective>,
+) -> Result<quality::QualityStore, String> {
+    let store = tokio::task::spawn_blocking(move || {
+        let store_path = env_check::quality_store_file_path();
+        let existing = quality::load_quality_store_from(&store_path)?;
+        let audit = existing
+            .audits
+            .into_iter()
+            .find(|a| a.id == audit_id)
+            .ok_or_else(|| format!("품질 평가 항목을 찾지 못했습니다: {}", audit_id))?;
+        quality::apply_suggested_directives_in(
+            &store_path,
+            &audit.id,
+            audit.business_id.as_deref(),
+            &audit.channel,
+            &directives,
+        )
+    })
+    .await
+    .map_err(|e| format!("개선 지침 일괄 적용 실패: {}", e))??;
+    let _ = app.emit("quality-store-updated", "");
+    Ok(store)
+}
+
+#[tauri::command]
+async fn load_agent_store(state: State<'_, AppState>) -> Result<agent::AgentStatusSnapshot, String> {
+    let store = {
+        let _guard = state.agent_store_lock.lock().await;
+        tokio::task::spawn_blocking(|| {
+            agent::load_agent_store_from(&env_check::agent_store_file_path())
+        })
+        .await
+        .map_err(|e| format!("에이전트 목록 불러오기 실패: {}", e))??
+    };
+    let running_agent_id = state
+        .running_agent_id
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    Ok(agent::AgentStatusSnapshot {
+        store,
+        running_agent_id,
+    })
+}
+
+#[tauri::command]
+async fn upsert_content_agent(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    agent_item: agent::ContentAgent,
+) -> Result<agent::ContentAgent, String> {
+    let saved = {
+        let _guard = state.agent_store_lock.lock().await;
+        tokio::task::spawn_blocking(move || {
+            agent::upsert_agent_in(&env_check::agent_store_file_path(), agent_item)
+        })
+        .await
+        .map_err(|e| format!("에이전트 저장 작업 실패: {}", e))??
+    };
+    agent::sync_agent_with_scheduler(&app, &saved).await?;
+    let _ = app.emit("agent-store-updated", &saved.id);
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn delete_content_agent(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<agent::AgentStore, String> {
+    let id_for_store = id.clone();
+    let store = {
+        let _guard = state.agent_store_lock.lock().await;
+        tokio::task::spawn_blocking(move || {
+            agent::delete_agent_in(&env_check::agent_store_file_path(), &id_for_store)
+        })
+        .await
+        .map_err(|e| format!("에이전트 삭제 작업 실패: {}", e))??
+    };
+    {
+        let _sc_guard = state.scheduler_store_lock.lock().await;
+        let id_for_sched = id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            scheduler::remove_agent_schedule_job_in(
+                &env_check::scheduler_file_path(),
+                &id_for_sched,
+            )
+        })
+        .await;
+    }
+    state.scheduler_notify.notify_one();
+    let _ = app.emit("agent-store-updated", "");
+    let _ = app.emit("scheduler-state-changed", "");
+    Ok(store)
+}
+
+#[tauri::command]
+async fn toggle_content_agent(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<agent::ContentAgent, String> {
+    let updated = {
+        let _guard = state.agent_store_lock.lock().await;
+        tokio::task::spawn_blocking(move || {
+            let path = env_check::agent_store_file_path();
+            let mut store = agent::load_agent_store_from(&path)?;
+            let target = store
+                .agents
+                .iter_mut()
+                .find(|a| a.id == id)
+                .ok_or_else(|| format!("에이전트를 찾지 못했습니다: {}", id))?;
+            target.enabled = enabled;
+            target.updated_at = agent::now_epoch_ms();
+            if enabled {
+                if target.next_run_at.is_none() {
+                    target.next_run_at = Some(agent::compute_agent_next_run_at(
+                        Local::now(),
+                        target.config.min_interval_hours,
+                        Some(&target.config.preferred_time),
+                        &target.config,
+                    ));
+                }
+            } else {
+                target.next_run_at = None;
+            }
+            let cloned = target.clone();
+            agent::save_agent_store_to(&path, &store)?;
+            Ok::<_, String>(cloned)
+        })
+        .await
+        .map_err(|e| format!("에이전트 상태 변경 실패: {}", e))??
+    };
+    agent::sync_agent_with_scheduler(&app, &updated).await?;
+    let _ = app.emit("agent-store-updated", &updated.id);
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn run_content_agent_now(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<agent::AgentRunRecord, String> {
+    let _exec_guard = state.scheduler_exec_lock.try_lock().map_err(|_| {
+        "BUSY|다른 자동 작업이 실행 중입니다. 완료 후 다시 시도해 주세요.".to_string()
+    })?;
+    run_cancellable(
+        &state.cancel_gen,
+        agent::execute_agent_cycle_inner(&app, &agent_id, None, true),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn run_content_agent_audit_now(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+    force_all: Option<bool>,
+) -> Result<agent::AuditSweepSummary, String> {
+    let _exec_guard = state.scheduler_exec_lock.try_lock().map_err(|_| {
+        "BUSY|다른 자동 작업이 실행 중입니다. 완료 후 다시 시도해 주세요.".to_string()
+    })?;
+    run_cancellable(
+        &state.cancel_gen,
+        agent::run_due_audits_inner(&app, &agent_id, force_all.unwrap_or(true)),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn chat_with_content_agent(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+    message: String,
+    attached_image_paths: Option<Vec<String>>,
+) -> Result<(agent::ContentAgent, agent::AgentChatReply), String> {
+    let paths = attached_image_paths.unwrap_or_default();
+    run_cancellable(
+        &state.cancel_gen,
+        agent::chat_with_agent(&app, &agent_id, &message, &paths),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn approve_agent_inbox_publish(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+    inbox_id: String,
+    mode: String,
+) -> Result<agent::ContentAgent, String> {
+    run_cancellable(
+        &state.cancel_gen,
+        agent::approve_inbox_publish(&app, &agent_id, &inbox_id, &mode),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn respond_agent_inbox_item(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    agent_id: String,
+    inbox_id: String,
+    action: String,
+    conversion_status: Option<String>,
+    note: Option<String>,
+    views: Option<u64>,
+) -> Result<agent::ContentAgent, String> {
+    run_cancellable(
+        &state.cancel_gen,
+        agent::respond_inbox_item(
+            &app,
+            &agent_id,
+            &inbox_id,
+            &action,
+            conversion_status.as_deref(),
+            note.as_deref(),
+            views,
+        ),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn register_agent_tracked_url(
+    app: tauri::AppHandle,
+    agent_id: String,
+    url: String,
+    channel: Option<String>,
+    platform: Option<String>,
+    source_id: Option<String>,
+    title: Option<String>,
+    inbox_id: Option<String>,
+) -> Result<agent::ContentAgent, String> {
+    agent::register_tracked_url(
+        &app,
+        &agent_id,
+        &url,
+        channel.as_deref(),
+        platform.as_deref(),
+        source_id.as_deref(),
+        title.as_deref(),
+        inbox_id.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<'_, AppState>) {
     state.allow_exit.store(true, Ordering::SeqCst);
     app.exit(0);
@@ -2043,6 +2627,26 @@ pub fn run() {
             upsert_trend_report,
             delete_trend_report,
             analyze_trend,
+            load_quality_store,
+            upsert_quality_audit,
+            delete_quality_audit,
+            collect_post_metrics,
+            evaluate_quality_audit,
+            submit_conversion_feedback,
+            upsert_quality_directive,
+            toggle_quality_directive,
+            delete_quality_directive,
+            apply_audit_directives,
+            load_agent_store,
+            upsert_content_agent,
+            delete_content_agent,
+            toggle_content_agent,
+            run_content_agent_now,
+            run_content_agent_audit_now,
+            chat_with_content_agent,
+            approve_agent_inbox_publish,
+            respond_agent_inbox_item,
+            register_agent_tracked_url,
             set_tray_progress,
             notify_if_unfocused,
             quit_app

@@ -36,6 +36,8 @@ pub struct GenerateRequest {
     pub auto_image_count: usize,
     #[serde(default)]
     pub business_context: Option<BusinessContext>,
+    #[serde(default)]
+    pub quality_directives: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -94,6 +96,22 @@ pub fn build_prompt(req: &GenerateRequest) -> String {
                 "위 업체 기초자료의 사실을 바탕으로 글을 자연스럽게 작성하되, 자료에 없는 가격·영업시간·주소 등은 지어내지 마세요.\n",
             );
         }
+    }
+
+    let directives: Vec<&str> = req
+        .quality_directives
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !directives.is_empty() {
+        prompt.push_str("\n[이전 배포 게시물 품질 분석 기반 자동 개선 지침 — 반드시 반영]\n");
+        for rule in directives {
+            prompt.push_str(&format!("- {}\n", rule));
+        }
+        prompt.push_str(
+            "위 개선 지침을 제목, 도입부, 본문 구성, 이미지 프롬프트, CTA에 자연스럽게 반영하세요.\n",
+        );
     }
 
     let want_auto_images = req.image_paths.is_empty() && req.auto_image_count > 0;
@@ -545,6 +563,7 @@ mod tests {
             model: None,
             auto_image_count: 0,
             business_context: None,
+            quality_directives: Vec::new(),
         };
         let prompt = build_prompt(&req);
         assert!(prompt.contains("[[IMG:0]]"));
@@ -561,6 +580,7 @@ mod tests {
             model: None,
             auto_image_count: 3,
             business_context: None,
+            quality_directives: Vec::new(),
         };
         let prompt = build_prompt(&req);
         assert!(prompt.contains("[[IMG:0]]"));
@@ -592,6 +612,7 @@ mod tests {
                 ],
                 image_ref_mode: "auto".to_string(),
             }),
+            quality_directives: Vec::new(),
         };
         let prompt = build_prompt(&req);
         assert!(prompt.contains("[업체 기초자료]"));
@@ -709,6 +730,28 @@ mod tests {
         assert!(!is_invalid_model_selection("ok", ""));
     }
 
+    #[test]
+    fn build_prompt_injects_quality_directives_and_deserializes_legacy_req() {
+        let legacy: GenerateRequest = serde_json::from_str(
+            r#"{"topic":"테스트","instructions":null,"image_paths":[],"model":null}"#,
+        )
+        .unwrap();
+        assert!(legacy.quality_directives.is_empty());
+
+        let req = GenerateRequest {
+            topic: "강남 피부관리 추천".to_string(),
+            instructions: None,
+            image_paths: vec![],
+            model: None,
+            auto_image_count: 0,
+            business_context: None,
+            quality_directives: vec!["[제목·썸네일] 첫 줄에 지역명과 핵심 혜택을 명시하세요.".to_string()],
+        };
+        let prompt = build_prompt(&req);
+        assert!(prompt.contains("[이전 배포 게시물 품질 분석 기반 자동 개선 지침 — 반드시 반영]"));
+        assert!(prompt.contains("첫 줄에 지역명과 핵심 혜택을 명시하세요."));
+    }
+
     #[tokio::test]
     #[ignore = "live LLM call via agy"]
     async fn live_generate_vayne_post_and_render_with_spacers() {
@@ -721,6 +764,7 @@ mod tests {
             model: Some("gemini-4-hydrogen-low".to_string()),
             auto_image_count: 0,
             business_context: None,
+            quality_directives: Vec::new(),
         };
         let t0 = std::time::Instant::now();
         let post = generate_with_cli(&agy_path, &req)

@@ -27,6 +27,7 @@
     generate_and_upload_blog: "즉석 생성 + 업로드",
     upload_confirmed_blog: "승인 글 순차 업로드",
     analyze_trend: "트렌드 분석 · 저장",
+    run_content_agent: "AI 총괄 에이전트",
   };
 
   const els = {
@@ -227,14 +228,16 @@
       return;
     }
 
+    const boxes = getRenderedNodeBoxes();
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
     for (const n of nodes) {
+      const box = boxes.get(n.id);
       const def = sg.NODE_DEFS[n.type];
-      const w = def?.width || 260;
-      const h = n.collapsed ? 60 : 250;
+      const w = box?.w || def?.width || 260;
+      const h = box?.h || (n.collapsed ? 60 : 280);
       minX = Math.min(minX, n.x);
       minY = Math.min(minY, n.y);
       maxX = Math.max(maxX, n.x + w);
@@ -244,16 +247,17 @@
     const rect = els.viewport.getBoundingClientRect();
     if (rect.width < 50 || rect.height < 50) return;
 
-    const pad = 56;
+    const sidePad = 32;
+    const topPad = 58;
+    const bottomPad = 78;
+    const availW = Math.max(120, rect.width - sidePad * 2);
+    const availH = Math.max(120, rect.height - topPad - bottomPad);
     const spanX = Math.max(200, maxX - minX);
     const spanY = Math.max(180, maxY - minY);
-    const zoom = Math.min(
-      1.05,
-      Math.max(0.5, Math.min((rect.width - pad * 2) / spanX, (rect.height - pad * 2) / spanY))
-    );
+    const zoom = Math.min(1.05, Math.max(0.34, Math.min(availW / spanX, availH / spanY)));
     wfState.zoom = zoom;
-    wfState.panX = (rect.width - spanX * zoom) / 2 - minX * zoom;
-    wfState.panY = (rect.height - spanY * zoom) / 2 - minY * zoom;
+    wfState.panX = sidePad + (availW - spanX * zoom) / 2 - minX * zoom;
+    wfState.panY = topPad + (availH - spanY * zoom) / 2 - minY * zoom;
     applyWorldTransform();
     scheduleRenderEdges();
   }
@@ -1307,6 +1311,30 @@
         body.appendChild(chkLbl);
       }
     }
+
+    if (node.type === "content_agent") {
+      const box = document.createElement("div");
+      box.className = "wf-summary-box";
+      stopDragInWidget(box);
+      const st = document.createElement("strong");
+      st.textContent = "AI 총괄 에이전트 자동 연동";
+      const sp = document.createElement("span");
+      sp.textContent = d.agent_id
+        ? `에이전트 ID: ${d.agent_id} · 실행 주기·전략은 AI 에이전트 탭에서 자동 최적화됩니다.`
+        : "AI 에이전트 탭에서 생성된 에이전트가 자동으로 동기화됩니다.";
+      box.append(st, sp);
+      body.appendChild(box);
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "btn btn-secondary btn-sm";
+      openBtn.textContent = "AI 에이전트 탭에서 열기";
+      stopDragInWidget(openBtn);
+      openBtn.onclick = () => {
+        bridge.setStageTab?.("agent");
+      };
+      body.appendChild(openBtn);
+    }
   }
 
   function refreshConfirmedSourceNodes() {
@@ -1562,32 +1590,39 @@
     const maxX = Math.max(p1.x, p2.x);
     const minY = Math.min(p1.y, p2.y);
     const maxY = Math.max(p1.y, p2.y);
-    let maxObstacleBottom = null;
+    const obstacles = [];
 
-    if (p2.x - p1.x > 160) {
+    if (p2.x - p1.x > 120) {
       for (const [nodeId, box] of nodeBoxes.entries()) {
         if (nodeId === edge.fromNodeId || nodeId === edge.toNodeId) continue;
-        const pad = 12;
-        const xOverlaps = box.x + box.w > minX + 24 && box.x < maxX - 24;
+        const pad = 16;
+        const xOverlaps = box.x + box.w > minX + 12 && box.x < maxX - 12;
         const yOverlaps = box.y + box.h + pad > minY && box.y - pad < maxY;
         if (xOverlaps && yOverlaps) {
-          const bottom = box.y + box.h;
-          if (maxObstacleBottom === null || bottom > maxObstacleBottom) {
-            maxObstacleBottom = bottom;
-          }
+          obstacles.push(box);
         }
       }
     }
 
-    if (maxObstacleBottom !== null) {
-      const detourY = maxObstacleBottom + 32;
-      const midX = (p1.x + p2.x) / 2;
-      const dx1 = Math.max(48, (midX - p1.x) * 0.55);
-      const dx2 = Math.max(48, (p2.x - midX) * 0.55);
+    if (obstacles.length > 0) {
+      const obsMinX = Math.min(...obstacles.map((b) => b.x));
+      const obsMaxX = Math.max(...obstacles.map((b) => b.x + b.w));
+      const obsMinY = Math.min(...obstacles.map((b) => b.y));
+      const obsMaxY = Math.max(...obstacles.map((b) => b.y + b.h));
+      const avgY = (p1.y + p2.y) / 2;
+      const aboveY = obsMinY - 26;
+      const belowY = obsMaxY + 26;
+      const detourY =
+        Math.abs(aboveY - avgY) <= Math.abs(belowY - avgY) && aboveY > 12 ? aboveY : belowY;
+
+      const laneInX = Math.max(p1.x + 14, Math.min(obsMinX - 22, (p1.x + obsMinX) / 2));
+      const laneOutX = Math.min(p2.x - 14, Math.max(obsMaxX + 22, (obsMaxX + p2.x) / 2));
+      const midX = (laneInX + laneOutX) / 2;
       const d =
         `M ${p1.x} ${p1.y} ` +
-        `C ${p1.x + dx1} ${p1.y}, ${midX - dx1 * 0.6} ${detourY}, ${midX} ${detourY} ` +
-        `C ${midX + dx2 * 0.6} ${detourY}, ${p2.x - dx2} ${p2.y}, ${p2.x} ${p2.y}`;
+        `C ${laneInX} ${p1.y}, ${laneInX} ${detourY}, ${laneInX + 14} ${detourY} ` +
+        `L ${laneOutX - 14} ${detourY} ` +
+        `C ${laneOutX} ${detourY}, ${laneOutX} ${p2.y}, ${p2.x} ${p2.y}`;
       return { d, midX, midY: detourY };
     }
 
