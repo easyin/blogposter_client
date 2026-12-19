@@ -1630,7 +1630,7 @@ fn parse_cli_json_value<T: for<'de> Deserialize<'de>>(raw: &str, label: &str) ->
     })
 }
 
-const DEFAULT_CARDNEWS_MODEL: &str = "gemini-4-hydrogen-low";
+const DEFAULT_CARDNEWS_MODEL: &str = "gemini-helium-low";
 
 fn resolve_cardnews_model(model: Option<&str>) -> &str {
     model

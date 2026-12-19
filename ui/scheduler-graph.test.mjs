@@ -172,7 +172,7 @@ test("compileGraphToScheduleJob resolves defaultModel when node model is empty a
   g1.nodes.find((n) => n.type === "prompt_topic").data.topic = "주제";
   const rDefault = sg.compileGraphToScheduleJob(g1, { name: "기본" });
   assert.equal(rDefault.ok, true);
-  assert.equal(rDefault.job.blog_config.model, "gemini-4-hydrogen-low");
+  assert.equal(rDefault.job.blog_config.model, "gemini-helium-low");
 
   const rCustomGlobal = sg.compileGraphToScheduleJob(g1, {
     name: "전역",
@@ -184,7 +184,7 @@ test("compileGraphToScheduleJob resolves defaultModel when node model is empty a
   g1.nodes.find((n) => n.type === "gen_blog").data.model = "gemini-4-neon-low";
   const rExplicit = sg.compileGraphToScheduleJob(g1, {
     name: "명시",
-    defaultModel: "gemini-4-hydrogen-low",
+    defaultModel: "gemini-helium-low",
   });
   assert.equal(rExplicit.ok, true);
   assert.equal(rExplicit.job.blog_config.model, "gemini-4-neon-low");

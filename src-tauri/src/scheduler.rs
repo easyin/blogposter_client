@@ -22,7 +22,7 @@ use tauri::{Emitter, Manager};
 const OVERDUE_GRACE_MS: i64 = 30 * 60 * 1000;
 const UPCOMING_NOTIFY_WINDOW_MS: i64 = 10 * 60 * 1000;
 const MAX_LOGS: usize = 100;
-pub const DEFAULT_SCHEDULER_TEXT_MODEL: &str = "gemini-4-hydrogen-low";
+pub const DEFAULT_SCHEDULER_TEXT_MODEL: &str = "gemini-helium-low";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

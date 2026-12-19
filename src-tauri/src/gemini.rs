@@ -390,7 +390,7 @@ pub fn classify_cli_failure(code: Option<i32>, stdout: &str, stderr: &str) -> St
         || lower.contains("deadline_exceeded")
     {
         return format!(
-            "TIMEOUT|Antigravity CLI 응답 시간이 초과되었습니다. AI 모델을 'gemini-4-hydrogen-low'로 설정하거나 잠시 후 다시 시도해 주세요.|{}",
+            "TIMEOUT|Antigravity CLI 응답 시간이 초과되었습니다. AI 모델을 'gemini-helium-low'로 설정하거나 잠시 후 다시 시도해 주세요.|{}",
             detail
         );
     }

@@ -920,10 +920,12 @@
           makeCompactSelect(
             [
               { value: "", label: "전역 설정 따름" },
-              { value: "gemini-4-hydrogen-low", label: "gemini-4-hydrogen-low" },
+              { value: "gemini-helium-low", label: "gemini-helium-low" },
+              { value: "gemini-helium-medium", label: "gemini-helium-medium" },
               { value: "gemini-4-carbon-low", label: "gemini-4-carbon-low" },
               { value: "gemini-4-neon-low", label: "gemini-4-neon-low" },
               { value: "claude-sonnet-5-5-low", label: "claude-sonnet-5-5-low" },
+              { value: "gemini-4-hydrogen-low", label: "gemini-4-hydrogen-low" },
             ],
             d.model || "",
             (val) => {
@@ -2006,7 +2008,7 @@
       {
         name,
         enabled: Boolean(els.jobEnabled?.checked),
-        defaultModel: bridge.getTextModel?.() || "gemini-4-hydrogen-low",
+        defaultModel: bridge.getTextModel?.() || "gemini-helium-low",
       },
       existing
     );

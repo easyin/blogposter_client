@@ -1679,7 +1679,7 @@ const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한
 - 도구 실행이 실패(`error`/`warn`)하거나 웹페이지가 로그인 필요·차단·접속 불가·빈 화면이면 **내용을 추측하거나 지어내지 말고**, 실제 이유를 솔직하게 안내한 뒤 현실적인 대안(예: 본문 붙여넣기, 다른 링크 제공, 로그인 확인)을 제안하세요.
 - 중요: 외부 CLI 도구를 호출하지 말고 아래 JSON 객체 1개만 출력하세요.
 
-출력 JSON 스키마 (도구가 필요 없으면 빈 배열 그대로 반환):
+출력 JSON 스키마 (도구가 필요 없으면 빈 배열, 도구 호출 시 형식은 {"tool": "도구명", "args": {...}}):
 {
   "reply": "사용자에게 전하는 자연스럽고 정확한 한국어 답변",
   "tool_calls": [],
@@ -1951,9 +1951,14 @@ pub fn parse_chat_reply_json(raw: &str) -> Result<AgentChatReply, String> {
             let mut seen = HashSet::new();
             let mut out = Vec::new();
             for item in arr {
-                let Some(tool) = item
+                let func_obj = item.get("function");
+                let raw_name = item
                     .get("tool")
-                    .and_then(Value::as_str)
+                    .or_else(|| item.get("name"))
+                    .or_else(|| item.get("tool_name"))
+                    .or_else(|| func_obj.and_then(|f| f.get("name")))
+                    .and_then(Value::as_str);
+                let Some(tool) = raw_name
                     .map(str::trim)
                     .filter(|s| {
                         !s.is_empty()
@@ -1964,10 +1969,19 @@ pub fn parse_chat_reply_json(raw: &str) -> Result<AgentChatReply, String> {
                 else {
                     continue;
                 };
-                let args = item
+                let raw_args = item
                     .get("args")
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::json!({}));
+                    .or_else(|| item.get("arguments"))
+                    .or_else(|| item.get("params"))
+                    .or_else(|| item.get("parameters"))
+                    .or_else(|| item.get("input"))
+                    .or_else(|| func_obj.and_then(|f| f.get("arguments")));
+                let args = match raw_args {
+                    Some(Value::String(s)) => serde_json::from_str::<Value>(s.trim())
+                        .unwrap_or_else(|_| serde_json::json!({})),
+                    Some(v) if !v.is_null() => v.clone(),
+                    _ => serde_json::json!({}),
+                };
                 let dedup_key = format!("{}|{}", tool, args);
                 if seen.insert(dedup_key) {
                     out.push(AgentToolCall { tool, args });
@@ -5393,7 +5407,7 @@ async fn tool_manage_app_settings(
                 img.kie_model.as_deref().unwrap_or("기본"),
                 if tr.naver_client_id.trim().is_empty() { "미설정" } else { "연동됨" },
                 if tr.naver_ad_api_key.trim().is_empty() { "미설정" } else { "연동됨" },
-                agent.config.text_model.as_deref().unwrap_or("기본(gemini-4-hydrogen-low)"),
+                agent.config.text_model.as_deref().unwrap_or("기본(gemini-helium-low)"),
                 if sched_en { "활성" } else { "중지" },
                 sched_count
             );
@@ -5533,6 +5547,7 @@ struct WebpageExtractRaw {
     meta_desc: String,
     headings: Vec<String>,
     text: String,
+    image_urls: Vec<String>,
 }
 
 fn classify_webpage_extract(requested_url: &str, raw: &WebpageExtractRaw) -> AgentToolResult {
@@ -5592,10 +5607,14 @@ fn classify_webpage_extract(requested_url: &str, raw: &WebpageExtractRaw) -> Age
         "403 forbidden",
         "404 not found",
         "access denied",
+        "you don't have permission",
+        "reference #",
         "just a moment",
         "verify you are human",
         "captcha",
         "attention required",
+        "자동화된 접근",
+        "보안 문자",
         "페이지를 찾을 수 없",
         "존재하지 않는 페이지",
         "삭제되었거나",
@@ -5642,6 +5661,9 @@ fn classify_webpage_extract(requested_url: &str, raw: &WebpageExtractRaw) -> Age
     }
     if !raw.headings.is_empty() {
         sections.push(format!("소제목: {}", raw.headings.join(" / ")));
+    }
+    if !raw.image_urls.is_empty() {
+        sections.push(format!("주요 이미지 URL:\n{}", raw.image_urls.join("\n")));
     }
     if !text.is_empty() {
         sections.push(format!(
@@ -5717,11 +5739,28 @@ async fn extract_webpage_on_port(
     clone.querySelectorAll('script, style, noscript, svg, nav, footer').forEach((n) => n.remove());
     text = clean(clone.innerText || clone.textContent || '');
   }
+  const imgSet = new Set();
+  const addImg = (u) => {
+    const s = clean(u);
+    if (s && /^https?:\/\//i.test(s) && imgSet.size < 6) imgSet.add(s);
+  };
+  const ogImg = document.querySelector('meta[property="og:image"]');
+  if (ogImg) addImg(ogImg.getAttribute('content'));
+  Array.from((root || document).querySelectorAll('img')).forEach((el) => {
+    if (imgSet.size >= 6) return;
+    const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+    const w = el.naturalWidth || rect.width || 0;
+    const h = el.naturalHeight || rect.height || 0;
+    if (w >= 200 || h >= 200) {
+      addImg(el.currentSrc || el.src || el.getAttribute('data-src'));
+    }
+  });
   return {
     finalUrl: String(location.href || ''),
     title,
     metaDesc,
     headings,
+    imageUrls: Array.from(imgSet),
     text: text.slice(0, 4000),
   };
 })()"#;
@@ -5765,6 +5804,19 @@ async fn extract_webpage_on_port(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
+        image_urls: payload
+            .get("imageUrls")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+                    .take(6)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -7470,6 +7522,7 @@ pub(crate) async fn chat_with_agent(
         done: true,
         ..Default::default()
     };
+    let mut empty_tool_retry_note = false;
 
     for step in 0..MAX_REACT_STEPS {
         if step > 0 {
@@ -7502,7 +7555,13 @@ pub(crate) async fn chat_with_agent(
                 trimmed,
             )
         } else {
-            build_react_followup_prompt(&agent, trimmed, step, MAX_REACT_STEPS, &tool_results)
+            let mut p =
+                build_react_followup_prompt(&agent, trimmed, step, MAX_REACT_STEPS, &tool_results);
+            if empty_tool_retry_note {
+                p.push_str("\n[주의] 직전 응답의 `tool_calls`가 비어 있어 실제 도구가 실행되지 않았습니다. 아직 확인·실행이 필요하면 반드시 `{\"tool\": \"도구명\", \"args\": {...}}` 형식으로 호출하고, 바로 답할 수 있으면 `\"done\": true`로 최종 답변을 작성하세요.\n");
+                empty_tool_retry_note = false;
+            }
+            p
         };
 
         let args = build_cli_args(&prompt, model.as_deref());
@@ -7532,7 +7591,15 @@ pub(crate) async fn chat_with_agent(
         final_parsed.add_pending_request = parsed.add_pending_request.clone().or(final_parsed.add_pending_request);
         final_parsed.update_goal = parsed.update_goal.clone().or(final_parsed.update_goal);
 
-        if parsed.tool_calls.is_empty() || tool_results.len() >= MAX_TOTAL_TOOLS {
+        if parsed.tool_calls.is_empty() {
+            if !parsed.done && step + 1 < MAX_REACT_STEPS && tool_results.len() < MAX_TOTAL_TOOLS {
+                empty_tool_retry_note = true;
+                continue;
+            }
+            final_parsed.done = true;
+            break;
+        }
+        if tool_results.len() >= MAX_TOTAL_TOOLS {
             final_parsed.done = true;
             break;
         }
@@ -8139,11 +8206,13 @@ mod tests {
                 meta_desc: "연남동 디저트 모음".to_string(),
                 headings: vec!["대표 메뉴".to_string()],
                 text: "따뜻한 라떼와 말차 케이크가 유명한 매장입니다.".to_string(),
+                image_urls: vec!["https://example.com/img/cake.jpg".to_string()],
             },
         );
         assert_eq!(ok.status, "ok");
         assert!(ok.detail.contains("대표 메뉴"));
         assert!(ok.detail.contains("말차 케이크"));
+        assert!(ok.detail.contains("https://example.com/img/cake.jpg"));
 
         let net_err = classify_webpage_extract(
             "https://bad.invalid",
@@ -8153,6 +8222,7 @@ mod tests {
                 meta_desc: String::new(),
                 headings: vec![],
                 text: "ERR_NAME_NOT_RESOLVED".to_string(),
+                image_urls: vec![],
             },
         );
         assert_eq!(net_err.status, "error");
@@ -8166,6 +8236,7 @@ mod tests {
                 meta_desc: String::new(),
                 headings: vec![],
                 text: "아이디 비밀번호 로그인".to_string(),
+                image_urls: vec![],
             },
         );
         assert_eq!(login.status, "warn");
@@ -8179,10 +8250,25 @@ mod tests {
                 meta_desc: String::new(),
                 headings: vec![],
                 text: "Access Denied".to_string(),
+                image_urls: vec![],
             },
         );
         assert_eq!(blocked.status, "warn");
         assert!(blocked.detail.contains("차단"));
+
+        let akamai = classify_webpage_extract(
+            "https://www.coupang.com/vp/products/9055272564",
+            &WebpageExtractRaw {
+                final_url: "https://www.coupang.com/vp/products/9055272564".to_string(),
+                title: "Access Denied".to_string(),
+                meta_desc: String::new(),
+                headings: vec![],
+                text: "You don't have permission to access this server. Reference #18.12345".to_string(),
+                image_urls: vec![],
+            },
+        );
+        assert_eq!(akamai.status, "warn");
+        assert!(akamai.detail.contains("차단"));
 
         let empty = classify_webpage_extract(
             "https://example.com/blank",
@@ -8192,9 +8278,52 @@ mod tests {
                 meta_desc: String::new(),
                 headings: vec![],
                 text: String::new(),
+                image_urls: vec![],
             },
         );
         assert_eq!(empty.status, "warn");
         assert!(empty.detail.contains("추출하지 못했습니다"));
+    }
+
+    #[test]
+    fn parse_chat_reply_json_accepts_name_arguments_and_function_aliases() {
+        let agy_style = r#"{
+          "reply": "쿠팡 제품 링크를 먼저 확인할게요.",
+          "tool_calls": [
+            {"name": "browse_url", "arguments": {"url": "https://www.coupang.com/vp/products/9055272564"}}
+          ],
+          "done": false
+        }"#;
+        let p1 = parse_chat_reply_json(agy_style).unwrap();
+        assert_eq!(p1.tool_calls.len(), 1);
+        assert_eq!(p1.tool_calls[0].tool, "browse_url");
+        assert_eq!(
+            p1.tool_calls[0].args["url"],
+            "https://www.coupang.com/vp/products/9055272564"
+        );
+        assert!(!p1.done);
+
+        let openai_style = r#"{
+          "reply": "확인 중",
+          "tool_calls": [
+            {"function": {"name": "manage_posts", "arguments": "{\"action\":\"list\"}"}}
+          ],
+          "done": false
+        }"#;
+        let p2 = parse_chat_reply_json(openai_style).unwrap();
+        assert_eq!(p2.tool_calls.len(), 1);
+        assert_eq!(p2.tool_calls[0].tool, "manage_posts");
+        assert_eq!(p2.tool_calls[0].args["action"], "list");
+
+        let string_args = r#"{
+          "reply": "조회",
+          "tool_calls": [
+            {"tool_name": "browse_url", "args": "{\"url\":\"https://example.com\"}"}
+          ]
+        }"#;
+        let p3 = parse_chat_reply_json(string_args).unwrap();
+        assert_eq!(p3.tool_calls.len(), 1);
+        assert_eq!(p3.tool_calls[0].tool, "browse_url");
+        assert_eq!(p3.tool_calls[0].args["url"], "https://example.com");
     }
 }

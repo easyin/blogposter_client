@@ -1055,7 +1055,7 @@
     const gbData = genBlogNode?.data || {};
     const gcData = genCnNode?.data || {};
     const upData = uploadNode?.data || {};
-    const fallbackModel = String(meta.defaultModel || "").trim() || "gemini-4-hydrogen-low";
+    const fallbackModel = String(meta.defaultModel || "").trim() || "gemini-helium-low";
 
     const job = {
       id: existingJob?.id || nextId("sched"),

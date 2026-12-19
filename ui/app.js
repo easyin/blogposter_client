@@ -7636,7 +7636,14 @@ listen("update-progress", (event) => {
 
 // ---------- Initial Boot ----------
 
-const savedTextModel = localStorage.getItem(STORAGE_KEYS.textModel);
+let savedTextModel = localStorage.getItem(STORAGE_KEYS.textModel);
+if (!localStorage.getItem("bp_migrated_helium_default")) {
+  if (savedTextModel === "gemini-4-hydrogen-low") {
+    savedTextModel = "gemini-helium-low";
+    localStorage.setItem(STORAGE_KEYS.textModel, savedTextModel);
+  }
+  localStorage.setItem("bp_migrated_helium_default", "1");
+}
 if (savedTextModel !== null && els.modelInput) {
   els.modelInput.value = savedTextModel;
 }
