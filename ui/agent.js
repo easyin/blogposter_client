@@ -45,6 +45,7 @@
     manage_quality: "품질 진단 · 지침 관리",
     manage_app_settings: "앱 설정 · 로그인 점검",
     navigate_app: "화면 이동",
+    browse_url: "웹페이지 확인",
   };
 
   function formatToolLabel(tool) {
@@ -260,15 +261,6 @@
     chatWelcome: document.getElementById("agent-chat-welcome"),
     starterCards: Array.from(document.querySelectorAll(".agent-starter-card")),
     chatMessages: document.getElementById("agent-chat-messages"),
-
-    // Progress Bubble
-    progressCard: document.getElementById("agent-progress-card"),
-    progPhase: document.getElementById("agent-prog-phase"),
-    progStage: document.getElementById("agent-prog-stage"),
-    progPct: document.getElementById("agent-prog-pct"),
-    progFill: document.getElementById("agent-prog-fill"),
-    progDetail: document.getElementById("agent-prog-detail"),
-    cancelRunBtn: document.getElementById("agent-cancel-run-btn"),
 
     // Composer
     attachList: document.getElementById("agent-attach-list"),
@@ -840,7 +832,7 @@
       const linkBtn = document.createElement("button");
       linkBtn.type = "button";
       linkBtn.className = "btn btn-ghost btn-sm";
-      linkBtn.textContent = "발행 링크 ↗";
+      linkBtn.textContent = tr.tool === "browse_url" ? "페이지 열기 ↗" : "발행 링크 ↗";
       linkBtn.onclick = () => openExternalSafe?.(tr.url);
       actions.appendChild(linkBtn);
     }
@@ -925,46 +917,83 @@
       els.chatMessages.appendChild(bubble);
     }
 
+    renderThinkingBubble(agent);
+
     if (els.chatFeed) {
       els.chatFeed.scrollTop = els.chatFeed.scrollHeight;
     }
   }
 
-  function renderProgressBubble(agent) {
-    if (!els.progressCard) return;
+  function renderThinkingBubble(agent) {
+    if (!els.chatMessages) return;
+    const existing = els.chatMessages.querySelector("#agent-thinking-bubble");
+    if (!agent) {
+      existing?.remove();
+      return;
+    }
     const p = agState.progress;
     const show =
       Boolean(p && p.running && p.agent_id === agent.id) ||
       agState.runningAgentId === agent.id ||
       agState.chatBusy;
-    els.progressCard.classList.toggle("hidden", !show);
-    if (!show) return;
+    if (!show) {
+      existing?.remove();
+      return;
+    }
 
-    const pct = p && p.agent_id === agent.id ? Number(p.pct) || 12 : 12;
-    const phaseMap = {
-      chat: "대화 분석",
-      tool: "작업 실행",
-      observe: "성과 점검",
-      trend: "트렌드 분석",
-      strategize: "전략 기획",
-      produce_blog: "블로그 생성",
-      produce_cardnews: "카드뉴스 제작",
-      publish: "발행/업로드",
-      schedule: "스케줄 예약",
-      reflect: "결과 검토 · 다음 판단",
-      images: "이미지 생성",
-      scheduler: "스케줄러 작업",
+    const phaseSuffixMap = {
+      browse: "웹페이지 확인 중",
+      observe: "성과 점검 중",
+      trend: "트렌드 분석 중",
+      strategize: "전략 기획 중",
+      produce_blog: "블로그 글 생성 중",
+      produce_cardnews: "카드뉴스 제작 중",
+      publish: "발행 · 업로드 중",
+      schedule: "스케줄 예약 중",
+      images: "이미지 생성 중",
+      scheduler: "스케줄러 작업 중",
+      tool: "작업 실행 중",
     };
-    if (els.progPhase) els.progPhase.textContent = phaseMap[p?.phase] || "처리 중";
-    if (els.progStage) {
-      els.progStage.textContent =
-        p && p.agent_id === agent.id ? p.stage : "에이전트가 작업 중입니다...";
+    const activePhase = p && p.agent_id === agent.id ? p.phase : "";
+    const suffix = phaseSuffixMap[activePhase] || "";
+    const labelText = suffix ? `Thinking... · ${suffix}` : "Thinking...";
+
+    let bubble = existing;
+    if (!bubble) {
+      bubble = document.createElement("div");
+      bubble.id = "agent-thinking-bubble";
+      bubble.className = "agent-chat-bubble is-agent is-thinking";
+
+      const who = document.createElement("div");
+      who.className = "agent-bubble-role";
+      who.textContent = "✦ AI 총괄 에이전트";
+
+      const row = document.createElement("div");
+      row.className = "agent-thinking-row";
+
+      const dot = document.createElement("span");
+      dot.className = "agent-thinking-dot";
+      dot.setAttribute("aria-hidden", "true");
+
+      const text = document.createElement("span");
+      text.className = "agent-thinking-text";
+
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "agent-thinking-stop";
+      stopBtn.textContent = "중단";
+      stopBtn.onclick = () => {
+        void invoke("cancel_active_task");
+        showToast("에이전트 작업 중단을 요청했습니다.");
+      };
+
+      row.append(dot, text, stopBtn);
+      bubble.append(who, row);
+      els.chatMessages.appendChild(bubble);
     }
-    if (els.progPct) els.progPct.textContent = `${pct}%`;
-    if (els.progFill) {
-      els.progFill.style.transform = `scaleX(${Math.max(0.04, Math.min(1, pct / 100))})`;
-    }
-    if (els.progDetail) els.progDetail.textContent = p?.detail || "";
+
+    const textEl = bubble.querySelector(".agent-thinking-text");
+    if (textEl) textEl.textContent = labelText;
     if (els.chatFeed) els.chatFeed.scrollTop = els.chatFeed.scrollHeight;
   }
 
@@ -1258,7 +1287,6 @@
     renderTopbar(active);
     renderInboxStrip(active);
     renderChatFeed(active);
-    renderProgressBubble(active);
     renderAttachments();
     renderDrawer(active);
   }
@@ -1586,11 +1614,6 @@
     if (isPersistedAgent(active)) void handleAuditNow(active.id);
   });
 
-  els.cancelRunBtn?.addEventListener("click", () => {
-    void invoke("cancel_active_task");
-    showToast("에이전트 작업 중단을 요청했습니다.");
-  });
-
   els.inboxStripToggle?.addEventListener("click", () => {
     agState.inboxCollapsed = !agState.inboxCollapsed;
     renderInboxStrip(getActiveAgent());
@@ -1704,7 +1727,7 @@
     agState.runningAgentId = p.running ? p.agent_id || null : null;
     if (agState.initialized) {
       renderSidebar();
-      renderProgressBubble(getActiveAgent());
+      renderThinkingBubble(getActiveAgent());
     }
   });
 

@@ -22,6 +22,15 @@ test("agent.js parses cleanly and exports AgentPure helpers", () => {
   assert.equal(typeof pure.sortAgentsForSidebar, "function");
 });
 
+test("agent UI uses inline Thinking bubble instead of separate progress box", () => {
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const js = fs.readFileSync(path.join(__dirname, "agent.js"), "utf8");
+  assert.ok(!html.includes("agent-progress-card"));
+  assert.ok(!js.includes("agent-progress-card"));
+  assert.ok(js.includes("agent-thinking-bubble"));
+  assert.ok(js.includes("Thinking..."));
+});
+
 test("formatToolLabel & formatAutonomyLabel format known keys and fallback gracefully", () => {
   assert.equal(pure.formatToolLabel("create_or_update_business"), "업체정보 등록 · 연결");
   assert.equal(pure.formatToolLabel("generate_cardnews"), "카드뉴스 제작");
@@ -35,6 +44,7 @@ test("formatToolLabel & formatAutonomyLabel format known keys and fallback grace
   assert.equal(pure.formatToolLabel("manage_quality"), "품질 진단 · 지침 관리");
   assert.equal(pure.formatToolLabel("manage_app_settings"), "앱 설정 · 로그인 점검");
   assert.equal(pure.formatToolLabel("navigate_app"), "화면 이동");
+  assert.equal(pure.formatToolLabel("browse_url"), "웹페이지 확인");
   assert.equal(pure.formatToolLabel("custom_unknown_tool"), "custom_unknown_tool");
 
   assert.equal(pure.formatAutonomyLabel("approval"), "승인 후 발행");

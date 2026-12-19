@@ -1609,6 +1609,43 @@ fn format_tool_result_brief(tr: &AgentToolResult) -> String {
     }
 }
 
+pub fn extract_urls_from_text(text: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find("http://").or_else(|| rest.find("https://")) {
+        // Choose whichever scheme starts earliest when both exist.
+        let earliest = match (rest.find("http://"), rest.find("https://")) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => pos,
+        };
+        let slice = &rest[earliest..];
+        let end = slice
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`' | '[' | ']' | '{' | '}')
+            })
+            .unwrap_or(slice.len());
+        let candidate = slice[..end]
+            .trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | '）'));
+        if (candidate.starts_with("http://") || candidate.starts_with("https://"))
+            && candidate.len() > 10
+            && !urls.iter().any(|u: &String| u.eq_ignore_ascii_case(candidate))
+        {
+            urls.push(candidate.to_string());
+            if urls.len() >= 2 {
+                break;
+            }
+        }
+        let next_start = earliest + end.max(1);
+        if next_start >= rest.len() {
+            break;
+        }
+        rest = &rest[next_start..];
+    }
+    urls
+}
+
 const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한 턴에 최대 6개까지 순서대로 실행)]
 1. create_or_update_business: {"name": "업체명", "category": "업종", "description": "상세소개"} — 업체 신규 등록/수정 및 에이전트 연결 (첨부 사진 자동 포함)
 2. update_agent_config: {"autonomy_mode": "approval|draft_auto|full_auto", "enable_blog": true, "enable_cardnews": true, "blog_platform": "naver|tistory", "blog_url": "주소", "blog_image_count": 2, "cardnews_mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "cardnews_slide_count": 6, "min_interval_hours": 24, "max_interval_hours": 168, "preferred_time": "10:00", "active_weekdays": [1,2,3,4,5], "goal": "목표", "brand_voice": "말투", "enabled": true} (변경할 키만 포함)
@@ -1632,20 +1669,20 @@ const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한
 20. manage_quality: {"action": "list_audits|list_directives|toggle_directive|delete_directive|delete_audit", "id": "대상 ID", "active": true} — 성과 진단 및 품질 지침 조회·토글·삭제
 21. manage_app_settings: {"action": "get_status|update_image_settings|update_agent_model|check_login", "image_provider": "deapi|kie", "deapi_model": "모델ID", "kie_model": "모델ID", "text_model": "텍스트모델ID", "platform": "naver|tistory", "profile_id": "선택"} — API 연동 상태 확인(비밀키 비노출), 모델 변경, 블로그 로그인 상태 점검
 22. navigate_app: {"tab": "blog|trend|quality|cardnews|single-image|business|scheduler|agent|settings", "post_id": "선택", "deck_id": "선택", "report_id": "선택", "audit_id": "선택"} — 앱 화면 탭 전환 또는 설정 창 열기
+23. browse_url: {"url": "https://..."} — 내장 브라우저로 웹페이지를 열어 제목·본문·접근 가능 여부를 확인 (사용자가 URL을 주고 질문/요약/참고/분석을 요청하면 반드시 먼저 호출, "done": false)
 
-규칙:
-- 단순 질문/아이디어 논의에는 `tool_calls: []`, `"done": true`로 답만 하세요.
-- 조회/점검 도구(`list`/`get`/`get_status`/`check_login`)를 호출해 실제 데이터를 확인한 뒤 다음 판단이나 실행을 이어가려면 `"done": false`로 설정하세요. 그러면 다음 ReAct 단계에서 도구 실행 결과를 받아 후속 작업이나 정확한 최종 답변을 작성할 수 있습니다.
-- 업체가 미연결인데 사용자가 업체 정보를 주면 `create_or_update_business`를 먼저 호출하고, 필요 시 이어서 요청한 작업을 실행하세요.
-- 여러 기능을 유기적으로 연결해 처리할 수 있습니다(예: 트렌드 분석 → 블로그/카드뉴스 제작 → 스케줄 예약 → 화면 이동).
+도구 호출 엄격 규칙 (최우선):
+- **일반 대화·질문·인사·설명·아이디어 논의·추천 요청**에는 반드시 `"tool_calls": []`, `"done": true`로 답만 하세요.
+- 사용자가 명시적으로 "작성해줘/생성해줘/만들어줘/발행해줘/삭제해줘/수정해줘/실행해줘/예약해줘"라고 지시하지 않은 이상, **`generate_blog_post`, `generate_cardnews`, `generate_images`, `publish_blog_post`, `run_full_cycle`, `manage_*`의 create/update/delete/confirm/run_now 같은 쓰기·생성 도구를 절대 호출하지 마세요.**
+- **사용자가 URL(`http://`, `https://`)을 제공**하면, 성과 추적 등록을 명시하지 않은 한 `register_tracked_url`이나 `generate_blog_post` 대신 **`browse_url`을 먼저 호출**하고 `"done": false`로 설정해 실제 페이지 내용을 읽은 뒤 답하세요.
+- 앱 내부 데이터를 확인해야 답할 수 있는 질문(예: "저장된 글 뭐 있어?", "스케줄 켜져 있어?")은 읽기 전용 액션(`list`/`get`/`get_status`/`check_login`)만 `"done": false`로 호출하세요.
+- 도구 실행이 실패(`error`/`warn`)하거나 웹페이지가 로그인 필요·차단·접속 불가·빈 화면이면 **내용을 추측하거나 지어내지 말고**, 실제 이유를 솔직하게 안내한 뒤 현실적인 대안(예: 본문 붙여넣기, 다른 링크 제공, 로그인 확인)을 제안하세요.
 - 중요: 외부 CLI 도구를 호출하지 말고 아래 JSON 객체 1개만 출력하세요.
 
-출력 JSON 스키마:
+출력 JSON 스키마 (도구가 필요 없으면 빈 배열 그대로 반환):
 {
-  "reply": "사용자에게 전하는 명확하고 실무적인 한국어 답변",
-  "tool_calls": [
-    {"tool": "도구명", "args": {}}
-  ],
+  "reply": "사용자에게 전하는 자연스럽고 정확한 한국어 답변",
+  "tool_calls": [],
   "done": true,
   "suggested_followups": ["사용자가 이어서 누를 만한 후속 프롬프트 2~3개"],
   "add_pending_request": null,
@@ -1833,7 +1870,15 @@ pub fn build_chat_prompt(
         }
     }
 
-    p.push_str(&format!("\n[이번 사용자 프롬프트]\n{}\n\n", user_message.trim()));
+    p.push_str(&format!("\n[이번 사용자 프롬프트]\n{}\n", user_message.trim()));
+    let detected_urls = extract_urls_from_text(user_message);
+    if !detected_urls.is_empty() {
+        p.push_str(&format!(
+            "\n[메시지에서 감지된 URL]\n{}\n→ 링크 내용 확인·요약·분석이 필요하면 `browse_url`을 `\"done\": false`로 먼저 호출하세요.\n",
+            detected_urls.join("\n")
+        ));
+    }
+    p.push('\n');
     p.push_str(TOOL_CATALOG_PROMPT);
     p.push('\n');
     p
@@ -1864,7 +1909,7 @@ pub fn build_react_followup_prompt(
         p.push_str("- 없음\n");
     } else {
         for (idx, tr) in accumulated_results.iter().enumerate() {
-            let det: String = tr.detail.trim().chars().take(700).collect();
+            let det: String = tr.detail.trim().chars().take(3600).collect();
             p.push_str(&format!(
                 "{}. [{}] {} — {}\n   세부: {}\n",
                 idx + 1,
@@ -1880,9 +1925,10 @@ pub fn build_react_followup_prompt(
     }
 
     p.push_str("\n지시:\n");
-    p.push_str("- 위 실제 도구 실행 결과(ID, 오류, 목록, 생성 결과)를 근거로 판단하세요.\n");
-    p.push_str("- 추가 작업이 필요하면 다음 `tool_calls`를 넣고 `\"done\": false`로 반환하세요.\n");
-    p.push_str("- 모든 작업이 끝났거나 오류 안내/최종 보고만 남았다면 `\"tool_calls\": []`, `\"done\": true`로 설정하고 사용자에게 정확한 한국어 최종 답변을 `reply`에 작성하세요.\n\n");
+    p.push_str("- 위 실제 도구 실행 결과(ID, 웹페이지 본문, 오류, 목록, 생성 결과)를 근거로 답하세요.\n");
+    p.push_str("- 도구 실행이 `error`/`warn`이거나 페이지가 차단·로그인 필요·빈 화면이라면 절대 내용을 지어내지 말고, 실패 이유와 대안을 솔직하게 안내하세요.\n");
+    p.push_str("- 사용자가 요청하지 않은 쓰기·생성 도구(`generate_blog_post` 등)는 절대 추가로 호출하지 마세요.\n");
+    p.push_str("- 답변할 근거가 모였거나 실패 안내만 남았다면 `\"tool_calls\": []`, `\"done\": true`로 설정하고 최종 한국어 답변을 `reply`에 작성하세요.\n\n");
     p.push_str(TOOL_CATALOG_PROMPT);
     p.push('\n');
     p
@@ -1902,19 +1948,35 @@ pub fn parse_chat_reply_json(raw: &str) -> Result<AgentChatReply, String> {
         .get("tool_calls")
         .and_then(Value::as_array)
         .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    let tool = item
-                        .get("tool")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())?
-                        .to_ascii_lowercase();
-                    let args = item.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
-                    Some(AgentToolCall { tool, args })
-                })
-                .take(6)
-                .collect()
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            for item in arr {
+                let Some(tool) = item
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| {
+                        !s.is_empty()
+                            && *s != "도구명"
+                            && !s.eq_ignore_ascii_case("tool_name")
+                    })
+                    .map(str::to_ascii_lowercase)
+                else {
+                    continue;
+                };
+                let args = item
+                    .get("args")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
+                let dedup_key = format!("{}|{}", tool, args);
+                if seen.insert(dedup_key) {
+                    out.push(AgentToolCall { tool, args });
+                    if out.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+            out
         })
         .unwrap_or_default();
 
@@ -3773,6 +3835,7 @@ fn is_inspection_only_tool(tc: &AgentToolCall) -> bool {
         .trim()
         .to_ascii_lowercase();
     match tc.tool.as_str() {
+        "browse_url" => true,
         "manage_posts" | "manage_cardnews" | "manage_scheduler" | "manage_businesses"
         | "manage_presets" | "manage_trends" => matches!(act.as_str(), "list" | "get"),
         "manage_quality" => matches!(act.as_str(), "list_audits" | "list_directives"),
@@ -5464,6 +5527,342 @@ fn tool_navigate_app(
     }
 }
 
+struct WebpageExtractRaw {
+    final_url: String,
+    title: String,
+    meta_desc: String,
+    headings: Vec<String>,
+    text: String,
+}
+
+fn classify_webpage_extract(requested_url: &str, raw: &WebpageExtractRaw) -> AgentToolResult {
+    let req_lower = requested_url.to_ascii_lowercase();
+    let final_url = if raw.final_url.trim().is_empty() {
+        requested_url.trim().to_string()
+    } else {
+        raw.final_url.trim().to_string()
+    };
+    let final_lower = final_url.to_ascii_lowercase();
+    let title = raw.title.trim();
+    let meta = raw.meta_desc.trim();
+    let text = raw.text.trim();
+    let combined_lower = format!("{}\n{}", title, text).to_ascii_lowercase();
+    let text_chars = text.chars().count();
+
+    if final_lower.starts_with("chrome-error://")
+        || combined_lower.contains("this site can't be reached")
+        || combined_lower.contains("err_name_not_resolved")
+        || combined_lower.contains("err_connection_refused")
+        || combined_lower.contains("err_connection_timed_out")
+    {
+        return AgentToolResult {
+            tool: "browse_url".to_string(),
+            status: "error".to_string(),
+            title: "웹페이지 접속 실패".to_string(),
+            detail: format!(
+                "내장 브라우저로 '{}'에 접속하지 못했습니다(네트워크·도메인 오류 또는 서버 응답 없음). 주소를 다시 확인해 주세요.",
+                requested_url
+            ),
+            url: Some(requested_url.to_string()),
+            ..Default::default()
+        };
+    }
+
+    let req_is_login = req_lower.contains("login") || req_lower.contains("signin");
+    let redirected_to_login = !req_is_login
+        && (final_lower.contains("nidlogin")
+            || final_lower.contains("/accounts/login")
+            || final_lower.contains("/login")
+            || final_lower.contains("/signin"));
+    if redirected_to_login {
+        return AgentToolResult {
+            tool: "browse_url".to_string(),
+            status: "warn".to_string(),
+            title: "로그인 필요 페이지".to_string(),
+            detail: format!(
+                "요청한 페이지({})가 로그인 화면({})으로 이동했습니다. 전용 Chrome 프로필에 먼저 로그인하거나 본문을 복사해 붙여넣어 주세요.",
+                requested_url, final_url
+            ),
+            url: Some(final_url),
+            ..Default::default()
+        };
+    }
+
+    let block_markers = [
+        "403 forbidden",
+        "404 not found",
+        "access denied",
+        "just a moment",
+        "verify you are human",
+        "captcha",
+        "attention required",
+        "페이지를 찾을 수 없",
+        "존재하지 않는 페이지",
+        "삭제되었거나",
+        "비공개 게시물",
+        "접근 권한이 없",
+        "접근이 거부",
+    ];
+    if text_chars < 900 && block_markers.iter().any(|m| combined_lower.contains(m)) {
+        return AgentToolResult {
+            tool: "browse_url".to_string(),
+            status: "warn".to_string(),
+            title: if title.is_empty() {
+                "페이지 접근 제한 · 오류".to_string()
+            } else {
+                format!("접근 제한: {}", title)
+            },
+            detail: format!(
+                "내장 브라우저로 '{}'을(를) 열었지만 오류·차단·비공개 페이지로 확인되었습니다.\n응답 요약: {}",
+                final_url,
+                text.chars().take(400).collect::<String>()
+            ),
+            url: Some(final_url),
+            ..Default::default()
+        };
+    }
+
+    if text.is_empty() && meta.is_empty() {
+        return AgentToolResult {
+            tool: "browse_url".to_string(),
+            status: "warn".to_string(),
+            title: "읽을 수 있는 본문 없음".to_string(),
+            detail: format!(
+                "내장 브라우저로 '{}'에 접속했지만 표시된 본문 텍스트를 추출하지 못했습니다(JS 보안 페이지, 이미지 전용, 또는 빈 문서). 본문을 직접 붙여넣어 주시면 바로 도와드리겠습니다.",
+                final_url
+            ),
+            url: Some(final_url),
+            ..Default::default()
+        };
+    }
+
+    let mut sections = vec![format!("URL: {}", final_url)];
+    if !meta.is_empty() {
+        sections.push(format!("설명: {}", meta.chars().take(320).collect::<String>()));
+    }
+    if !raw.headings.is_empty() {
+        sections.push(format!("소제목: {}", raw.headings.join(" / ")));
+    }
+    if !text.is_empty() {
+        sections.push(format!(
+            "본문 발췌:\n{}",
+            text.chars().take(3000).collect::<String>()
+        ));
+    }
+
+    AgentToolResult {
+        tool: "browse_url".to_string(),
+        status: "ok".to_string(),
+        title: if title.is_empty() {
+            "웹페이지 확인 완료".to_string()
+        } else {
+            title.chars().take(120).collect()
+        },
+        detail: sections.join("\n"),
+        url: Some(final_url),
+        ..Default::default()
+    }
+}
+
+async fn extract_webpage_on_port(
+    port: u16,
+    validated_url: &str,
+) -> Result<WebpageExtractRaw, String> {
+    let nav_url = if validated_url.to_ascii_lowercase().contains("blog.naver.com") {
+        quality::to_naver_mobile_url(validated_url).unwrap_or_else(|| validated_url.to_string())
+    } else {
+        validated_url.to_string()
+    };
+
+    let tab = cdp::new_tab(port, &nav_url).await?;
+    let tab_id = tab.id.clone();
+
+    let scrape_res = async {
+        let ws_url = tab
+            .web_socket_debugger_url
+            .ok_or_else(|| "웹페이지 탭의 WebSocket URL을 얻지 못했습니다.".to_string())?;
+        let mut session = cdp::CdpSession::connect(&ws_url).await?;
+
+        for _ in 0..36 {
+            if let Ok(ready) = session
+                .eval("document.readyState === 'complete'", None)
+                .await
+            {
+                if ready.as_bool() == Some(true) {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+
+        let js = r#"(() => {
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const title = clean(document.title);
+  const metaEl = document.querySelector('meta[name="description"], meta[property="og:description"]');
+  const metaDesc = clean(metaEl ? metaEl.getAttribute('content') : '');
+  const root =
+    document.querySelector('#viewTypeSelector') ||
+    document.querySelector('.se-main-container') ||
+    document.querySelector('article') ||
+    document.querySelector('main') ||
+    document.body;
+  const headings = Array.from((root || document).querySelectorAll('h1, h2, h3'))
+    .map((el) => clean(el.innerText))
+    .filter((t) => t.length > 0 && t.length < 120)
+    .slice(0, 12);
+  let text = '';
+  if (root) {
+    const clone = root.cloneNode(true);
+    clone.querySelectorAll('script, style, noscript, svg, nav, footer').forEach((n) => n.remove());
+    text = clean(clone.innerText || clone.textContent || '');
+  }
+  return {
+    finalUrl: String(location.href || ''),
+    title,
+    metaDesc,
+    headings,
+    text: text.slice(0, 4000),
+  };
+})()"#;
+        session.eval(js, None).await
+    }
+    .await;
+
+    let _ = cdp::close_tab(port, &tab_id).await;
+    let payload = scrape_res?;
+
+    Ok(WebpageExtractRaw {
+        final_url: payload
+            .get("finalUrl")
+            .and_then(Value::as_str)
+            .unwrap_or(validated_url)
+            .to_string(),
+        title: payload
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        meta_desc: payload
+            .get("metaDesc")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        headings: payload
+            .get("headings")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        text: payload
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+async fn tool_browse_url(
+    app: &tauri::AppHandle,
+    agent: &ContentAgent,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let raw_url = args_obj
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let validated = match crate::validate_external_url(raw_url) {
+        Ok(u) => u,
+        Err(err) => {
+            return Ok(tool_msg(
+                "browse_url",
+                "error",
+                "올바르지 않은 URL",
+                format!("열 수 없는 주소입니다: {}", err),
+            ));
+        }
+    };
+
+    let env = tokio::task::spawn_blocking(env_check::check_environment)
+        .await
+        .map_err(|e| format!("환경 확인 실패: {}", e))?;
+    let Some(chrome_path) = env.chrome.path else {
+        return Ok(tool_msg(
+            "browse_url",
+            "error",
+            "내장 브라우저(Chrome) 없음",
+            "Google Chrome이 설치되어 있지 않아 URL을 직접 열 수 없습니다. Chrome을 설치하거나 페이지 본문을 붙여넣어 주세요.",
+        ));
+    };
+
+    let profile_dir = env_check::profile_dir_for(
+        clean_opt(Some(&agent.business_id)).as_deref(),
+        agent.config.blog_profile_id.as_deref(),
+    );
+    let existing_port = {
+        let state = app.state::<AppState>();
+        let mut mgr = state.chrome.lock().await;
+        mgr.existing_port(&profile_dir).await
+    };
+
+    let scrape_res = if let Some(port) = existing_port {
+        extract_webpage_on_port(port, &validated).await
+    } else {
+        match cdp::EphemeralChrome::launch_headless(&chrome_path, &profile_dir).await {
+            Ok(eph) => {
+                let r = extract_webpage_on_port(eph.port, &validated).await;
+                eph.close().await;
+                r
+            }
+            Err(_) => {
+                // Profile may be locked by another browser instance; retry once with an isolated temp profile.
+                let temp_prof =
+                    std::env::temp_dir().join(format!("bp_browse_{}", now_epoch_ms()));
+                let r = match cdp::EphemeralChrome::launch_headless(&chrome_path, &temp_prof).await
+                {
+                    Ok(eph) => {
+                        let inner = extract_webpage_on_port(eph.port, &validated).await;
+                        eph.close().await;
+                        inner
+                    }
+                    Err(e) => Err(e),
+                };
+                let _ = std::fs::remove_dir_all(&temp_prof);
+                r
+            }
+        }
+    };
+
+    match scrape_res {
+        Ok(raw) => {
+            let result = classify_webpage_extract(&validated, &raw);
+            if result.status == "ok" {
+                actions_summary.push(format!("웹페이지 확인: {}", result.title));
+            }
+            Ok(result)
+        }
+        Err(err) => Ok(AgentToolResult {
+            tool: "browse_url".to_string(),
+            status: "error".to_string(),
+            title: "웹페이지 확인 실패".to_string(),
+            detail: format!(
+                "내장 브라우저로 '{}'을(를) 여는 중 오류가 발생했습니다: {}",
+                validated, err
+            ),
+            url: Some(validated),
+            ..Default::default()
+        }),
+    }
+}
+
 async fn dispatch_agent_tool(
     app: &tauri::AppHandle,
     agent_id: &str,
@@ -6939,6 +7338,19 @@ async fn dispatch_agent_tool(
             Box::pin(tool_manage_app_settings(app, agent, args_obj, actions_summary)).await
         }
         "navigate_app" => Ok(tool_navigate_app(app, args_obj, actions_summary)),
+        "browse_url" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "browse",
+                pct,
+                "내장 브라우저로 웹페이지를 읽는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_browse_url(app, agent, args_obj, actions_summary)).await
+        }
         other => Ok(tool_msg(
             other,
             "warn",
@@ -7075,6 +7487,7 @@ pub(crate) async fn chat_with_agent(
         }
 
         let prompt = if step == 0 {
+            let prior_history = &conv_log.messages[..conv_log.messages.len().saturating_sub(1)];
             build_chat_prompt(
                 &agent,
                 biz_opt.as_ref(),
@@ -7084,7 +7497,7 @@ pub(crate) async fn chat_with_agent(
                 &app_ctx.recent_posts,
                 &app_ctx.recent_decks,
                 &conv_log.rolling_summary,
-                &conv_log.messages,
+                prior_history,
                 &app_ctx,
                 trimmed,
             )
@@ -7670,5 +8083,118 @@ mod tests {
 
         let parsed_done_default = parse_chat_reply_json(r#"{"reply":"완료했습니다.","tool_calls":[]}"#).unwrap();
         assert!(parsed_done_default.done);
+    }
+
+    #[test]
+    fn extract_urls_and_strict_tool_prompt_guardrails_work() {
+        let urls = extract_urls_from_text(
+            "이 글 (https://blog.naver.com/test/123), 그리고 https://example.com/info! 확인해줘",
+        );
+        assert_eq!(
+            urls,
+            vec![
+                "https://blog.naver.com/test/123".to_string(),
+                "https://example.com/info".to_string(),
+            ]
+        );
+
+        let agent = ContentAgent {
+            id: "ag_u".to_string(),
+            name: "URL 테스트".to_string(),
+            ..Default::default()
+        };
+        let prompt = build_chat_prompt(
+            &agent,
+            None,
+            &[],
+            None,
+            &[],
+            &[],
+            &[],
+            "",
+            &[],
+            &GlobalAppContext::default(),
+            "https://example.com/info 요약해줘",
+        );
+        assert!(prompt.contains("[메시지에서 감지된 URL]"));
+        assert!(prompt.contains("browse_url"));
+        assert!(prompt.contains("\"tool_calls\": []"));
+        assert!(prompt.contains("절대 호출하지 마세요"));
+
+        let cleaned = parse_chat_reply_json(
+            r#"{"reply":"확인할게요.","tool_calls":[{"tool":"도구명","args":{}},{"tool":"browse_url","args":{"url":"https://example.com"}},{"tool":"BROWSE_URL","args":{"url":"https://example.com"}}],"done":false}"#,
+        )
+        .unwrap();
+        assert_eq!(cleaned.tool_calls.len(), 1);
+        assert_eq!(cleaned.tool_calls[0].tool, "browse_url");
+    }
+
+    #[test]
+    fn classify_webpage_extract_reports_ok_and_failure_reasons() {
+        let ok = classify_webpage_extract(
+            "https://example.com/post",
+            &WebpageExtractRaw {
+                final_url: "https://example.com/post".to_string(),
+                title: "가을 카페 추천".to_string(),
+                meta_desc: "연남동 디저트 모음".to_string(),
+                headings: vec!["대표 메뉴".to_string()],
+                text: "따뜻한 라떼와 말차 케이크가 유명한 매장입니다.".to_string(),
+            },
+        );
+        assert_eq!(ok.status, "ok");
+        assert!(ok.detail.contains("대표 메뉴"));
+        assert!(ok.detail.contains("말차 케이크"));
+
+        let net_err = classify_webpage_extract(
+            "https://bad.invalid",
+            &WebpageExtractRaw {
+                final_url: "chrome-error://chromewebdata/".to_string(),
+                title: String::new(),
+                meta_desc: String::new(),
+                headings: vec![],
+                text: "ERR_NAME_NOT_RESOLVED".to_string(),
+            },
+        );
+        assert_eq!(net_err.status, "error");
+        assert!(net_err.detail.contains("접속하지 못했습니다"));
+
+        let login = classify_webpage_extract(
+            "https://nid.naver.com/private",
+            &WebpageExtractRaw {
+                final_url: "https://nid.naver.com/nidlogin.login".to_string(),
+                title: "네이버 로그인".to_string(),
+                meta_desc: String::new(),
+                headings: vec![],
+                text: "아이디 비밀번호 로그인".to_string(),
+            },
+        );
+        assert_eq!(login.status, "warn");
+        assert!(login.detail.contains("로그인"));
+
+        let blocked = classify_webpage_extract(
+            "https://example.com/secret",
+            &WebpageExtractRaw {
+                final_url: "https://example.com/secret".to_string(),
+                title: "403 Forbidden".to_string(),
+                meta_desc: String::new(),
+                headings: vec![],
+                text: "Access Denied".to_string(),
+            },
+        );
+        assert_eq!(blocked.status, "warn");
+        assert!(blocked.detail.contains("차단"));
+
+        let empty = classify_webpage_extract(
+            "https://example.com/blank",
+            &WebpageExtractRaw {
+                final_url: "https://example.com/blank".to_string(),
+                title: String::new(),
+                meta_desc: String::new(),
+                headings: vec![],
+                text: String::new(),
+            },
+        );
+        assert_eq!(empty.status, "warn");
+        assert!(empty.detail.contains("추출하지 못했습니다"));
     }
 }
