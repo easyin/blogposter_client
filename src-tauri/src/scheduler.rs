@@ -207,6 +207,8 @@ pub struct BlogJobConfig {
     #[serde(default)]
     pub auto_image_count: usize,
     #[serde(default)]
+    pub auto_image_dynamic: bool,
+    #[serde(default)]
     pub image_provider: Option<String>,
     #[serde(default)]
     pub image_model: Option<String>,
@@ -220,7 +222,8 @@ impl Default for BlogJobConfig {
     fn default() -> Self {
         Self {
             model: None,
-            auto_image_count: 0,
+            auto_image_count: 6,
+            auto_image_dynamic: true,
             image_provider: None,
             image_model: None,
             image_ref_mode: default_ref_mode(),
@@ -898,7 +901,10 @@ pub fn normalize_job(mut job: ScheduleJob, now_ms: i64) -> ScheduleJob {
     job.timing.weekdays.retain(|d| (1..=7).contains(d));
     job.timing.weekdays.sort_unstable();
     job.timing.weekdays.dedup();
-    job.blog_config.auto_image_count = job.blog_config.auto_image_count.min(5);
+    job.blog_config.auto_image_count = job
+        .blog_config
+        .auto_image_count
+        .min(gemini::MAX_AUTO_BLOG_IMAGES);
     job.cardnews_config.slide_count = job.cardnews_config.slide_count.clamp(3, 10);
     if job.created_at == 0 {
         job.created_at = now_ms;
@@ -924,8 +930,9 @@ pub(crate) async fn generate_blog_post_for_job(
         .filter(|s| !s.is_empty())
         .unwrap_or("antigravity")
         .to_ascii_lowercase();
-    let want_ai_images = cfg.auto_image_count > 0 && provider != "web";
-    let want_web_images = cfg.auto_image_count > 0 && provider == "web";
+    let want_images = cfg.auto_image_dynamic || cfg.auto_image_count > 0;
+    let want_ai_images = want_images && provider != "web";
+    let want_web_images = want_images && provider == "web";
 
     progress_ctx.stage = "AI 블로그 본문 작성 중...".to_string();
     progress_ctx.pct = 18;
@@ -949,17 +956,28 @@ pub(crate) async fn generate_blog_post_for_job(
         instructions,
         image_paths: Vec::new(),
         model: resolve_scheduler_text_model(cfg.model.as_deref()),
-        auto_image_count: if want_ai_images {
-            cfg.auto_image_count.min(5)
+        auto_image_count: if want_ai_images && !cfg.auto_image_dynamic {
+            cfg.auto_image_count.min(gemini::MAX_AUTO_BLOG_IMAGES)
         } else {
             0
         },
+        auto_image_dynamic: want_ai_images && cfg.auto_image_dynamic,
         business_context: biz_ctx,
         quality_directives,
     };
 
     let generated = gemini::generate_with_cli(agy_path, &req).await?;
-    let need_images = (want_ai_images && !generated.image_prompts.is_empty()) || want_web_images;
+    let target_img_count = if want_images {
+        gemini::resolve_effective_blog_image_count(
+            &generated.html,
+            generated.image_prompts.len(),
+            cfg.auto_image_count,
+            cfg.auto_image_dynamic,
+        )
+    } else {
+        0
+    };
+    let need_images = target_img_count > 0;
 
     let now = now_epoch_ms();
     let post_id = format!("post_sched_{}", now);
@@ -994,7 +1012,7 @@ pub(crate) async fn generate_blog_post_for_job(
     let _ = app.emit("scheduler-posts-updated", &saved.id);
 
     let mut image_paths = Vec::new();
-    if want_ai_images && !generated.image_prompts.is_empty() {
+    if want_ai_images && target_img_count > 0 {
         let image_settings = tokio::task::spawn_blocking(|| {
             image_gen::load_image_settings_from(&env_check::image_settings_file_path())
         })
@@ -1002,10 +1020,10 @@ pub(crate) async fn generate_blog_post_for_job(
         .map_err(|e| format!("이미지 설정 불러오기 실패: {}", e))??;
 
         let biz_images = biz.map(|b| b.images.as_slice()).unwrap_or(&[]);
-        let prompts: Vec<ImagePromptInput> = generated
+        let mut prompts: Vec<ImagePromptInput> = generated
             .image_prompts
             .iter()
-            .take(cfg.auto_image_count.min(5))
+            .take(target_img_count)
             .map(|spec| {
                 let ref_path = if spec.mode.as_deref() == Some("img2img") {
                     spec.ref_image_index
@@ -1029,6 +1047,63 @@ pub(crate) async fn generate_blog_post_for_job(
                 }
             })
             .collect();
+
+        if cfg.auto_image_dynamic && prompts.len() < target_img_count {
+            let subject = if saved.title.trim().is_empty() {
+                topic
+            } else {
+                saved.title.trim()
+            };
+            while prompts.len() < target_img_count {
+                let idx = prompts.len();
+                let ref_path = if cfg.image_ref_mode == "always_img2img" && !biz_images.is_empty() {
+                    Some(biz_images[idx % biz_images.len()].path.clone())
+                } else {
+                    None
+                };
+                prompts.push(ImagePromptInput {
+                    index: idx,
+                    prompt: format!(
+                        "Editorial Korean blog photograph illustrating \"{}\" (scene {}), natural daylight, clean composition, high quality, no text or watermark",
+                        subject,
+                        idx + 1
+                    ),
+                    caption: format!("{} 이미지 {}", subject, idx + 1),
+                    ref_image_path: ref_path,
+                    extra_ref_paths: Vec::new(),
+                    aspect_ratio: None,
+                    width: None,
+                    height: None,
+                });
+            }
+        }
+
+        // Ensure every generated image has a matching [[IMG:i]] placeholder in saved.html.
+        let mut missing = Vec::new();
+        for i in 0..prompts.len() {
+            if !saved.html.contains(&format!("[[IMG:{}]]", i)) {
+                missing.push(i);
+            }
+        }
+        if !missing.is_empty() {
+            let mut parts: Vec<String> = saved
+                .html
+                .split("</p>")
+                .map(|s| s.to_string())
+                .collect();
+            let block_count = parts.len().saturating_sub(1);
+            if block_count > 0 {
+                for (k, idx) in missing.iter().enumerate() {
+                    let pos = (((k + 1) * block_count) / (missing.len() + 1)).min(block_count - 1);
+                    parts[pos].push_str(&format!("</p><p>[[IMG:{}]]", idx));
+                }
+                saved.html = parts.join("</p>");
+            } else {
+                for idx in missing {
+                    saved.html.push_str(&format!("<p>[[IMG:{}]]</p>", idx));
+                }
+            }
+        }
 
         let app_cb = app.clone();
         let base_ctx = progress_ctx.clone();
@@ -1054,7 +1129,7 @@ pub(crate) async fn generate_blog_post_for_job(
         progress_ctx.stage = "웹 이미지 검색·수집 중...".to_string();
         progress_ctx.pct = 65;
         emit_running_progress(app, progress_ctx).await;
-        let fetched = image_fetch::fetch_web_images(topic, cfg.auto_image_count.min(5)).await?;
+        let fetched = image_fetch::fetch_web_images(topic, target_img_count.max(1)).await?;
         image_paths = fetched.into_iter().map(|i| i.path).collect();
     }
 

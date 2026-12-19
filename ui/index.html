@@ -402,11 +402,16 @@
                       <label class="seg-pill"><input type="radio" name="blog-image-mode" value="manual" /> <span>직접 첨부</span></label>
                     </div>
                     <select id="auto-image-count" class="auto-image-count hidden" aria-label="자동 첨부 이미지 장수">
+                      <option value="auto" selected>글 길이 자동 (2000자 5~8장)</option>
                       <option value="1">1장</option>
-                      <option value="2" selected>2장</option>
+                      <option value="2">2장</option>
                       <option value="3">3장</option>
                       <option value="4">4장</option>
                       <option value="5">5장</option>
+                      <option value="6">6장</option>
+                      <option value="7">7장</option>
+                      <option value="8">8장</option>
+                      <option value="10">10장</option>
                     </select>
                     <button id="pick-images-btn" type="button" class="btn btn-secondary btn-sm hidden">+ 파일 선택</button>
                   </div>
@@ -1887,12 +1892,17 @@
                         <div class="field">
                           <label for="agent-cfg-blog-img-count">블로그 본문 이미지</label>
                           <select id="agent-cfg-blog-img-count">
+                            <option value="auto">글 길이 자동 (5~8장)</option>
                             <option value="0">이미지 없음</option>
                             <option value="1">1장</option>
                             <option value="2">2장</option>
                             <option value="3">3장</option>
                             <option value="4">4장</option>
                             <option value="5">5장</option>
+                            <option value="6">6장</option>
+                            <option value="7">7장</option>
+                            <option value="8">8장</option>
+                            <option value="10">10장</option>
                           </select>
                         </div>
                       </div>

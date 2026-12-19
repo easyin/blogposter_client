@@ -114,7 +114,8 @@
         blog_name: opts.blogName || null,
         blog_visibility: opts.blogVisibility || "public",
         blog_category: opts.blogCategory || null,
-        blog_image_count: Number.isFinite(opts.blogImageCount) ? opts.blogImageCount : 2,
+        blog_image_count: Number.isFinite(opts.blogImageCount) ? opts.blogImageCount : 6,
+        blog_image_dynamic: opts.blogImageDynamic !== false,
         image_provider: opts.imageProvider || "antigravity",
         image_model: opts.imageModel || null,
         image_ref_mode: opts.imageRefMode || "auto",
@@ -1066,7 +1067,9 @@
     if (els.cfgBlogVisibility) els.cfgBlogVisibility.value = c.blog_visibility || "public";
     if (els.cfgBlogUrl) els.cfgBlogUrl.value = c.blog_url || "";
     if (els.cfgBlogCategory) els.cfgBlogCategory.value = c.blog_category || "";
-    if (els.cfgBlogImgCount) els.cfgBlogImgCount.value = String(c.blog_image_count ?? 2);
+    if (els.cfgBlogImgCount) {
+      els.cfgBlogImgCount.value = c.blog_image_dynamic ? "auto" : String(c.blog_image_count ?? 6);
+    }
     if (els.cfgImgProvider) els.cfgImgProvider.value = c.image_provider || "antigravity";
     if (els.cfgImgRefMode) els.cfgImgRefMode.value = c.image_ref_mode || "auto";
     if (els.cfgCnMode) els.cfgCnMode.value = c.cardnews_mode_id || "auto";
@@ -1490,7 +1493,11 @@
         blog_visibility: els.cfgBlogVisibility?.value || "public",
         blog_url: els.cfgBlogUrl?.value.trim() || null,
         blog_category: els.cfgBlogCategory?.value.trim() || null,
-        blog_image_count: Math.min(5, Math.max(0, parseInt(els.cfgBlogImgCount?.value ?? "2", 10) || 0)),
+        blog_image_dynamic: (els.cfgBlogImgCount?.value ?? "auto") === "auto",
+        blog_image_count:
+          (els.cfgBlogImgCount?.value ?? "auto") === "auto"
+            ? 6
+            : Math.min(12, Math.max(0, parseInt(els.cfgBlogImgCount?.value ?? "6", 10) || 0)),
         image_provider: els.cfgImgProvider?.value || "antigravity",
         image_ref_mode: els.cfgImgRefMode?.value || "auto",
         cardnews_mode_id: els.cfgCnMode?.value || "auto",

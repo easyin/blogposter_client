@@ -26,6 +26,8 @@ pub struct BusinessContext {
     pub image_ref_mode: String,
 }
 
+pub const MAX_AUTO_BLOG_IMAGES: usize = 12;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GenerateRequest {
     pub topic: String,
@@ -35,9 +37,59 @@ pub struct GenerateRequest {
     #[serde(default)]
     pub auto_image_count: usize,
     #[serde(default)]
+    pub auto_image_dynamic: bool,
+    #[serde(default)]
     pub business_context: Option<BusinessContext>,
     #[serde(default)]
     pub quality_directives: Vec<String>,
+}
+
+fn strip_html_visible_chars(html: &str) -> usize {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ").chars().count()
+}
+
+/// Returns `(min_count, target_count, max_count)` scaled to visible post length (~5–8 images at 2,000 chars).
+pub fn compute_dynamic_blog_image_bounds(html: &str) -> (usize, usize, usize) {
+    let chars = strip_html_visible_chars(html);
+    match chars {
+        0..=899 => (3, 3, 4),
+        900..=1399 => (4, 4, 6),
+        1400..=1799 => (5, 5, 7),
+        1800..=2299 => (5, 6, 8),
+        2300..=2799 => (6, 7, 9),
+        2800..=3399 => (7, 8, 10),
+        _ => (8, 9, MAX_AUTO_BLOG_IMAGES),
+    }
+}
+
+pub fn resolve_effective_blog_image_count(
+    html: &str,
+    ai_prompt_count: usize,
+    fixed_count: usize,
+    dynamic: bool,
+) -> usize {
+    if !dynamic {
+        return fixed_count.min(MAX_AUTO_BLOG_IMAGES);
+    }
+    let (min_c, target_c, max_c) = compute_dynamic_blog_image_bounds(html);
+    if ai_prompt_count < min_c {
+        target_c
+    } else {
+        ai_prompt_count.min(max_c)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -114,7 +166,9 @@ pub fn build_prompt(req: &GenerateRequest) -> String {
         );
     }
 
-    let want_auto_images = req.image_paths.is_empty() && req.auto_image_count > 0;
+    let want_dynamic_images = req.image_paths.is_empty() && req.auto_image_dynamic;
+    let want_auto_images =
+        req.image_paths.is_empty() && (req.auto_image_dynamic || req.auto_image_count > 0);
     let biz_ref_images: &[BusinessContextImage] = req
         .business_context
         .as_ref()
@@ -141,16 +195,25 @@ pub fn build_prompt(req: &GenerateRequest) -> String {
             "위 이미지 플레이스홀더(<p>[[IMG:번호]]</p>)를 각각 독립된 문단으로 1회씩 본문 HTML에 포함하세요.\n",
         );
     } else if want_auto_images {
-        let count = req.auto_image_count.min(5);
-        prompt.push_str(&format!(
-            "\n본문 이미지 자동 생성 설정 ({}장):\n\
-             - 글 내용과 맥락이 자연스럽게 어울리는 위치(도입부 직후, 주요 <h2> 소제목 섹션 사이 등)에 <p>[[IMG:0]]</p> 부터 <p>[[IMG:{}]]</p> 까지 총 {}개의 이미지 플레이스홀더를 각각 독립된 문단으로 1회씩 배치하세요.\n\
-             - 각 [[IMG:번호]] 위치의 앞뒤 문맥에 딱 맞는 고품질 영어 이미지 생성 프롬프트(image_prompts)를 정확히 {}개 작성하세요.\n",
-            count,
-            count - 1,
-            count,
-            count
-        ));
+        if want_dynamic_images {
+            prompt.push_str(
+                "\n본문 이미지 자동 생성 설정 (글 길이 기반 동적 배치 — 시각 자료 풍부하게):\n\
+                 - 본문 글자 수와 섹션 밀도에 맞춰 약 250~350자마다 1장꼴로 넉넉하게 배치하세요 (짧은 글 최소 3장, 약 2,000자 글은 **5~8장**, 장문은 최대 10~12장).\n\
+                 - 각 이미지 위치(도입부 직후, 주요 <h2>/<h3> 소제목 섹션 사이, 핵심 포인트 직전 등)에 <p>[[IMG:0]]</p> 부터 <p>[[IMG:N-1]]</p> 까지 각각 독립된 문단으로 1회씩 배치하세요.\n\
+                 - 배치한 모든 [[IMG:번호]] 자리의 앞뒤 문맥에 딱 맞는 고품질 영어 이미지 생성 프롬프트(image_prompts)를 index 0부터 빠짐없이 작성하세요.\n",
+            );
+        } else {
+            let count = req.auto_image_count.min(MAX_AUTO_BLOG_IMAGES);
+            prompt.push_str(&format!(
+                "\n본문 이미지 자동 생성 설정 ({}장):\n\
+                 - 글 내용과 맥락이 자연스럽게 어울리는 위치(도입부 직후, 주요 <h2> 소제목 섹션 사이 등)에 <p>[[IMG:0]]</p> 부터 <p>[[IMG:{}]]</p> 까지 총 {}개의 이미지 플레이스홀더를 각각 독립된 문단으로 1회씩 배치하세요.\n\
+                 - 각 [[IMG:번호]] 위치의 앞뒤 문맥에 딱 맞는 고품질 영어 이미지 생성 프롬프트(image_prompts)를 정확히 {}개 작성하세요.\n",
+                count,
+                count - 1,
+                count,
+                count
+            ));
+        }
         if use_biz_ref_images {
             prompt.push_str("\n업체 참고 이미지 목록 (img2img 편집/변환 활용 가능):\n");
             for img in biz_ref_images {
@@ -174,11 +237,20 @@ pub fn build_prompt(req: &GenerateRequest) -> String {
     }
 
     if want_auto_images {
-        let count = req.auto_image_count.min(5);
         let schema_example = if use_biz_ref_images {
             r#"{"title": "블로그 제목", "html": "<h2>...</h2><p>...</p><p>[[IMG:0]]</p><p>...</p>", "tags": ["태그1", "태그2"], "image_prompts": [{"index": 0, "mode": "img2img", "ref_image_index": 0, "prompt": "Detailed English visual prompt keeping the subject from the reference photo in natural lighting, no text overlay", "caption": "짧은 한국어 이미지 설명"}]}"#
         } else {
             r#"{"title": "블로그 제목", "html": "<h2>...</h2><p>...</p><p>[[IMG:0]]</p><p>...</p>", "tags": ["태그1", "태그2"], "image_prompts": [{"index": 0, "prompt": "Detailed English visual prompt suitable for editorial blog photography/illustration, natural lighting, no text overlay", "caption": "짧은 한국어 이미지 설명"}]}"#
+        };
+        let rule_5 = if want_dynamic_images {
+            "image_prompts 배열에는 본문에 배치한 모든 [[IMG:0]]~[[IMG:N-1]] 항목을 빠짐없이 포함하세요 (약 2,000자 기준 5~8장, 최소 3장~최대 12장). prompt는 텍스트/워터마크가 없는 자연스러운 블로그 삽화·사진 묘사 영문으로 작성하세요.".to_string()
+        } else {
+            let count = req.auto_image_count.min(MAX_AUTO_BLOG_IMAGES);
+            format!(
+                "image_prompts 배열에는 index 0부터 {}까지 총 {}개의 항목을 포함하고, prompt는 텍스트/워터마크가 없는 자연스러운 블로그 삽화·사진 묘사 영문으로 작성하세요.",
+                count - 1,
+                count
+            )
         };
         prompt.push_str(&format!(
             r#"
@@ -190,11 +262,10 @@ pub fn build_prompt(req: &GenerateRequest) -> String {
 2. html 필드에는 <html>, <head>, <body>, <h1> 태그를 넣지 마세요.
 3. html 본문은 <h2>, <h3>, <p>, <ul>, <li>, <blockquote>, <strong>, <hr> 태그만 사용하고, 가독성을 위해 2~3문장마다 <p>...</p> 문단을 나누세요.
 4. tags는 본문과 어울리는 한국어 키워드 5~10개 배열로 작성하세요 (# 기호 제외).
-5. image_prompts 배열에는 index 0부터 {}까지 총 {}개의 항목을 포함하고, prompt는 텍스트/워터마크가 없는 자연스러운 블로그 삽화·사진 묘사 영문으로 작성하세요.
+5. {}
 "#,
             schema_example,
-            count - 1,
-            count
+            rule_5
         ));
     } else {
         prompt.push_str(
@@ -562,6 +633,7 @@ mod tests {
             image_paths: vec!["/tmp/a.png".to_string(), "/tmp/b.jpg".to_string()],
             model: None,
             auto_image_count: 0,
+            auto_image_dynamic: false,
             business_context: None,
             quality_directives: Vec::new(),
         };
@@ -579,6 +651,7 @@ mod tests {
             image_paths: vec![],
             model: None,
             auto_image_count: 3,
+            auto_image_dynamic: false,
             business_context: None,
             quality_directives: Vec::new(),
         };
@@ -596,6 +669,7 @@ mod tests {
             image_paths: vec![],
             model: None,
             auto_image_count: 2,
+            auto_image_dynamic: false,
             business_context: Some(BusinessContext {
                 name: "연남동 브런치 하우스".to_string(),
                 category: "수제 브런치 카페".to_string(),
@@ -744,12 +818,46 @@ mod tests {
             image_paths: vec![],
             model: None,
             auto_image_count: 0,
+            auto_image_dynamic: false,
             business_context: None,
             quality_directives: vec!["[제목·썸네일] 첫 줄에 지역명과 핵심 혜택을 명시하세요.".to_string()],
         };
         let prompt = build_prompt(&req);
         assert!(prompt.contains("[이전 배포 게시물 품질 분석 기반 자동 개선 지침 — 반드시 반영]"));
         assert!(prompt.contains("첫 줄에 지역명과 핵심 혜택을 명시하세요."));
+    }
+
+    #[test]
+    fn dynamic_blog_image_bounds_and_prompt_scale_with_length() {
+        let short_html = format!("<p>{}</p>", "짧은 글 ".repeat(60));
+        assert_eq!(compute_dynamic_blog_image_bounds(&short_html), (3, 3, 4));
+
+        let mid_html = format!("<h2>소개</h2><p>{}</p>", "가".repeat(2000));
+        assert_eq!(compute_dynamic_blog_image_bounds(&mid_html), (5, 6, 8));
+
+        let long_html = format!("<h2>심화</h2><p>{}</p>", "나".repeat(3800));
+        assert_eq!(compute_dynamic_blog_image_bounds(&long_html), (8, 9, 12));
+
+        // Bumps too-few AI prompts up to target (6), keeps in-range (7), clamps excess (11 -> 8)
+        assert_eq!(resolve_effective_blog_image_count(&mid_html, 2, 2, true), 6);
+        assert_eq!(resolve_effective_blog_image_count(&mid_html, 7, 2, true), 7);
+        assert_eq!(resolve_effective_blog_image_count(&mid_html, 11, 2, true), 8);
+        assert_eq!(resolve_effective_blog_image_count(&mid_html, 2, 4, false), 4);
+
+        let req = GenerateRequest {
+            topic: "성수동 카페 투어".to_string(),
+            instructions: None,
+            image_paths: vec![],
+            model: None,
+            auto_image_count: 0,
+            auto_image_dynamic: true,
+            business_context: None,
+            quality_directives: Vec::new(),
+        };
+        let prompt = build_prompt(&req);
+        assert!(prompt.contains("글 길이 기반 동적 배치"));
+        assert!(prompt.contains("5~8장"));
+        assert!(prompt.contains("image_prompts"));
     }
 
     #[tokio::test]
@@ -763,6 +871,7 @@ mod tests {
             image_paths: vec![],
             model: Some("gemini-4-hydrogen-low".to_string()),
             auto_image_count: 0,
+            auto_image_dynamic: false,
             business_context: None,
             quality_directives: Vec::new(),
         };

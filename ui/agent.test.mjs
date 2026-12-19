@@ -96,6 +96,8 @@ test("resolveDefaultAgentDraft builds both unbound and business-linked drafts", 
   assert.equal(linked.name, "온담한의원 총괄 에이전트");
   assert.equal(linked.config.brand_voice, "담백한 설명형");
   assert.equal(linked.config.cardnews_mode_id, "auto");
+  assert.equal(linked.config.blog_image_dynamic, true);
+  assert.equal(linked.config.blog_image_count, 6);
   assert.deepEqual(linked.config.audit_checkpoints_days, [3, 7]);
 });
 

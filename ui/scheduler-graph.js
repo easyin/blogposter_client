@@ -218,7 +218,8 @@
       outputs: [{ id: "post", label: "생성된 글", type: "post" }],
       defaultData: () => ({
         model: "",
-        auto_image_count: 2,
+        auto_image_count: "auto",
+        auto_image_dynamic: true,
         image_provider: "antigravity",
         image_ref_mode: "auto",
         auto_confirm: false,
@@ -733,7 +734,10 @@
 
     const nGen = createNode("gen_blog", 380, 160, {
       model: job.blog_config?.model || "",
-      auto_image_count: job.blog_config?.auto_image_count ?? 2,
+      auto_image_count: job.blog_config?.auto_image_dynamic
+        ? "auto"
+        : (job.blog_config?.auto_image_count ?? 6),
+      auto_image_dynamic: Boolean(job.blog_config?.auto_image_dynamic),
       image_provider: job.blog_config?.image_provider || "antigravity",
       image_ref_mode: job.blog_config?.image_ref_mode || "auto",
       auto_confirm: Boolean(job.blog_config?.auto_confirm),
@@ -1076,7 +1080,12 @@
           : existingJob?.agent_id || null,
       blog_config: {
         model: String(gbData.model || "").trim() || fallbackModel,
-        auto_image_count: Math.min(5, Math.max(0, parseInt(gbData.auto_image_count ?? 2, 10) || 0)),
+        auto_image_dynamic:
+          gbData.auto_image_count === "auto" || Boolean(gbData.auto_image_dynamic),
+        auto_image_count:
+          gbData.auto_image_count === "auto" || Boolean(gbData.auto_image_dynamic)
+            ? 6
+            : Math.min(12, Math.max(0, parseInt(gbData.auto_image_count ?? 6, 10) || 0)),
         image_provider: gbData.image_provider || "antigravity",
         image_model: null,
         image_ref_mode: gbData.image_ref_mode || "auto",

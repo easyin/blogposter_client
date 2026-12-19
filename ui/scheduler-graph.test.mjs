@@ -173,6 +173,8 @@ test("compileGraphToScheduleJob resolves defaultModel when node model is empty a
   const rDefault = sg.compileGraphToScheduleJob(g1, { name: "기본" });
   assert.equal(rDefault.ok, true);
   assert.equal(rDefault.job.blog_config.model, "gemini-helium-low");
+  assert.equal(rDefault.job.blog_config.auto_image_dynamic, true);
+  assert.equal(rDefault.job.blog_config.auto_image_count, 6);
 
   const rCustomGlobal = sg.compileGraphToScheduleJob(g1, {
     name: "전역",

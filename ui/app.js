@@ -227,7 +227,18 @@ const state = {
   blogImageMode:
     localStorage.getItem(STORAGE_KEYS.blogImageMode) ||
     (localStorage.getItem(STORAGE_KEYS.autoImageEnabled) === "true" ? "auto" : "none"),
-  autoImageCount: Math.min(5, Math.max(1, parseInt(localStorage.getItem(STORAGE_KEYS.autoImageCount) || "2", 10) || 2)),
+  autoImageCount: (() => {
+    let raw = localStorage.getItem(STORAGE_KEYS.autoImageCount);
+    if (!localStorage.getItem("bp_migrated_dynamic_img_count")) {
+      if (raw === null || raw === "2") {
+        raw = "auto";
+        localStorage.setItem(STORAGE_KEYS.autoImageCount, "auto");
+      }
+      localStorage.setItem("bp_migrated_dynamic_img_count", "1");
+    }
+    if (!raw || raw === "auto") return "auto";
+    return Math.min(12, Math.max(1, parseInt(raw, 10) || 6));
+  })(),
   busyImageFetch: false,
   imageSettings: {
     deapi_api_key: "",
@@ -3998,7 +4009,8 @@ function updateImagePriceDisplay() {
   }
 
   const priceInfo = state.activeImagePrice;
-  const count = state.autoImageCount || 1;
+  const isDynamic = state.autoImageCount === "auto";
+  const count = isDynamic ? 6 : (state.autoImageCount || 1);
   if (!priceInfo) {
     els.imagePriceText.textContent = "단가 확인 중...";
     els.imagePriceNote.textContent = "";
@@ -4008,15 +4020,25 @@ function updateImagePriceDisplay() {
   if (state.imageProvider === "kie" && Number.isFinite(priceInfo.unit_credits)) {
     const c1 = priceInfo.unit_credits;
     const u1 = priceInfo.unit_price_usd ?? c1 * 0.005;
-    const cTotal = c1 * count;
-    const uTotal = u1 * count;
-    els.imagePriceText.textContent =
-      `1장 약 ${c1} credits (~${formatUsdShort(u1)}) · ${count}장 약 ${cTotal} credits (~${formatUsdShort(uTotal)})`;
+    if (isDynamic) {
+      els.imagePriceText.textContent =
+        `1장 약 ${c1} credits (~${formatUsdShort(u1)}) · 글 길이 자동(약 5~8장)`;
+    } else {
+      const cTotal = c1 * count;
+      const uTotal = u1 * count;
+      els.imagePriceText.textContent =
+        `1장 약 ${c1} credits (~${formatUsdShort(u1)}) · ${count}장 약 ${cTotal} credits (~${formatUsdShort(uTotal)})`;
+    }
   } else if (Number.isFinite(priceInfo.unit_price_usd)) {
     const u1 = priceInfo.unit_price_usd;
-    const uTotal = u1 * count;
-    els.imagePriceText.textContent =
-      `1장 약 ${formatUsdShort(u1)} · ${count}장 약 ${formatUsdShort(uTotal)}`;
+    if (isDynamic) {
+      els.imagePriceText.textContent =
+        `1장 약 ${formatUsdShort(u1)} · 글 길이 자동(약 5~8장)`;
+    } else {
+      const uTotal = u1 * count;
+      els.imagePriceText.textContent =
+        `1장 약 ${formatUsdShort(u1)} · ${count}장 약 ${formatUsdShort(uTotal)}`;
+    }
   } else {
     els.imagePriceText.textContent = priceInfo.display || "단가 정보 없음";
   }
@@ -5168,6 +5190,30 @@ function buildFallbackImagePrompts(draft, topic, count) {
   return out;
 }
 
+function computeDynamicBlogImageCount(html, aiPromptCount = 0) {
+  const plain = String(html || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const len = plain.length;
+  let minC = 3, targetC = 3, maxC = 4;
+  if (len >= 3400) {
+    minC = 8; targetC = 9; maxC = 12;
+  } else if (len >= 2800) {
+    minC = 7; targetC = 8; maxC = 10;
+  } else if (len >= 2300) {
+    minC = 6; targetC = 7; maxC = 9;
+  } else if (len >= 1800) {
+    minC = 5; targetC = 6; maxC = 8;
+  } else if (len >= 1400) {
+    minC = 5; targetC = 5; maxC = 7;
+  } else if (len >= 900) {
+    minC = 4; targetC = 4; maxC = 6;
+  }
+  if (aiPromptCount < minC) return targetC;
+  return Math.min(maxC, aiPromptCount);
+}
+
 function normalizeGeneratedImagePrompts(rawPrompts, draft, topic, count, biz = null) {
   const fallback = buildFallbackImagePrompts(draft, topic, count);
   const byIdx = new Map();
@@ -5350,13 +5396,15 @@ async function generateForTarget(target, topic, model, idx, total, prevTitles, e
       els.blogQualityApplyChk?.checked !== false && typeof window.QualityPure?.buildDirectivePromptLines === "function"
         ? window.QualityPure.buildDirectivePromptLines(state.qualityDirectives, state.selectedBusinessId || null, "blog")
         : [];
+    const isDynamicImages = shouldAutoAiImages && state.autoImageCount === "auto";
     const res = await invoke("generate_post", {
       req: {
         topic,
         instructions,
         image_paths: existingImages,
         model: model || null,
-        auto_image_count: shouldAutoAiImages ? state.autoImageCount : 0,
+        auto_image_count: shouldAutoAiImages && !isDynamicImages ? state.autoImageCount : 0,
+        auto_image_dynamic: isDynamicImages,
         business_context: businessContext,
         quality_directives: qualityDirectives,
       },
@@ -5427,11 +5475,15 @@ async function generateForTarget(target, topic, model, idx, total, prevTitles, e
     await persistCurrentDraft(targetImages);
 
     if (shouldAutoAiImages) {
+      const effectiveCount =
+        state.autoImageCount === "auto"
+          ? computeDynamicBlogImageCount(draft.html, (res.image_prompts || []).length)
+          : state.autoImageCount;
       const prompts = normalizeGeneratedImagePrompts(
         res.image_prompts,
         draft,
         topic,
-        state.autoImageCount,
+        effectiveCount,
         selectedBiz
       );
       draft.html = ensureImagePlaceholdersInHtml(draft.html, prompts.length);
@@ -5585,8 +5637,9 @@ async function runGenerateOnly() {
       if (state.perBlogGenerate) {
         stageLabel = "관련 외부 이미지 풀 검색 중";
         setProgress(6, `${stageLabel}...`, "running");
-        appendLog(`외부 이미지 풀 자동 검색 시작: "${topic}" (블로그 ${checked.length}개 × ${state.autoImageCount}장)`);
-        const poolCount = await fetchImagePoolForTargets(topic, checked, state.autoImageCount, { silentOnEmpty: true });
+        const webCnt = state.autoImageCount === "auto" ? 6 : state.autoImageCount;
+        appendLog(`외부 이미지 풀 자동 검색 시작: "${topic}" (블로그 ${checked.length}개 × ${webCnt}장)`);
+        const poolCount = await fetchImagePoolForTargets(topic, checked, webCnt, { silentOnEmpty: true });
         if (state.cancelRequested) {
           handleCancelledUi();
           return;
@@ -5597,8 +5650,9 @@ async function runGenerateOnly() {
       } else if (state.images.length === 0) {
         stageLabel = "관련 외부 이미지 검색 중";
         setProgress(6, `${stageLabel}...`, "running");
-        appendLog(`외부 이미지 자동 검색 시작: "${topic}" (${state.autoImageCount}장)`);
-        const added = await fetchRelevantImagesForTopic(topic, state.autoImageCount, { silentOnEmpty: true });
+        const webCnt = state.autoImageCount === "auto" ? 6 : state.autoImageCount;
+        appendLog(`외부 이미지 자동 검색 시작: "${topic}" (${webCnt}장)`);
+        const added = await fetchRelevantImagesForTopic(topic, webCnt, { silentOnEmpty: true });
         if (state.cancelRequested) {
           handleCancelledUi();
           return;
@@ -5927,8 +5981,9 @@ async function runStartPipeline() {
       if (state.perBlogGenerate && missingTargets.some((t) => getImagesForTarget(t.key).length === 0)) {
         setProgress(6, "관련 외부 이미지 풀 검색 및 다운로드 중...", "running");
         setInlineStatus(els.publishStatus, "관련 이미지 풀 찾는 중...");
-        appendLog(`외부 이미지 풀 자동 검색 시작: "${topic}" (블로그 ${missingTargets.length}개 × ${state.autoImageCount}장)`);
-        const poolCount = await fetchImagePoolForTargets(topic, missingTargets, state.autoImageCount, { silentOnEmpty: true });
+        const webCnt = state.autoImageCount === "auto" ? 6 : state.autoImageCount;
+        appendLog(`외부 이미지 풀 자동 검색 시작: "${topic}" (블로그 ${missingTargets.length}개 × ${webCnt}장)`);
+        const poolCount = await fetchImagePoolForTargets(topic, missingTargets, webCnt, { silentOnEmpty: true });
         if (state.cancelRequested) {
           handleCancelledUi(results);
           return;
@@ -5939,8 +5994,9 @@ async function runStartPipeline() {
       } else if (!state.perBlogGenerate && state.images.length === 0) {
         setProgress(6, "관련 외부 이미지 검색 및 다운로드 중...", "running");
         setInlineStatus(els.publishStatus, "관련 이미지 찾는 중...");
-        appendLog(`외부 이미지 자동 검색 시작: "${topic}" (${state.autoImageCount}장)`);
-        const added = await fetchRelevantImagesForTopic(topic, state.autoImageCount, { silentOnEmpty: true });
+        const webCnt = state.autoImageCount === "auto" ? 6 : state.autoImageCount;
+        appendLog(`외부 이미지 자동 검색 시작: "${topic}" (${webCnt}장)`);
+        const added = await fetchRelevantImagesForTopic(topic, webCnt, { silentOnEmpty: true });
         if (state.cancelRequested) {
           handleCancelledUi(results);
           return;
@@ -6662,9 +6718,15 @@ document.querySelectorAll('input[name="blog-scope"]').forEach((radio) => {
 
 els.autoImageCount.value = String(state.autoImageCount);
 els.autoImageCount.addEventListener("change", () => {
-  const n = Math.min(5, Math.max(1, parseInt(els.autoImageCount.value, 10) || 2));
-  state.autoImageCount = n;
-  localStorage.setItem(STORAGE_KEYS.autoImageCount, String(n));
+  const raw = els.autoImageCount.value;
+  if (raw === "auto") {
+    state.autoImageCount = "auto";
+    localStorage.setItem(STORAGE_KEYS.autoImageCount, "auto");
+  } else {
+    const n = Math.min(12, Math.max(1, parseInt(raw, 10) || 6));
+    state.autoImageCount = n;
+    localStorage.setItem(STORAGE_KEYS.autoImageCount, String(n));
+  }
   updateImagePriceDisplay();
   updateFunnelSummaries();
 });

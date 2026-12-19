@@ -940,16 +940,29 @@
       twoCol.append(
         makeCompactSelect(
           [
+            { value: "auto", label: "자동 (글 길이 5~8장)" },
             { value: "0", label: "이미지 0장" },
             { value: "1", label: "이미지 1장" },
             { value: "2", label: "이미지 2장" },
             { value: "3", label: "이미지 3장" },
             { value: "4", label: "이미지 4장" },
             { value: "5", label: "이미지 5장" },
+            { value: "6", label: "이미지 6장" },
+            { value: "7", label: "이미지 7장" },
+            { value: "8", label: "이미지 8장" },
+            { value: "10", label: "이미지 10장" },
           ],
-          String(d.auto_image_count ?? 2),
+          d.auto_image_dynamic || d.auto_image_count === "auto"
+            ? "auto"
+            : String(d.auto_image_count ?? "auto"),
           (val) => {
-            d.auto_image_count = parseInt(val, 10) || 0;
+            if (val === "auto") {
+              d.auto_image_dynamic = true;
+              d.auto_image_count = "auto";
+            } else {
+              d.auto_image_dynamic = false;
+              d.auto_image_count = parseInt(val, 10) || 0;
+            }
           }
         ),
         makeCompactSelect(

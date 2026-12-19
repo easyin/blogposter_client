@@ -61,7 +61,11 @@ fn default_visibility() -> Visibility {
 }
 
 fn default_blog_image_count() -> usize {
-    2
+    6
+}
+
+fn default_blog_image_dynamic() -> bool {
+    true
 }
 
 fn default_image_ref_mode() -> String {
@@ -130,6 +134,8 @@ pub struct AgentConfig {
     pub blog_category: Option<String>,
     #[serde(default = "default_blog_image_count")]
     pub blog_image_count: usize,
+    #[serde(default = "default_blog_image_dynamic")]
+    pub blog_image_dynamic: bool,
     #[serde(default)]
     pub image_provider: Option<String>,
     #[serde(default)]
@@ -179,6 +185,7 @@ impl Default for AgentConfig {
             blog_visibility: default_visibility(),
             blog_category: None,
             blog_image_count: default_blog_image_count(),
+            blog_image_dynamic: default_blog_image_dynamic(),
             image_provider: Some("antigravity".to_string()),
             image_model: None,
             image_ref_mode: default_image_ref_mode(),
@@ -573,7 +580,7 @@ pub fn normalize_agent_config(mut cfg: AgentConfig) -> AgentConfig {
     cfg.blog_url = clean_opt(cfg.blog_url.as_deref());
     cfg.blog_name = clean_opt(cfg.blog_name.as_deref());
     cfg.blog_category = clean_opt(cfg.blog_category.as_deref());
-    cfg.blog_image_count = cfg.blog_image_count.min(5);
+    cfg.blog_image_count = cfg.blog_image_count.min(crate::gemini::MAX_AUTO_BLOG_IMAGES);
     cfg.image_provider = clean_opt(cfg.image_provider.as_deref()).or_else(|| Some("antigravity".to_string()));
     cfg.image_model = clean_opt(cfg.image_model.as_deref());
     cfg.image_ref_mode = match cfg.image_ref_mode.trim() {
@@ -1648,7 +1655,7 @@ pub fn extract_urls_from_text(text: &str) -> Vec<String> {
 
 const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한 턴에 최대 6개까지 순서대로 실행)]
 1. create_or_update_business: {"name": "업체명", "category": "업종", "description": "상세소개"} — 업체 신규 등록/수정 및 에이전트 연결 (첨부 사진 자동 포함)
-2. update_agent_config: {"autonomy_mode": "approval|draft_auto|full_auto", "enable_blog": true, "enable_cardnews": true, "blog_platform": "naver|tistory", "blog_url": "주소", "blog_image_count": 2, "cardnews_mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "cardnews_slide_count": 6, "min_interval_hours": 24, "max_interval_hours": 168, "preferred_time": "10:00", "active_weekdays": [1,2,3,4,5], "goal": "목표", "brand_voice": "말투", "enabled": true} (변경할 키만 포함)
+2. update_agent_config: {"autonomy_mode": "approval|draft_auto|full_auto", "enable_blog": true, "enable_cardnews": true, "blog_platform": "naver|tistory", "blog_url": "주소", "blog_image_count": "auto", "cardnews_mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "cardnews_slide_count": 6, "min_interval_hours": 24, "max_interval_hours": 168, "preferred_time": "10:00", "active_weekdays": [1,2,3,4,5], "goal": "목표", "brand_voice": "말투", "enabled": true} (변경할 키만 포함; blog_image_count는 "auto"(2000자 기준 5~8장) 또는 0~12)
 3. analyze_trend: {"prompt": "트렌드 분석 주제", "manual_keywords": ["키워드1"], "range": "3m"}
 4. generate_blog_post: {"topic": "블로그 글 주제", "instructions": "추가 작성 지침", "auto_publish": false}
 5. generate_cardnews: {"topic": "카드뉴스 주제/스토리", "instructions": "추가 지침", "mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "slide_count": 6}
@@ -2954,7 +2961,8 @@ pub(crate) async fn execute_agent_cycle_inner(
 
             let blog_cfg = BlogJobConfig {
                 model: eff_model.clone(),
-                auto_image_count: agent.config.blog_image_count.min(5),
+                auto_image_count: agent.config.blog_image_count.min(crate::gemini::MAX_AUTO_BLOG_IMAGES),
+                auto_image_dynamic: agent.config.blog_image_dynamic,
                 image_provider: agent.config.image_provider.clone(),
                 image_model: agent.config.image_model.clone(),
                 image_ref_mode: agent.config.image_ref_mode.clone(),
@@ -6081,8 +6089,17 @@ async fn dispatch_agent_tool(
             if let Some(u) = args_obj.get("blog_url").and_then(Value::as_str) {
                 agent.config.blog_url = clean_opt(Some(u));
             }
-            if let Some(n) = args_obj.get("blog_image_count").and_then(Value::as_u64) {
-                agent.config.blog_image_count = (n as usize).min(5);
+            if let Some(raw_cnt) = args_obj.get("blog_image_count") {
+                if raw_cnt
+                    .as_str()
+                    .map(|s| s.trim().eq_ignore_ascii_case("auto"))
+                    .unwrap_or(false)
+                {
+                    agent.config.blog_image_dynamic = true;
+                } else if let Some(n) = raw_cnt.as_u64() {
+                    agent.config.blog_image_dynamic = false;
+                    agent.config.blog_image_count = (n as usize).min(crate::gemini::MAX_AUTO_BLOG_IMAGES);
+                }
             }
             if let Some(m) = args_obj.get("cardnews_mode_id").and_then(Value::as_str) {
                 if !m.trim().is_empty() {
@@ -6326,7 +6343,8 @@ async fn dispatch_agent_tool(
             );
             let blog_cfg = BlogJobConfig {
                 model: model.map(str::to_string),
-                auto_image_count: agent.config.blog_image_count.min(5),
+                auto_image_count: agent.config.blog_image_count.min(crate::gemini::MAX_AUTO_BLOG_IMAGES),
+                auto_image_dynamic: agent.config.blog_image_dynamic,
                 image_provider: agent.config.image_provider.clone(),
                 image_model: agent.config.image_model.clone(),
                 image_ref_mode: agent.config.image_ref_mode.clone(),
