@@ -143,3 +143,35 @@ test("sortAgentsForSidebar prioritizes running, then open inbox, then updated_at
     ["c", "b", "a"]
   );
 });
+
+
+test("AgentPure supports Shorts and Card News SNS publishing tools and config defaults", () => {
+  assert.equal(pure.formatToolLabel("generate_shorts"), "쇼츠 영상 생성 (Kie.ai)");
+  assert.equal(pure.formatToolLabel("publish_shorts"), "쇼츠 영상 업로드");
+  assert.equal(pure.formatToolLabel("manage_shorts"), "쇼츠 보관함 관리");
+  assert.equal(pure.formatToolLabel("publish_cardnews"), "카드뉴스 SNS 업로드");
+  assert.equal(pure.INBOX_KIND_META.shorts_publish_approval.label, "쇼츠 발행 승인");
+
+  const draft = pure.resolveDefaultAgentDraft(
+    { id: "biz_s", name: "성수카페" },
+    {
+      enableShorts: true,
+      shortsModel: "veo-3-1",
+      cardnewsPublishPlatforms: ["instagram", "facebook", "threads"],
+      cardnewsPublishTargets: [
+        { platform: "instagram", profile_id: null, target_url: null, visibility: null },
+        { platform: "instagram", profile_id: "prof_sub", target_url: null, visibility: null },
+      ],
+      shortsPublishTargets: [
+        { platform: "youtube", profile_id: null, target_url: null, visibility: "public" },
+        { platform: "naver_tv", profile_id: "prof_ntv", target_url: null, visibility: null },
+      ],
+    }
+  );
+  assert.equal(draft.config.enable_shorts, true);
+  assert.equal(draft.config.shorts_model, "veo-3-1");
+  assert.deepEqual(draft.config.cardnews_publish_platforms, ["instagram", "facebook", "threads"]);
+  assert.equal(draft.config.cardnews_publish_targets.length, 2);
+  assert.equal(draft.config.shorts_publish_targets.length, 2);
+  assert.equal(draft.config.shorts_publish_targets[1].platform, "naver_tv");
+});

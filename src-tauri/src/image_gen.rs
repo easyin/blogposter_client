@@ -1756,7 +1756,7 @@ pub fn build_kie_upload_payload(data_url: &str, file_name: &str) -> Value {
     })
 }
 
-async fn upload_kie_reference_image(
+pub(crate) async fn upload_kie_reference_image(
     client: &reqwest::Client,
     api_key: &str,
     ref_path: &Path,

@@ -233,7 +233,11 @@ pub fn normalize_platform(raw: &str) -> &'static str {
         "naver" | "naver_blog" => "naver",
         "tistory" => "tistory",
         "instagram" | "insta" => "instagram",
+        "facebook" | "fb" => "facebook",
         "threads" => "threads",
+        "youtube" | "yt" => "youtube",
+        "tiktok" => "tiktok",
+        "naver_tv" | "navertv" => "naver_tv",
         "cardnews" => "cardnews",
         _ => "other",
     }
@@ -569,8 +573,16 @@ pub fn detect_platform_from_url(raw_url: &str) -> (&'static str, &'static str) {
         ("tistory", "blog")
     } else if host.contains("instagram.com") {
         ("instagram", "sns")
+    } else if host.contains("facebook.com") || host.contains("fb.com") {
+        ("facebook", "sns")
     } else if host.contains("threads.net") || host.contains("threads.com") {
         ("threads", "sns")
+    } else if host.contains("youtube.com") || host.contains("youtu.be") {
+        ("youtube", "sns")
+    } else if host.contains("tiktok.com") {
+        ("tiktok", "sns")
+    } else if host.contains("tv.naver.com") || host.contains("creator.naver.com") {
+        ("naver_tv", "sns")
     } else {
         ("other", "sns")
     }

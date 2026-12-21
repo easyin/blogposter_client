@@ -33,6 +33,11 @@ pub enum ScheduleActionKind {
     UploadConfirmedBlog,
     AnalyzeTrend,
     RunContentAgent,
+    GenerateShorts,
+    GenerateAndUploadCardnews,
+    UploadConfirmedCardnews,
+    GenerateAndUploadShorts,
+    UploadConfirmedShorts,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -302,6 +307,141 @@ impl Default for UploadJobConfig {
     }
 }
 
+fn default_shorts_aspect_ratio() -> String {
+    "9:16".to_string()
+}
+
+fn default_shorts_duration() -> u32 {
+    8
+}
+
+fn default_shorts_scenes() -> usize {
+    1
+}
+
+fn default_sns_platforms() -> Vec<String> {
+    vec!["instagram".to_string()]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShortsJobConfig {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default = "default_shorts_aspect_ratio")]
+    pub aspect_ratio: String,
+    #[serde(default = "default_shorts_duration")]
+    pub duration_sec: u32,
+    #[serde(default = "default_shorts_scenes")]
+    pub scene_count: usize,
+    #[serde(default = "default_true")]
+    pub with_audio: bool,
+    #[serde(default)]
+    pub text_model: Option<String>,
+}
+
+impl Default for ShortsJobConfig {
+    fn default() -> Self {
+        Self {
+            model: Some(crate::shorts::DEFAULT_SHORTS_MODEL.to_string()),
+            aspect_ratio: default_shorts_aspect_ratio(),
+            duration_sec: default_shorts_duration(),
+            scene_count: default_shorts_scenes(),
+            with_audio: true,
+            text_model: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SnsUploadJobConfig {
+    #[serde(default = "default_sns_platforms")]
+    pub platforms: Vec<String>,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub profile_ids: HashMap<String, String>,
+    #[serde(default)]
+    pub facebook_page_url: Option<String>,
+    #[serde(default)]
+    pub targets: Vec<platforms::sns::SnsUploadTarget>,
+}
+
+impl SnsUploadJobConfig {
+    pub fn resolve_targets(&self) -> Vec<platforms::sns::SnsUploadTarget> {
+        if !self.targets.is_empty() {
+            return self.targets.clone();
+        }
+        platforms::sns::normalize_sns_platforms_list(&self.platforms)
+            .into_iter()
+            .map(|plat| {
+                let prof = self
+                    .profile_ids
+                    .get(&plat)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| clean_opt(self.profile_id.as_deref()));
+                platforms::sns::SnsUploadTarget {
+                    target_url: if plat == "facebook" {
+                        clean_opt(self.facebook_page_url.as_deref())
+                    } else {
+                        None
+                    },
+                    platform: plat,
+                    profile_id: prof,
+                    visibility: None,
+                }
+            })
+            .collect()
+    }
+}
+
+impl Default for SnsUploadJobConfig {
+    fn default() -> Self {
+        Self {
+            platforms: default_sns_platforms(),
+            profile_id: None,
+            profile_ids: HashMap::new(),
+            facebook_page_url: None,
+            targets: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VideoUploadJobConfig {
+    #[serde(default)]
+    pub targets: Vec<platforms::sns::SnsUploadTarget>,
+}
+
+impl VideoUploadJobConfig {
+    pub fn resolve_targets(&self) -> Vec<platforms::sns::SnsUploadTarget> {
+        let norm = platforms::video_sns::normalize_video_targets(&self.targets);
+        if norm.is_empty() {
+            vec![platforms::sns::SnsUploadTarget {
+                platform: "youtube".to_string(),
+                profile_id: None,
+                target_url: None,
+                visibility: Some("public".to_string()),
+            }]
+        } else {
+            norm
+        }
+    }
+}
+
+impl Default for VideoUploadJobConfig {
+    fn default() -> Self {
+        Self {
+            targets: vec![platforms::sns::SnsUploadTarget {
+                platform: "youtube".to_string(),
+                profile_id: None,
+                target_url: None,
+                visibility: Some("public".to_string()),
+            }],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ScheduleJob {
     pub id: String,
@@ -331,6 +471,12 @@ pub struct ScheduleJob {
     pub upload_config: UploadJobConfig,
     #[serde(default)]
     pub trend_config: TrendJobConfig,
+    #[serde(default)]
+    pub shorts_config: ShortsJobConfig,
+    #[serde(default)]
+    pub sns_upload_config: SnsUploadJobConfig,
+    #[serde(default)]
+    pub video_upload_config: VideoUploadJobConfig,
     #[serde(default)]
     pub timing: ScheduleTiming,
     #[serde(default)]
@@ -826,6 +972,161 @@ pub fn pick_next_confirmed_unuploaded_post(
     eligible.first().map(|p| (*p).clone())
 }
 
+pub fn pick_next_confirmed_unuploaded_deck(
+    decks: &[CardNewsDeck],
+    business_id: Option<&str>,
+    target_platforms: &[String],
+    profile_id: Option<&str>,
+) -> Option<(CardNewsDeck, Vec<String>)> {
+    let norm_targets = platforms::sns::normalize_sns_platforms_list(target_platforms);
+    if norm_targets.is_empty() {
+        return None;
+    }
+    let biz_filter = clean_opt(business_id);
+    let target_prof = clean_opt(profile_id);
+
+    let mut eligible: Vec<(&CardNewsDeck, Vec<String>)> = decks
+        .iter()
+        .filter(|d| d.confirmed)
+        .filter(|d| !cardnews::collect_deck_slide_image_paths(d).is_empty())
+        .filter(|d| match &biz_filter {
+            Some(bid) => d.business_id.as_deref().map(str::trim) == Some(bid.as_str()),
+            None => d
+                .business_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none(),
+        })
+        .filter_map(|d| {
+            let pending: Vec<String> = norm_targets
+                .iter()
+                .filter(|plat| {
+                    !d.uploads.iter().any(|u| {
+                        u.platform.eq_ignore_ascii_case(plat)
+                            && clean_opt(u.profile_id.as_deref()) == target_prof
+                    })
+                })
+                .cloned()
+                .collect();
+            if pending.is_empty() {
+                None
+            } else {
+                Some((d, pending))
+            }
+        })
+        .collect();
+
+    eligible.sort_by(|a, b| {
+        a.0.created_at
+            .cmp(&b.0.created_at)
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    eligible.first().map(|(d, p)| ((*d).clone(), p.clone()))
+}
+
+pub fn pick_next_confirmed_unuploaded_deck_targets(
+    decks: &[CardNewsDeck],
+    business_id: Option<&str>,
+    targets: &[platforms::sns::SnsUploadTarget],
+) -> Option<(CardNewsDeck, Vec<platforms::sns::SnsUploadTarget>)> {
+    if targets.is_empty() {
+        return None;
+    }
+    let biz_filter = clean_opt(business_id);
+    let mut eligible: Vec<(&CardNewsDeck, Vec<platforms::sns::SnsUploadTarget>)> = decks
+        .iter()
+        .filter(|d| d.confirmed)
+        .filter(|d| !cardnews::collect_deck_slide_image_paths(d).is_empty())
+        .filter(|d| match &biz_filter {
+            Some(bid) => d.business_id.as_deref().map(str::trim) == Some(bid.as_str()),
+            None => d
+                .business_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none(),
+        })
+        .filter_map(|d| {
+            let pending: Vec<platforms::sns::SnsUploadTarget> = targets
+                .iter()
+                .filter(|t| {
+                    let tp = clean_opt(t.profile_id.as_deref());
+                    !d.uploads.iter().any(|u| {
+                        u.platform.eq_ignore_ascii_case(&t.platform)
+                            && clean_opt(u.profile_id.as_deref()) == tp
+                    })
+                })
+                .cloned()
+                .collect();
+            if pending.is_empty() {
+                None
+            } else {
+                Some((d, pending))
+            }
+        })
+        .collect();
+
+    eligible.sort_by(|a, b| {
+        a.0.created_at
+            .cmp(&b.0.created_at)
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    eligible.first().map(|(d, t)| ((*d).clone(), t.clone()))
+}
+
+pub fn pick_next_confirmed_unuploaded_shorts(
+    projects: &[crate::shorts::ShortsProject],
+    business_id: Option<&str>,
+    targets: &[platforms::sns::SnsUploadTarget],
+) -> Option<(crate::shorts::ShortsProject, Vec<platforms::sns::SnsUploadTarget>)> {
+    let norm_targets = platforms::video_sns::normalize_video_targets(targets);
+    if norm_targets.is_empty() {
+        return None;
+    }
+    let biz_filter = clean_opt(business_id);
+    let mut eligible: Vec<(&crate::shorts::ShortsProject, Vec<platforms::sns::SnsUploadTarget>)> =
+        projects
+            .iter()
+            .filter(|p| p.confirmed)
+            .filter(|p| !crate::shorts::collect_shorts_video_paths(p).is_empty())
+            .filter(|p| match &biz_filter {
+                Some(bid) => p.business_id.as_deref().map(str::trim) == Some(bid.as_str()),
+                None => p
+                    .business_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none(),
+            })
+            .filter_map(|p| {
+                let pending: Vec<platforms::sns::SnsUploadTarget> = norm_targets
+                    .iter()
+                    .filter(|t| {
+                        let tp = clean_opt(t.profile_id.as_deref());
+                        !p.uploads.iter().any(|u| {
+                            u.platform.eq_ignore_ascii_case(&t.platform)
+                                && clean_opt(u.profile_id.as_deref()) == tp
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                if pending.is_empty() {
+                    None
+                } else {
+                    Some((p, pending))
+                }
+            })
+            .collect();
+
+    eligible.sort_by(|a, b| {
+        a.0.created_at
+            .cmp(&b.0.created_at)
+            .then_with(|| a.0.id.cmp(&b.0.id))
+    });
+    eligible.first().map(|(p, t)| ((*p).clone(), t.clone()))
+}
+
 pub(crate) fn build_business_context(
     biz: Option<&BusinessProfile>,
     ref_mode: &str,
@@ -906,6 +1207,15 @@ pub fn normalize_job(mut job: ScheduleJob, now_ms: i64) -> ScheduleJob {
         .auto_image_count
         .min(gemini::MAX_AUTO_BLOG_IMAGES);
     job.cardnews_config.slide_count = job.cardnews_config.slide_count.clamp(3, 10);
+    job.shorts_config.duration_sec = job.shorts_config.duration_sec.clamp(4, 15);
+    job.shorts_config.scene_count = job.shorts_config.scene_count.clamp(1, 4);
+    job.shorts_config.aspect_ratio =
+        crate::shorts::normalize_video_aspect_ratio(&job.shorts_config.aspect_ratio);
+    job.sns_upload_config.platforms =
+        platforms::sns::normalize_sns_platforms_list(&job.sns_upload_config.platforms);
+    if job.sns_upload_config.platforms.is_empty() {
+        job.sns_upload_config.platforms = default_sns_platforms();
+    }
     if job.created_at == 0 {
         job.created_at = now_ms;
     }
@@ -1241,6 +1551,8 @@ pub(crate) async fn generate_cardnews_for_job(
         total_parts: None,
         parent_deck_id: None,
         sequel_recap: String::new(),
+        confirmed: false,
+        uploads: Vec::new(),
         created_at: now,
         updated_at: now,
     };
@@ -1605,6 +1917,8 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
     let mut queue_item_idx: Option<usize> = None;
     let queue_item: Option<&ScheduleQueueItem> = if job.use_queue
         && job.action != ScheduleActionKind::UploadConfirmedBlog
+        && job.action != ScheduleActionKind::UploadConfirmedCardnews
+        && job.action != ScheduleActionKind::UploadConfirmedShorts
         && job.action != ScheduleActionKind::RunContentAgent
     {
         match pick_next_queue_item_index(&job.queue) {
@@ -1679,7 +1993,20 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
                 "블로그 글 생성 준비 중...".to_string()
             }
             ScheduleActionKind::GenerateCardnews => "카드뉴스 기획 준비 중...".to_string(),
+            ScheduleActionKind::GenerateAndUploadCardnews => {
+                "카드뉴스 생성 및 SNS 업로드 준비 중...".to_string()
+            }
             ScheduleActionKind::UploadConfirmedBlog => "승인 글 업로드 준비 중...".to_string(),
+            ScheduleActionKind::UploadConfirmedCardnews => {
+                "승인 카드뉴스 SNS 업로드 준비 중...".to_string()
+            }
+            ScheduleActionKind::GenerateShorts => "쇼츠 영상(Kie.ai) 기획 준비 중...".to_string(),
+            ScheduleActionKind::GenerateAndUploadShorts => {
+                "쇼츠 영상(Kie.ai) 생성 및 업로드 준비 중...".to_string()
+            }
+            ScheduleActionKind::UploadConfirmedShorts => {
+                "승인 쇼츠 영상 업로드 준비 중...".to_string()
+            }
             ScheduleActionKind::AnalyzeTrend => "트렌드 데이터 분석 준비 중...".to_string(),
             ScheduleActionKind::RunContentAgent => "AI 총괄 에이전트 사이클 시작 중...".to_string(),
         },
@@ -2199,6 +2526,743 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
                 ),
             }
         }
+        ScheduleActionKind::GenerateShorts => {
+            if effective_topic.is_empty() && !job.trend_config.enabled_before_gen {
+                return (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "error".to_string(),
+                        message: "생성할 쇼츠 영상 주제가 비어 있습니다.".to_string(),
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                );
+            }
+            let res = async {
+                let image_settings = tokio::task::spawn_blocking(|| {
+                    image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+                })
+                .await
+                .map_err(|e| format!("API 설정 불러오기 실패: {}", e))??;
+                crate::shorts::require_kie_api_key(&image_settings)?;
+
+                let agy = require_agy().await?;
+                let (resolved_topic, resolved_inst) = resolve_topic_with_optional_trend(
+                    app,
+                    &mut progress_ctx,
+                    &agy,
+                    &effective_topic,
+                    instructions,
+                    biz,
+                    &job.trend_config,
+                    "cardnews",
+                )
+                .await?;
+
+                progress_ctx.stage = "AI 쇼츠 대본·장면 프롬프트 기획 중...".to_string();
+                progress_ctx.pct = 24;
+                emit_running_progress(app, &progress_ctx).await;
+
+                let quality_directives = tokio::task::spawn_blocking({
+                    let biz_id = biz.map(|b| b.id.clone());
+                    move || {
+                        crate::quality::load_active_directive_lines(
+                            &env_check::quality_store_file_path(),
+                            biz_id.as_deref(),
+                            "sns",
+                        )
+                    }
+                })
+                .await
+                .unwrap_or_default();
+
+                let req = crate::shorts::PlanShortsRequest {
+                    topic: resolved_topic,
+                    instructions: resolved_inst,
+                    aspect_ratio: job.shorts_config.aspect_ratio.clone(),
+                    model: job
+                        .shorts_config
+                        .model
+                        .clone()
+                        .unwrap_or_else(|| crate::shorts::DEFAULT_SHORTS_MODEL.to_string()),
+                    duration_sec: job.shorts_config.duration_sec,
+                    scene_count: job.shorts_config.scene_count,
+                    with_audio: job.shorts_config.with_audio,
+                    business_id: biz.map(|b| b.id.clone()),
+                    business_context: build_business_context(biz, "auto"),
+                    quality_directives,
+                    ref_image_path: biz
+                        .and_then(|b| b.images.first())
+                        .map(|img| img.path.clone()),
+                    text_model: resolve_scheduler_text_model(
+                        job.shorts_config.text_model.as_deref(),
+                    ),
+                };
+
+                let planned = crate::shorts::plan_shorts_project(&agy, &req).await?;
+                progress_ctx.title = Some(planned.title.clone());
+                progress_ctx.stage = format!("Kie.ai({}) 쇼츠 영상 렌더링 중...", planned.model);
+                progress_ctx.pct = 45;
+                emit_running_progress(app, &progress_ctx).await;
+
+                let app_clone = app.clone();
+                let on_vid_progress = move |msg: &str| {
+                    let _ = app_clone.emit("shorts-progress", msg);
+                };
+                let generated = crate::shorts::generate_shorts_videos(
+                    &planned,
+                    &image_settings,
+                    None,
+                    &on_vid_progress,
+                )
+                .await?;
+
+                let saved = tokio::task::spawn_blocking(move || {
+                    crate::shorts::upsert_shorts_project_in(
+                        &env_check::shorts_projects_file_path(),
+                        generated,
+                    )
+                })
+                .await
+                .map_err(|e| format!("쇼츠 저장 실패: {}", e))??;
+                Ok::<_, String>(saved)
+            }
+            .await;
+
+            match res {
+                Ok(proj) => {
+                    let _ = app.emit("scheduler-shorts-updated", &proj.id);
+                    (
+                        ScheduleRunLog {
+                            id: format!("log_{}", started_at),
+                            job_id: job.id.clone(),
+                            job_name: job.name.clone(),
+                            action: job.action,
+                            status: "success".to_string(),
+                            message: format!(
+                                "쇼츠 영상(Kie.ai · {}) 생성 완료 ({}씬): \"{}\"",
+                                proj.model,
+                                proj.scenes.len(),
+                                proj.title
+                            ),
+                            started_at,
+                            finished_at: now_epoch_ms(),
+                            post_id: None,
+                            deck_id: None,
+                            post_url: None,
+                        },
+                        queue_item_idx,
+                    )
+                }
+                Err(err) => (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "error".to_string(),
+                        message: err,
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                ),
+            }
+        }
+        ScheduleActionKind::GenerateAndUploadCardnews => {
+            if effective_topic.is_empty() && !job.trend_config.enabled_before_gen {
+                return (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "error".to_string(),
+                        message: "생성 및 업로드할 카드뉴스 주제가 비어 있습니다.".to_string(),
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                );
+            }
+            let res = async {
+                let agy = require_agy().await?;
+                let (resolved_topic, resolved_inst) = resolve_topic_with_optional_trend(
+                    app,
+                    &mut progress_ctx,
+                    &agy,
+                    &effective_topic,
+                    instructions,
+                    biz,
+                    &job.trend_config,
+                    "cardnews",
+                )
+                .await?;
+                let mut cn_cfg = job.cardnews_config.clone();
+                cn_cfg.generate_images = true;
+                let deck = generate_cardnews_for_job(
+                    app,
+                    &mut progress_ctx,
+                    &agy,
+                    &resolved_topic,
+                    resolved_inst,
+                    biz,
+                    &cn_cfg,
+                )
+                .await?;
+
+                progress_ctx.title = Some(deck.title.clone());
+                progress_ctx.pct = 84;
+                progress_ctx.stage = format!(
+                    "SNS({}) 카드뉴스 업로드 중...",
+                    job.sns_upload_config.platforms.join(", ")
+                );
+                emit_running_progress(app, &progress_ctx).await;
+
+                let state = app.state::<AppState>();
+                let resolved_targets = job.sns_upload_config.resolve_targets();
+                let resp = crate::publish_cardnews_sns_targets_internal(
+                    app,
+                    &state,
+                    &deck.id,
+                    &resolved_targets,
+                    effective_biz_id.as_deref(),
+                    None,
+                )
+                .await?;
+                Ok::<_, String>(resp)
+            }
+            .await;
+
+            match res {
+                Ok(resp) => {
+                    let _ = app.emit("scheduler-cardnews-updated", &resp.deck.id);
+                    let ok_plats: Vec<String> = resp
+                        .outcomes
+                        .iter()
+                        .filter(|o| o.ok)
+                        .map(|o| o.display_name.clone())
+                        .collect();
+                    let fail_notes: Vec<String> = resp
+                        .outcomes
+                        .iter()
+                        .filter(|o| !o.ok)
+                        .map(|o| format!("{}: {}", o.display_name, o.message))
+                        .collect();
+                    let first_url = resp.outcomes.iter().find_map(|o| o.url.clone());
+                    let all_failed = resp.success_count == 0;
+                    (
+                        ScheduleRunLog {
+                            id: format!("log_{}", started_at),
+                            job_id: job.id.clone(),
+                            job_name: job.name.clone(),
+                            action: job.action,
+                            status: if all_failed {
+                                "error".to_string()
+                            } else {
+                                "success".to_string()
+                            },
+                            message: if fail_notes.is_empty() {
+                                format!(
+                                    "카드뉴스 생성 및 SNS({}) 업로드 완료: \"{}\"",
+                                    ok_plats.join("·"),
+                                    resp.deck.title
+                                )
+                            } else if all_failed {
+                                format!("카드뉴스 SNS 업로드 실패: {}", fail_notes.join(" | "))
+                            } else {
+                                format!(
+                                    "카드뉴스 일부 SNS({}) 업로드 완료 (실패: {})",
+                                    ok_plats.join("·"),
+                                    fail_notes.join(" | ")
+                                )
+                            },
+                            started_at,
+                            finished_at: now_epoch_ms(),
+                            post_id: None,
+                            deck_id: Some(resp.deck.id),
+                            post_url: first_url,
+                        },
+                        if all_failed { None } else { queue_item_idx },
+                    )
+                }
+                Err(err) => (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "error".to_string(),
+                        message: err,
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                ),
+            }
+        }
+        ScheduleActionKind::UploadConfirmedCardnews => {
+            let decks = tokio::task::spawn_blocking(|| {
+                cardnews::load_decks_from(&env_check::cardnews_decks_file_path())
+            })
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default();
+
+            let resolved_targets = job.sns_upload_config.resolve_targets();
+            let next_deck = pick_next_confirmed_unuploaded_deck_targets(
+                &decks,
+                effective_biz_id.as_deref(),
+                &resolved_targets,
+            );
+            let Some((deck, pending_targets)) = next_deck else {
+                return (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "skipped".to_string(),
+                        message: "업로드 대기 중인 승인(Confirm) 카드뉴스가 없어 건너뛰었습니다."
+                            .to_string(),
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                );
+            };
+
+            let plat_summary: Vec<String> = pending_targets
+                .iter()
+                .map(|t| t.platform.clone())
+                .collect();
+            progress_ctx.title = Some(deck.title.clone());
+            progress_ctx.pct = 35;
+            progress_ctx.stage = format!(
+                "승인 카드뉴스 SNS({}) 업로드 중: {}",
+                plat_summary.join(", "),
+                deck.title
+            );
+            emit_running_progress(app, &progress_ctx).await;
+
+            let state = app.state::<AppState>();
+            match crate::publish_cardnews_sns_targets_internal(
+                app,
+                &state,
+                &deck.id,
+                &pending_targets,
+                effective_biz_id.as_deref(),
+                None,
+            )
+            .await
+            {
+                Ok(resp) => {
+                    let _ = app.emit("scheduler-cardnews-updated", &resp.deck.id);
+                    let ok_plats: Vec<String> = resp
+                        .outcomes
+                        .iter()
+                        .filter(|o| o.ok)
+                        .map(|o| o.display_name.clone())
+                        .collect();
+                    let fail_notes: Vec<String> = resp
+                        .outcomes
+                        .iter()
+                        .filter(|o| !o.ok)
+                        .map(|o| format!("{}: {}", o.display_name, o.message))
+                        .collect();
+                    let first_url = resp.outcomes.iter().find_map(|o| o.url.clone());
+                    let all_failed = resp.success_count == 0;
+                    (
+                        ScheduleRunLog {
+                            id: format!("log_{}", started_at),
+                            job_id: job.id.clone(),
+                            job_name: job.name.clone(),
+                            action: job.action,
+                            status: if all_failed {
+                                "error".to_string()
+                            } else {
+                                "success".to_string()
+                            },
+                            message: if fail_notes.is_empty() {
+                                format!(
+                                    "승인 카드뉴스 SNS({}) 순차 업로드 완료: \"{}\"",
+                                    ok_plats.join("·"),
+                                    deck.title
+                                )
+                            } else if all_failed {
+                                format!("승인 카드뉴스 SNS 업로드 실패: {}", fail_notes.join(" | "))
+                            } else {
+                                format!(
+                                    "승인 카드뉴스 일부 SNS({}) 업로드 완료 (실패: {})",
+                                    ok_plats.join("·"),
+                                    fail_notes.join(" | ")
+                                )
+                            },
+                            started_at,
+                            finished_at: now_epoch_ms(),
+                            post_id: None,
+                            deck_id: Some(deck.id),
+                            post_url: first_url,
+                        },
+                        None,
+                    )
+                }
+                Err(err) => (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "error".to_string(),
+                        message: err,
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: Some(deck.id),
+                        post_url: None,
+                    },
+                    None,
+                ),
+            }
+        }
+        ScheduleActionKind::GenerateAndUploadShorts => {
+            if effective_topic.is_empty() && !job.trend_config.enabled_before_gen {
+                return (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "error".to_string(),
+                        message: "생성 및 업로드할 쇼츠 영상 주제가 비어 있습니다.".to_string(),
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                );
+            }
+            let res = async {
+                let image_settings = tokio::task::spawn_blocking(|| {
+                    image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+                })
+                .await
+                .map_err(|e| format!("API 설정 불러오기 실패: {}", e))??;
+                crate::shorts::require_kie_api_key(&image_settings)?;
+
+                let agy = require_agy().await?;
+                let (resolved_topic, resolved_inst) = resolve_topic_with_optional_trend(
+                    app,
+                    &mut progress_ctx,
+                    &agy,
+                    &effective_topic,
+                    instructions,
+                    biz,
+                    &job.trend_config,
+                    "cardnews",
+                )
+                .await?;
+
+                progress_ctx.stage = "AI 쇼츠 기획 중...".to_string();
+                progress_ctx.pct = 20;
+                emit_running_progress(app, &progress_ctx).await;
+
+                let quality_directives = tokio::task::spawn_blocking({
+                    let biz_id = biz.map(|b| b.id.clone());
+                    move || {
+                        crate::quality::load_active_directive_lines(
+                            &env_check::quality_store_file_path(),
+                            biz_id.as_deref(),
+                            "sns",
+                        )
+                    }
+                })
+                .await
+                .unwrap_or_default();
+
+                let req = crate::shorts::PlanShortsRequest {
+                    topic: resolved_topic,
+                    instructions: resolved_inst,
+                    aspect_ratio: job.shorts_config.aspect_ratio.clone(),
+                    model: job
+                        .shorts_config
+                        .model
+                        .clone()
+                        .unwrap_or_else(|| crate::shorts::DEFAULT_SHORTS_MODEL.to_string()),
+                    duration_sec: job.shorts_config.duration_sec,
+                    scene_count: job.shorts_config.scene_count,
+                    with_audio: job.shorts_config.with_audio,
+                    business_id: biz.map(|b| b.id.clone()),
+                    business_context: build_business_context(biz, "auto"),
+                    quality_directives,
+                    ref_image_path: biz.and_then(|b| b.images.first()).map(|img| img.path.clone()),
+                    text_model: resolve_scheduler_text_model(
+                        job.shorts_config.text_model.as_deref(),
+                    ),
+                };
+
+                let planned = crate::shorts::plan_shorts_project(&agy, &req).await?;
+                progress_ctx.title = Some(planned.title.clone());
+                progress_ctx.stage = format!("Kie.ai({}) 쇼츠 렌더링 중...", planned.model);
+                progress_ctx.pct = 45;
+                emit_running_progress(app, &progress_ctx).await;
+
+                let app_clone = app.clone();
+                let on_vid = move |msg: &str| {
+                    let _ = app_clone.emit("shorts-progress", msg);
+                };
+                let generated = crate::shorts::generate_shorts_videos(
+                    &planned,
+                    &image_settings,
+                    None,
+                    &on_vid,
+                )
+                .await?;
+
+                let saved = tokio::task::spawn_blocking(move || {
+                    crate::shorts::upsert_shorts_project_in(
+                        &env_check::shorts_projects_file_path(),
+                        generated,
+                    )
+                })
+                .await
+                .map_err(|e| format!("쇼츠 저장 실패: {}", e))??;
+
+                let targets = job.video_upload_config.resolve_targets();
+                progress_ctx.stage = format!("영상 플랫폼 {}곳 업로드 중...", targets.len());
+                progress_ctx.pct = 82;
+                emit_running_progress(app, &progress_ctx).await;
+
+                let state = app.state::<AppState>();
+                let resp = crate::publish_shorts_video_targets_internal(
+                    app,
+                    &state,
+                    &saved.id,
+                    &targets,
+                    effective_biz_id.as_deref(),
+                    None,
+                    None,
+                    None,
+                )
+                .await?;
+                Ok::<_, String>(resp)
+            }
+            .await;
+
+            match res {
+                Ok(resp) => {
+                    let _ = app.emit("scheduler-shorts-updated", &resp.project.id);
+                    let ok_plats: Vec<String> = resp
+                        .outcomes
+                        .iter()
+                        .filter(|o| o.ok)
+                        .map(|o| o.display_name.clone())
+                        .collect();
+                    let fail_notes: Vec<String> = resp
+                        .outcomes
+                        .iter()
+                        .filter(|o| !o.ok)
+                        .map(|o| format!("{}: {}", o.display_name, o.message))
+                        .collect();
+                    let first_url = resp.outcomes.iter().find_map(|o| o.url.clone());
+                    let all_failed = resp.success_count == 0;
+                    (
+                        ScheduleRunLog {
+                            id: format!("log_{}", started_at),
+                            job_id: job.id.clone(),
+                            job_name: job.name.clone(),
+                            action: job.action,
+                            status: if all_failed {
+                                "error".to_string()
+                            } else {
+                                "success".to_string()
+                            },
+                            message: if fail_notes.is_empty() {
+                                format!(
+                                    "쇼츠 생성 및 {} 업로드 완료: \"{}\"",
+                                    ok_plats.join("·"),
+                                    resp.project.title
+                                )
+                            } else if all_failed {
+                                format!("쇼츠 영상 업로드 실패: {}", fail_notes.join(" | "))
+                            } else {
+                                format!(
+                                    "쇼츠 일부({}) 업로드 완료 (실패: {})",
+                                    ok_plats.join("·"),
+                                    fail_notes.join(" | ")
+                                )
+                            },
+                            started_at,
+                            finished_at: now_epoch_ms(),
+                            post_id: None,
+                            deck_id: None,
+                            post_url: first_url,
+                        },
+                        if all_failed { None } else { queue_item_idx },
+                    )
+                }
+                Err(err) => (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "error".to_string(),
+                        message: err,
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                ),
+            }
+        }
+        ScheduleActionKind::UploadConfirmedShorts => {
+            let projects = tokio::task::spawn_blocking(|| {
+                crate::shorts::load_shorts_projects_from(&env_check::shorts_projects_file_path())
+            })
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default();
+
+            let targets = job.video_upload_config.resolve_targets();
+            let next_proj = pick_next_confirmed_unuploaded_shorts(
+                &projects,
+                effective_biz_id.as_deref(),
+                &targets,
+            );
+            let Some((proj, pending_targets)) = next_proj else {
+                return (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "skipped".to_string(),
+                        message: "업로드 대기 중인 승인(Confirm) 쇼츠 영상이 없어 건너뛰었습니다."
+                            .to_string(),
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                );
+            };
+
+            progress_ctx.title = Some(proj.title.clone());
+            progress_ctx.pct = 35;
+            progress_ctx.stage = format!("승인 쇼츠 영상 업로드 중: {}", proj.title);
+            emit_running_progress(app, &progress_ctx).await;
+
+            let state = app.state::<AppState>();
+            match crate::publish_shorts_video_targets_internal(
+                app,
+                &state,
+                &proj.id,
+                &pending_targets,
+                effective_biz_id.as_deref(),
+                None,
+                None,
+                None,
+            )
+            .await
+            {
+                Ok(resp) => {
+                    let _ = app.emit("scheduler-shorts-updated", &resp.project.id);
+                    let ok_plats: Vec<String> = resp
+                        .outcomes
+                        .iter()
+                        .filter(|o| o.ok)
+                        .map(|o| o.display_name.clone())
+                        .collect();
+                    let fail_notes: Vec<String> = resp
+                        .outcomes
+                        .iter()
+                        .filter(|o| !o.ok)
+                        .map(|o| format!("{}: {}", o.display_name, o.message))
+                        .collect();
+                    let first_url = resp.outcomes.iter().find_map(|o| o.url.clone());
+                    let all_failed = resp.success_count == 0;
+                    (
+                        ScheduleRunLog {
+                            id: format!("log_{}", started_at),
+                            job_id: job.id.clone(),
+                            job_name: job.name.clone(),
+                            action: job.action,
+                            status: if all_failed {
+                                "error".to_string()
+                            } else {
+                                "success".to_string()
+                            },
+                            message: if fail_notes.is_empty() {
+                                format!(
+                                    "승인 쇼츠 {} 순차 업로드 완료: \"{}\"",
+                                    ok_plats.join("·"),
+                                    proj.title
+                                )
+                            } else if all_failed {
+                                format!("승인 쇼츠 업로드 실패: {}", fail_notes.join(" | "))
+                            } else {
+                                format!(
+                                    "승인 쇼츠 일부({}) 업로드 완료 (실패: {})",
+                                    ok_plats.join("·"),
+                                    fail_notes.join(" | ")
+                                )
+                            },
+                            started_at,
+                            finished_at: now_epoch_ms(),
+                            post_id: None,
+                            deck_id: None,
+                            post_url: first_url,
+                        },
+                        None,
+                    )
+                }
+                Err(err) => (
+                    ScheduleRunLog {
+                        id: format!("log_{}", started_at),
+                        job_id: job.id.clone(),
+                        job_name: job.name.clone(),
+                        action: job.action,
+                        status: "error".to_string(),
+                        message: err,
+                        started_at,
+                        finished_at: now_epoch_ms(),
+                        post_id: None,
+                        deck_id: None,
+                        post_url: None,
+                    },
+                    None,
+                ),
+            }
+        }
     }
 }
 
@@ -2287,6 +3351,9 @@ pub(crate) fn upsert_agent_schedule_job_in(
                 cardnews_config: CardNewsJobConfig::default(),
                 upload_config: UploadJobConfig::default(),
                 trend_config: TrendJobConfig::default(),
+                shorts_config: ShortsJobConfig::default(),
+                sns_upload_config: SnsUploadJobConfig::default(),
+                video_upload_config: VideoUploadJobConfig::default(),
                 timing,
                 graph: None,
                 trend_report_id: None,
@@ -2363,6 +3430,8 @@ pub async fn run_job_and_record(
         if store.jobs[idx].use_queue
             && store.jobs[idx].queue.is_empty()
             && store.jobs[idx].action != ScheduleActionKind::UploadConfirmedBlog
+            && store.jobs[idx].action != ScheduleActionKind::UploadConfirmedCardnews
+            && store.jobs[idx].action != ScheduleActionKind::UploadConfirmedShorts
             && store.jobs[idx].action != ScheduleActionKind::RunContentAgent
         {
             if let Some(ref report_id) = store.jobs[idx].trend_report_id {
@@ -2370,8 +3439,13 @@ pub async fn run_job_and_record(
                     crate::trend::load_trend_reports_from(&env_check::trend_reports_file_path())
                 {
                     if let Some(report) = reports.iter().find(|r| r.id == *report_id) {
-                        let filter = if store.jobs[idx].action == ScheduleActionKind::GenerateCardnews
-                        {
+                        let filter = if matches!(
+                            store.jobs[idx].action,
+                            ScheduleActionKind::GenerateCardnews
+                                | ScheduleActionKind::GenerateAndUploadCardnews
+                                | ScheduleActionKind::GenerateShorts
+                                | ScheduleActionKind::GenerateAndUploadShorts
+                        ) {
                             "cardnews"
                         } else {
                             "blog"
@@ -2858,6 +3932,9 @@ mod tests {
             cardnews_config: CardNewsJobConfig::default(),
             upload_config: UploadJobConfig::default(),
             trend_config: TrendJobConfig::default(),
+            shorts_config: ShortsJobConfig::default(),
+            sns_upload_config: SnsUploadJobConfig::default(),
+            video_upload_config: VideoUploadJobConfig::default(),
             timing: ScheduleTiming::default(),
             graph: Some(serde_json::json!({ "nodes": [], "edges": [] })),
             trend_report_id: None,
@@ -2917,6 +3994,9 @@ mod tests {
             cardnews_config: CardNewsJobConfig::default(),
             upload_config: UploadJobConfig::default(),
             trend_config: TrendJobConfig::default(),
+            shorts_config: ShortsJobConfig::default(),
+            sns_upload_config: SnsUploadJobConfig::default(),
+            video_upload_config: VideoUploadJobConfig::default(),
             timing: ScheduleTiming::default(),
             graph: None,
             trend_report_id: None,

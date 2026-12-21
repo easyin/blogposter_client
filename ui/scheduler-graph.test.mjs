@@ -17,11 +17,28 @@ test("getCatalogByCategory returns the 3 Trigger/Serve/Action families with node
   );
   assert.deepEqual(
     catalog[1].nodes.map((n) => n.type),
-    ["business", "prompt_topic", "prompt_queue", "trend_source", "confirmed_source"]
+    [
+      "business",
+      "prompt_topic",
+      "prompt_queue",
+      "trend_source",
+      "confirmed_source",
+      "confirmed_cardnews",
+      "confirmed_shorts",
+    ]
   );
   assert.deepEqual(
     catalog[2].nodes.map((n) => n.type),
-    ["gen_blog", "gen_cardnews", "upload_blog", "analyze_trend", "content_agent"]
+    [
+      "gen_blog",
+      "gen_cardnews",
+      "gen_shorts",
+      "upload_sns",
+      "upload_shorts",
+      "upload_blog",
+      "analyze_trend",
+      "content_agent",
+    ]
   );
 });
 
@@ -370,4 +387,123 @@ test("run_content_agent round-trips between schedule job and graph", () => {
   assert.equal(compiled.job.action, "run_content_agent");
   assert.equal(compiled.job.agent_id, "ag_123");
   assert.equal(compiled.job.business_id, "biz_1");
+});
+
+
+test("shorts_auto, cardnews_sns_auto, and confirmed_cardnews_upload compile and round-trip cleanly", () => {
+  // 1. Shorts auto workflow (Kie.ai exclusive)
+  const gShorts = sg.createTemplateGraph("shorts_auto", "biz_s");
+  const pqS = gShorts.nodes.find((n) => n.type === "prompt_queue");
+  pqS.data.queue = [{ id: "qs1", topic: "말차라떼 쇼츠", custom_prompt: "", completed: false }];
+  const shNode = gShorts.nodes.find((n) => n.type === "gen_shorts");
+  shNode.data.model = "kling-3.0/video";
+  shNode.data.duration_sec = 5;
+  shNode.data.scene_count = 2;
+
+  const resShorts = sg.compileGraphToScheduleJob(gShorts, { name: "주간 쇼츠 생성" });
+  assert.equal(resShorts.ok, true);
+  assert.equal(resShorts.job.action, "generate_shorts");
+  assert.equal(resShorts.job.shorts_config.model, "kling-3.0/video");
+  assert.equal(resShorts.job.shorts_config.duration_sec, 5);
+  assert.equal(resShorts.job.shorts_config.scene_count, 2);
+
+  const rebuiltShorts = sg.buildGraphFromScheduleJob({ ...resShorts.job, graph: null });
+  const rebuiltShNode = rebuiltShorts.nodes.find((n) => n.type === "gen_shorts");
+  assert.ok(rebuiltShNode);
+  assert.equal(rebuiltShNode.data.model, "kling-3.0/video");
+
+  // 2. Card News + SNS Upload workflow with explicit multi-profile same-platform targets
+  const gCnSns = sg.createTemplateGraph("cardnews_sns_auto", "biz_c");
+  const pqC = gCnSns.nodes.find((n) => n.type === "prompt_queue");
+  pqC.data.queue = [{ id: "qc1", topic: "성수동 카페 추천 5곳", custom_prompt: "", completed: false }];
+  const snsNode = gCnSns.nodes.find((n) => n.type === "upload_sns");
+  snsNode.data.targets = [
+    { platform: "instagram", profile_id: "", target_url: "", visibility: "" },
+    { platform: "instagram", profile_id: "prof_sub_ig", target_url: "", visibility: "" },
+    { platform: "facebook", profile_id: "prof_fb", target_url: "https://www.facebook.com/mycafe", visibility: "" },
+    { platform: "threads", profile_id: "", target_url: "", visibility: "" },
+  ];
+
+  const resCnSns = sg.compileGraphToScheduleJob(gCnSns, { name: "카드뉴스 멀티프로필 자동업로드" });
+  assert.equal(resCnSns.ok, true);
+  assert.equal(resCnSns.job.action, "generate_and_upload_cardnews");
+  assert.deepEqual(resCnSns.job.sns_upload_config.platforms, ["instagram", "facebook", "threads"]);
+  assert.equal(resCnSns.job.sns_upload_config.targets.length, 4);
+  assert.equal(resCnSns.job.sns_upload_config.targets[1].profile_id, "prof_sub_ig");
+  assert.equal(resCnSns.job.sns_upload_config.facebook_page_url, "https://www.facebook.com/mycafe");
+
+  // Empty SNS target/platform list fails validation pointing to upload_sns node
+  snsNode.data.targets = [];
+  snsNode.data.platforms = [];
+  const errEmptySns = sg.compileGraphToScheduleJob(gCnSns, { name: "플랫폼 미선택" });
+  assert.equal(errEmptySns.ok, false);
+  assert.equal(errEmptySns.nodeId, snsNode.id);
+
+  // 3. Confirmed Card News -> SNS Upload workflow
+  const gConfCn = sg.createTemplateGraph("confirmed_cardnews_upload", "biz_c");
+  const confSns = gConfCn.nodes.find((n) => n.type === "upload_sns");
+  confSns.data.targets = [
+    { platform: "instagram", profile_id: "", target_url: "", visibility: "" },
+    { platform: "threads", profile_id: "prof_th", target_url: "", visibility: "" },
+  ];
+  const resConfCn = sg.compileGraphToScheduleJob(gConfCn, { name: "승인 카드뉴스 순차발행" });
+  assert.equal(resConfCn.ok, true);
+  assert.equal(resConfCn.job.action, "upload_confirmed_cardnews");
+  assert.deepEqual(resConfCn.job.sns_upload_config.platforms, ["instagram", "threads"]);
+  assert.equal(resConfCn.job.sns_upload_config.targets[1].profile_id, "prof_th");
+
+  const rebuiltConf = sg.buildGraphFromScheduleJob({ ...resConfCn.job, graph: null });
+  assert.ok(rebuiltConf.nodes.some((n) => n.type === "confirmed_cardnews"));
+  const rebuiltSns = rebuiltConf.nodes.find((n) => n.type === "upload_sns");
+  assert.ok(rebuiltSns);
+  assert.equal(rebuiltSns.data.targets.length, 2);
+  assert.equal(rebuiltSns.data.targets[1].profile_id, "prof_th");
+});
+
+test("shorts_upload_auto and confirmed_shorts_upload compile 5-platform multi-profile targets and round-trip", () => {
+  // 1. Shorts generate + 5-platform video upload with multi-profile YouTube
+  const gShUp = sg.createTemplateGraph("shorts_upload_auto", "biz_v");
+  const pqV = gShUp.nodes.find((n) => n.type === "prompt_queue");
+  pqV.data.queue = [{ id: "qv1", topic: "성수동 말차라떼 9:16 쇼츠", custom_prompt: "", completed: false }];
+  const upNode = gShUp.nodes.find((n) => n.type === "upload_shorts");
+  upNode.data.targets = [
+    { platform: "youtube", profile_id: "", target_url: "", visibility: "public" },
+    { platform: "youtube", profile_id: "prof_yt_sub", target_url: "", visibility: "unlisted" },
+    { platform: "tiktok", profile_id: "prof_tt", target_url: "", visibility: "" },
+    { platform: "instagram", profile_id: "", target_url: "", visibility: "" },
+    { platform: "threads", profile_id: "", target_url: "", visibility: "" },
+    { platform: "naver_tv", profile_id: "prof_ntv", target_url: "", visibility: "" },
+  ];
+
+  const resShUp = sg.compileGraphToScheduleJob(gShUp, { name: "쇼츠 5개 플랫폼 자동발행" });
+  assert.equal(resShUp.ok, true);
+  assert.equal(resShUp.job.action, "generate_and_upload_shorts");
+  assert.equal(resShUp.job.video_upload_config.targets.length, 6);
+  assert.equal(resShUp.job.video_upload_config.targets[1].profile_id, "prof_yt_sub");
+  assert.equal(resShUp.job.video_upload_config.targets[1].visibility, "unlisted");
+  assert.equal(resShUp.job.video_upload_config.targets[5].platform, "naver_tv");
+
+  const rebuiltShUp = sg.buildGraphFromScheduleJob({ ...resShUp.job, graph: null });
+  const rebuiltUpNode = rebuiltShUp.nodes.find((n) => n.type === "upload_shorts");
+  assert.ok(rebuiltUpNode);
+  assert.equal(rebuiltUpNode.data.targets.length, 6);
+  assert.equal(rebuiltUpNode.data.targets[1].profile_id, "prof_yt_sub");
+
+  // Empty video targets fails validation pointing to upload_shorts node
+  upNode.data.targets = [];
+  const errEmptyVid = sg.compileGraphToScheduleJob(gShUp, { name: "영상 대상 없음" });
+  assert.equal(errEmptyVid.ok, false);
+  assert.equal(errEmptyVid.nodeId, upNode.id);
+
+  // 2. Confirmed Shorts -> Video Upload workflow
+  const gConfSh = sg.createTemplateGraph("confirmed_shorts_upload", "biz_v");
+  const resConfSh = sg.compileGraphToScheduleJob(gConfSh, { name: "승인 쇼츠 순차 업로드" });
+  assert.equal(resConfSh.ok, true);
+  assert.equal(resConfSh.job.action, "upload_confirmed_shorts");
+  assert.equal(resConfSh.job.use_queue, false);
+  assert.equal(resConfSh.job.video_upload_config.targets[0].platform, "youtube");
+
+  const rebuiltConfSh = sg.buildGraphFromScheduleJob({ ...resConfSh.job, graph: null });
+  assert.ok(rebuiltConfSh.nodes.some((n) => n.type === "confirmed_shorts"));
+  assert.ok(rebuiltConfSh.nodes.some((n) => n.type === "upload_shorts"));
 });

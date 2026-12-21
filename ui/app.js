@@ -151,6 +151,17 @@ function getAuthForProfile(businessId, profileId, platformId) {
   return state.authByProfile[key]?.[platformId] || { status: "neutral", account: null, blogs: [] };
 }
 
+const ALL_UPLOAD_PLATFORMS = [
+  { id: "naver", label: "네이버 블로그", short: "네이버", badge: "N" },
+  { id: "tistory", label: "티스토리", short: "티스토리", badge: "T" },
+  { id: "instagram", label: "인스타그램", short: "인스타", badge: "IG" },
+  { id: "facebook", label: "페이스북", short: "페이스북", badge: "FB" },
+  { id: "threads", label: "쓰레드", short: "쓰레드", badge: "TH" },
+  { id: "youtube", label: "유튜브", short: "유튜브", badge: "YT" },
+  { id: "tiktok", label: "틱톡", short: "틱톡", badge: "TT" },
+  { id: "naver_tv", label: "네이버TV", short: "네이버TV", badge: "TV" },
+];
+
 function getExtraProfilesFor(businessId, platformId = null) {
   const cleanBiz = String(businessId || "").trim();
   const list = cleanBiz
@@ -158,10 +169,47 @@ function getExtraProfilesFor(businessId, platformId = null) {
     : Array.isArray(state.defaultExtraProfiles)
       ? state.defaultExtraProfiles
       : [];
-  const filtered = platformId
-    ? list.filter((p) => (p.platform || "").toLowerCase() === platformId)
+  const target = String(platformId || "").trim().toLowerCase();
+  const filtered = target
+    ? list.filter((p) => {
+        const pp = String(p.platform || "all").trim().toLowerCase();
+        return pp === "all" || pp === target;
+      })
     : list;
   return filtered.map((p) => ({ ...p }));
+}
+
+function getSelectableBrowserProfiles(businessId, platformId = null) {
+  const cleanBiz = String(businessId || "").trim();
+  const biz = cleanBiz ? state.businesses.find((b) => b.id === cleanBiz) : null;
+  const defLabel = biz ? `${biz.name} 기본 프로필` : "공용 기본 프로필";
+  const extras = getExtraProfilesFor(cleanBiz || null, platformId);
+  return [
+    {
+      id: "",
+      isDefault: true,
+      platform: "all",
+      label: defLabel,
+      displayLabel: `${defLabel} (기본)`,
+      note: "",
+    },
+    ...extras.map((ep) => {
+      const acct =
+        (platformId && ep.accounts?.[platformId]) ||
+        ep.account ||
+        "";
+      const scope = ep.platform === "all" ? "범용" : ALL_UPLOAD_PLATFORMS.find((x) => x.id === ep.platform)?.short || ep.platform;
+      return {
+        id: ep.id,
+        isDefault: false,
+        platform: ep.platform || "all",
+        label: ep.label,
+        displayLabel: acct ? `${ep.label} (${acct})` : `${ep.label} [${scope}]`,
+        note: ep.note || "",
+        account: acct || null,
+      };
+    }),
+  ];
 }
 
 function loadInitialProfileMap(perProfileKey, legacyLoader) {
@@ -314,6 +362,7 @@ const els = {
   workspaceMain: document.getElementById("workspace-main"),
   businessView: document.getElementById("business-view"),
   cardnewsView: document.getElementById("cardnews-view"),
+  shortsView: document.getElementById("shorts-view"),
   singleImageView: document.getElementById("single-image-view"),
   trendView: document.getElementById("trend-view"),
   qualityView: document.getElementById("quality-view"),
@@ -321,6 +370,7 @@ const els = {
   schedulerView: document.getElementById("scheduler-view"),
   blogSidebarPane: document.getElementById("blog-sidebar-pane"),
   cardnewsSidebarPane: document.getElementById("cardnews-sidebar-pane"),
+  shortsSidebarPane: document.getElementById("shorts-sidebar-pane"),
   sidebarToggleBtn: document.getElementById("sidebar-toggle-btn"),
   navStudioAgent: document.getElementById("nav-studio-agent"),
   agentNavCount: document.getElementById("agent-nav-count"),
@@ -329,6 +379,7 @@ const els = {
   navStudioTrend: document.getElementById("nav-studio-trend"),
   navStudioQuality: document.getElementById("nav-studio-quality"),
   navStudioCardnews: document.getElementById("nav-studio-cardnews"),
+  navStudioShorts: document.getElementById("nav-studio-shorts"),
   blogQualityBar: document.getElementById("blog-quality-bar"),
   blogQualityApplyChk: document.getElementById("blog-quality-apply-chk"),
   blogQualityBarText: document.getElementById("blog-quality-bar-text"),
@@ -371,6 +422,8 @@ const els = {
   bizPickImagesBtn: document.getElementById("biz-pick-images-btn"),
   bizImagesList: document.getElementById("biz-images-list"),
   bizProfileDirText: document.getElementById("biz-profile-dir-text"),
+  bizBrowserProfilesPanel: document.getElementById("biz-browser-profiles-panel"),
+  bizBrowserProfilesBoard: document.getElementById("biz-browser-profiles-board"),
   bizOpenNaverLoginBtn: document.getElementById("biz-open-naver-login-btn"),
   bizOpenTistoryLoginBtn: document.getElementById("biz-open-tistory-login-btn"),
   bizCheckLoginBtn: document.getElementById("biz-check-login-btn"),
@@ -378,6 +431,7 @@ const els = {
   bizExtraProfilesList: document.getElementById("biz-extra-profiles-list"),
   bizExtraProfilePlatform: document.getElementById("biz-extra-profile-platform"),
   bizExtraProfileLabel: document.getElementById("biz-extra-profile-label"),
+  bizExtraProfileNote: document.getElementById("biz-extra-profile-note"),
   bizAddExtraProfileBtn: document.getElementById("biz-add-extra-profile-btn"),
   bizDefaultPresetSelect: document.getElementById("biz-default-preset-select"),
   bizPresetsList: document.getElementById("biz-presets-list"),
@@ -471,6 +525,7 @@ const els = {
   deapiBalanceHint: document.getElementById("deapi-balance-hint"),
   kieStatusPill: document.getElementById("kie-status-pill"),
   kieDocsBtn: document.getElementById("kie-docs-btn"),
+  settingsKieCard: document.getElementById("settings-kie-card"),
   kieKeyInput: document.getElementById("kie-key-input"),
   kieKeyToggle: document.getElementById("kie-key-toggle"),
   kieBalanceText: document.getElementById("kie-balance-text"),
@@ -1001,6 +1056,14 @@ function parseAppError(err) {
     "CHROME_NOT_FOUND",
     "NAVER_LOGIN_REQUIRED",
     "PLATFORM_LOGIN_REQUIRED",
+    "INSTAGRAM_LOGIN_REQUIRED",
+    "FACEBOOK_LOGIN_REQUIRED",
+    "THREADS_LOGIN_REQUIRED",
+    "YOUTUBE_LOGIN_REQUIRED",
+    "TIKTOK_LOGIN_REQUIRED",
+    "NAVER_TV_LOGIN_REQUIRED",
+    "KIE_API_KEY_REQUIRED",
+    "VIDEO_GEN_ERROR",
     "TIMEOUT",
     "QUOTA_EXCEEDED",
     "NETWORK_ERROR",
@@ -1091,6 +1154,46 @@ function presentParsedError(err, fallbackTitle, platformHint = null) {
         showOnboardingView();
         runEnvironmentCheck({ autoEnter: false });
       },
+    });
+    return parsed;
+  }
+
+  if (parsed.code === "KIE_API_KEY_REQUIRED") {
+    showAlert({
+      level: "warn",
+      title: "Kie.ai API 키가 필요합니다",
+      message: parsed.friendly,
+      detail: parsed.detail,
+      actionLabel: "Kie.ai API 키 입력하기",
+      onAction: () => openSettingsModal({ focusKie: true }),
+    });
+    return parsed;
+  }
+
+  if (
+    parsed.code === "INSTAGRAM_LOGIN_REQUIRED" ||
+    parsed.code === "FACEBOOK_LOGIN_REQUIRED" ||
+    parsed.code === "THREADS_LOGIN_REQUIRED" ||
+    parsed.code === "YOUTUBE_LOGIN_REQUIRED" ||
+    parsed.code === "TIKTOK_LOGIN_REQUIRED" ||
+    parsed.code === "NAVER_TV_LOGIN_REQUIRED"
+  ) {
+    const snsMap = {
+      INSTAGRAM_LOGIN_REQUIRED: { id: "instagram", label: "인스타그램" },
+      FACEBOOK_LOGIN_REQUIRED: { id: "facebook", label: "페이스북" },
+      THREADS_LOGIN_REQUIRED: { id: "threads", label: "쓰레드" },
+      YOUTUBE_LOGIN_REQUIRED: { id: "youtube", label: "유튜브" },
+      TIKTOK_LOGIN_REQUIRED: { id: "tiktok", label: "틱톡" },
+      NAVER_TV_LOGIN_REQUIRED: { id: "naver_tv", label: "네이버TV" },
+    };
+    const info = snsMap[parsed.code];
+    showAlert({
+      level: "warn",
+      title: `${info.label} 로그인이 필요합니다`,
+      message: parsed.friendly,
+      detail: parsed.detail,
+      actionLabel: `${info.label} 로그인 창 열기`,
+      onAction: () => triggerPlatformLogin(info.id, state.selectedBusinessId || null, null),
     });
     return parsed;
   }
@@ -1582,16 +1685,27 @@ function updateTargetPref(key, patch) {
   return next;
 }
 
-async function addExtraProfile(businessId, platformId, rawLabel = "") {
+async function addExtraProfile(businessId, platformId, rawLabel = "", rawNote = "") {
   const cleanBiz = String(businessId || "").trim() || null;
-  const platMeta = getPlatformMeta(platformId);
-  const existing = getExtraProfilesFor(cleanBiz, platformId);
-  const label = String(rawLabel || "").trim() || `${platMeta.label.replace(" 블로그", "")} 계정 ${existing.length + 2}`;
+  const cleanPlat = String(platformId || "all").trim().toLowerCase() || "all";
+  const platMeta =
+    ALL_UPLOAD_PLATFORMS.find((p) => p.id === cleanPlat) || {
+      id: cleanPlat,
+      label: cleanPlat === "all" ? "범용" : cleanPlat,
+      short: cleanPlat === "all" ? "범용" : cleanPlat,
+    };
+  const existing = getExtraProfilesFor(cleanBiz, cleanPlat === "all" ? null : cleanPlat);
+  const label =
+    String(rawLabel || "").trim() ||
+    `${platMeta.short || platMeta.label} 프로필 ${existing.length + 2}`;
+  const note = String(rawNote || "").trim();
   const newProfile = {
     id: `acc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-    platform: platformId,
+    platform: cleanPlat,
     label,
     account: null,
+    note,
+    accounts: {},
   };
 
   if (cleanBiz) {
@@ -1615,9 +1729,9 @@ async function addExtraProfile(businessId, platformId, rawLabel = "") {
     localStorage.setItem(STORAGE_KEYS.defaultExtraProfiles, JSON.stringify(state.defaultExtraProfiles));
   }
 
-  if ((state.selectedBusinessId || null) === cleanBiz) {
+  if ((state.selectedBusinessId || null) === cleanBiz && (cleanPlat === "naver" || cleanPlat === "tistory")) {
     const autoKey =
-      platformId === "naver"
+      cleanPlat === "naver"
         ? `naver:profile:${newProfile.id}`
         : `tistory:profile:${newProfile.id}:auto`;
     updateTargetPref(autoKey, { checked: true });
@@ -1628,8 +1742,11 @@ async function addExtraProfile(businessId, platformId, rawLabel = "") {
   if (cleanBiz && state.editingBusinessId === cleanBiz) {
     void renderBusinessProfileSection();
   }
+  window.CardNewsStudio?.onSharedStateChanged?.();
+  window.ShortsStudio?.onSharedStateChanged?.();
   window.SchedulerStudio?.onSharedStateChanged?.();
-  showToast(`'${label}' 추가 계정 프로필을 만들었습니다. '로그인 창'으로 로그인해 주세요.`);
+  window.AgentStudio?.onSharedStateChanged?.();
+  showToast(`'${label}' 전용 브라우저 프로필을 만들었습니다. 원하는 플랫폼에서 로그인해 주세요.`);
   return newProfile;
 }
 
@@ -4229,11 +4346,13 @@ function setStageTab(tab) {
             ? "quality"
             : tab === "cardnews"
               ? "cardnews"
-              : tab === "single-image"
-                ? "single-image"
-                : tab === "scheduler"
-                  ? "scheduler"
-                  : "blog";
+              : tab === "shorts"
+                ? "shorts"
+                : tab === "single-image"
+                  ? "single-image"
+                  : tab === "scheduler"
+                    ? "scheduler"
+                    : "blog";
   state.stageTab = normalized;
   if (els.workspaceBody) {
     els.workspaceBody.dataset.studioMode = normalized;
@@ -4245,6 +4364,7 @@ function setStageTab(tab) {
   const isQuality = normalized === "quality";
   const isBiz = normalized === "business";
   const isCard = normalized === "cardnews";
+  const isShorts = normalized === "shorts";
   const isSingleImage = normalized === "single-image";
   const isScheduler = normalized === "scheduler";
 
@@ -4254,16 +4374,19 @@ function setStageTab(tab) {
   els.qualityView?.classList.toggle("hidden", !isQuality);
   els.businessView?.classList.toggle("hidden", !isBiz);
   els.cardnewsView?.classList.toggle("hidden", !isCard);
+  els.shortsView?.classList.toggle("hidden", !isShorts);
   els.singleImageView?.classList.toggle("hidden", !isSingleImage);
   els.schedulerView?.classList.toggle("hidden", !isScheduler);
-  els.blogSidebarPane?.classList.toggle("hidden", isCard);
+  els.blogSidebarPane?.classList.toggle("hidden", isCard || isShorts);
   els.cardnewsSidebarPane?.classList.toggle("hidden", !isCard);
+  els.shortsSidebarPane?.classList.toggle("hidden", !isShorts);
 
   els.navStudioAgent?.classList.toggle("active", isAgent);
   els.navStudioBlog?.classList.toggle("active", isBlog);
   els.navStudioTrend?.classList.toggle("active", isTrend);
   els.navStudioQuality?.classList.toggle("active", isQuality);
   els.navStudioCardnews?.classList.toggle("active", isCard);
+  els.navStudioShorts?.classList.toggle("active", isShorts);
   els.navStudioSingleImage?.classList.toggle("active", isSingleImage);
   els.businessTabBtn?.classList.toggle("active", isBiz);
   els.navStudioScheduler?.classList.toggle("active", isScheduler);
@@ -4282,11 +4405,13 @@ function setStageTab(tab) {
             ? "콘텐츠 품질 · 성과"
             : isCard
               ? "카드뉴스 스튜디오"
-              : isSingleImage
-                ? "단일 이미지 생성"
-                : isScheduler
-                  ? "자동 스케줄러"
-                  : "블로그 스튜디오";
+              : isShorts
+                ? "쇼츠 영상 스튜디오 (Kie.ai)"
+                : isSingleImage
+                  ? "단일 이미지 생성"
+                  : isScheduler
+                    ? "자동 스케줄러"
+                    : "블로그 스튜디오";
   }
 
   if (isBiz) {
@@ -4305,6 +4430,9 @@ function setStageTab(tab) {
   }
   if (isCard) {
     window.CardNewsStudio?.onActivate();
+  }
+  if (isShorts) {
+    window.ShortsStudio?.onActivate?.();
   }
   if (isSingleImage) {
     window.SingleImageStudio?.onActivate();
@@ -4607,81 +4735,187 @@ function selectBusinessForEdit(id) {
 async function renderBusinessProfileSection() {
   const bizId = state.editingBusinessId;
   const hasSavedBiz = Boolean(bizId);
-  if (els.bizOpenNaverLoginBtn) els.bizOpenNaverLoginBtn.disabled = !hasSavedBiz;
-  if (els.bizOpenTistoryLoginBtn) els.bizOpenTistoryLoginBtn.disabled = !hasSavedBiz;
-  if (els.bizCheckLoginBtn) els.bizCheckLoginBtn.disabled = !hasSavedBiz;
   if (els.bizExtraProfilePlatform) els.bizExtraProfilePlatform.disabled = !hasSavedBiz;
   if (els.bizExtraProfileLabel) els.bizExtraProfileLabel.disabled = !hasSavedBiz;
+  if (els.bizExtraProfileNote) els.bizExtraProfileNote.disabled = !hasSavedBiz;
   if (els.bizAddExtraProfileBtn) els.bizAddExtraProfileBtn.disabled = !hasSavedBiz;
 
+  const board = els.bizBrowserProfilesBoard;
+  if (!board) return;
+
   if (!hasSavedBiz) {
-    if (els.bizProfileDirText) {
-      els.bizProfileDirText.textContent = "업체를 먼저 저장하면 전용 Chrome 프로필 폴더가 생성됩니다.";
-    }
-    if (els.bizProfileAuthSummary) els.bizProfileAuthSummary.textContent = "";
-    if (els.bizExtraProfilesList) {
-      els.bizExtraProfilesList.innerHTML = "";
-      const hint = document.createElement("div");
-      hint.className = "muted";
-      hint.textContent = "업체를 저장한 뒤 추가 계정 프로필을 등록할 수 있습니다.";
-      els.bizExtraProfilesList.appendChild(hint);
-    }
+    board.innerHTML = `<div class="muted">업체를 먼저 저장하면 업체 전용 브라우저 프로필 관리 카드가 생성됩니다.</div>`;
     return;
   }
 
-  const key = getProfileKey(bizId);
-  const auth = state.authByProfile[key] || emptyAuthPair();
-  if (els.bizProfileAuthSummary) {
-    const parts = PLATFORMS.map((p) => {
-      const a = auth[p.id];
-      if (!a || a.status === "neutral") return `${p.label}: 미확인`;
-      if (a.status === "loading") return `${p.label}: 확인 중...`;
-      if (a.status === "ok") return `${p.label}: ${a.account || "로그인됨"}`;
-      return `${p.label}: 로그인 필요`;
-    });
-    els.bizProfileAuthSummary.textContent = parts.join(" · ");
-  }
-
-  if (els.bizExtraProfilesList) {
-    els.bizExtraProfilesList.innerHTML = "";
-    const extras = getExtraProfilesFor(bizId);
-    if (extras.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "muted";
-      empty.textContent = "등록된 추가 계정 프로필이 없습니다.";
-      els.bizExtraProfilesList.appendChild(empty);
-    } else {
-      for (const prof of extras) {
-        const meta = getPlatformMeta(prof.platform);
-        const item = document.createElement("div");
-        item.className = "biz-extra-profile-item";
-
-        const info = document.createElement("div");
-        info.className = "biz-extra-profile-info";
-        const mark = document.createElement("span");
-        mark.className = `platform-mark platform-mark-${prof.platform}`;
-        mark.textContent = meta.badge;
-        const nameEl = document.createElement("strong");
-        nameEl.textContent = prof.label;
-        const controls = buildExtraProfileActionControls(bizId, prof, prof.platform);
-        info.append(mark, nameEl, controls.badge);
-
-        const acts = document.createElement("div");
-        acts.className = "biz-extra-profile-actions";
-        acts.append(controls.loginBtn, controls.checkBtn, controls.delBtn);
-
-        item.append(info, acts);
-        els.bizExtraProfilesList.appendChild(item);
-      }
-    }
-  }
-
+  let profiles = [];
   try {
-    const info = await invoke("get_browser_profile_info", { businessId: bizId, profileId: null });
-    if (state.editingBusinessId === bizId && els.bizProfileDirText && info?.profile_dir) {
-      els.bizProfileDirText.textContent = info.profile_dir;
+    profiles = await invoke("list_business_browser_profiles", { businessId: bizId });
+  } catch (_) {
+    profiles = [];
+  }
+  if (state.editingBusinessId !== bizId) return;
+
+  board.innerHTML = "";
+  for (const prof of profiles) {
+    const card = document.createElement("div");
+    card.className = `biz-profile-card${prof.is_default ? " is-default" : ""}`;
+
+    const scopeLabel =
+      prof.is_default
+        ? "업체 기본"
+        : prof.platform === "all"
+          ? "범용 (전체)"
+          : ALL_UPLOAD_PLATFORMS.find((p) => p.id === prof.platform)?.short || prof.platform;
+
+    const head = document.createElement("div");
+    head.className = "biz-profile-card-head";
+    head.innerHTML = `
+      <div class="biz-profile-card-title-wrap">
+        <strong class="biz-profile-card-title"></strong>
+        <span class="pill ${prof.is_default ? "pill-accent" : "pill-neutral"}">${scopeLabel}</span>
+        <span class="pill ${prof.exists ? "pill-ok" : "pill-neutral"}">${prof.exists ? "세션 폴더 있음" : "미초기화"}</span>
+      </div>
+      <div class="row-actions">
+        <button type="button" class="btn btn-secondary btn-sm biz-prof-open-chrome">Chrome 열기</button>
+        <button type="button" class="btn btn-ghost btn-sm biz-prof-open-dir">폴더</button>
+        ${prof.is_default ? "" : `<button type="button" class="btn btn-danger-soft btn-sm biz-prof-del">삭제</button>`}
+      </div>
+    `;
+    head.querySelector(".biz-profile-card-title").textContent = prof.label;
+
+    head.querySelector(".biz-prof-open-chrome")?.addEventListener("click", async () => {
+      try {
+        const msg = await invoke("open_browser_profile_window", {
+          businessId: bizId,
+          profileId: prof.profile_id || null,
+          url: null,
+        });
+        showToast(msg || "전용 Chrome 창을 열었습니다.");
+        setTimeout(() => void renderBusinessProfileSection(), 1200);
+      } catch (err) {
+        presentParsedError(err, "Chrome 프로필 열기 실패");
+      }
+    });
+
+    head.querySelector(".biz-prof-open-dir")?.addEventListener("click", () => {
+      if (prof.profile_dir) {
+        void invoke("open_folder_path", { path: prof.profile_dir }).catch((err) =>
+          presentParsedError(err, "프로필 폴더 열기 실패")
+        );
+      }
+    });
+
+    if (!prof.is_default && prof.profile_id) {
+      head.querySelector(".biz-prof-del")?.addEventListener("click", async () => {
+        if (!confirm(`'${prof.label}' 브라우저 프로필과 로그인 세션을 삭제할까요?`)) return;
+        try {
+          await removeExtraProfile(bizId, prof.profile_id);
+          window.CardNewsStudio?.onSharedStateChanged?.();
+          window.ShortsStudio?.onSharedStateChanged?.();
+        } catch (err) {
+          presentParsedError(err, "브라우저 프로필 삭제 실패");
+        }
+      });
     }
-  } catch (_) {}
+
+    card.appendChild(head);
+
+    if (prof.note) {
+      const noteEl = document.createElement("div");
+      noteEl.className = "hint";
+      noteEl.textContent = prof.note;
+      card.appendChild(noteEl);
+    }
+
+    const pathEl = document.createElement("div");
+    pathEl.className = "path-box biz-profile-path";
+    pathEl.textContent = prof.profile_dir || "";
+    card.appendChild(pathEl);
+
+    // 8-platform quick login + check matrix inside this Chrome profile
+    const platWrap = document.createElement("div");
+    platWrap.className = "biz-profile-plat-chips";
+    const visiblePlats =
+      prof.is_default || prof.platform === "all"
+        ? ALL_UPLOAD_PLATFORMS
+        : ALL_UPLOAD_PLATFORMS.filter((p) => p.id === prof.platform);
+
+    for (const plat of visiblePlats) {
+      const chip = document.createElement("div");
+      chip.className = "biz-plat-chip";
+      const knownAcct =
+        (prof.accounts && prof.accounts[plat.id]) ||
+        (!prof.is_default && prof.platform === plat.id ? prof.account : null) ||
+        getAuthForProfile(bizId, prof.profile_id || null, plat.id)?.account ||
+        "";
+
+      const loginBtn = document.createElement("button");
+      loginBtn.type = "button";
+      loginBtn.className = "biz-plat-chip-login";
+      loginBtn.title = `이 브라우저 프로필로 ${plat.label} 로그인 창 열기`;
+      loginBtn.textContent = knownAcct ? `${plat.short} (${knownAcct})` : plat.short;
+      loginBtn.onclick = () =>
+        void triggerPlatformLogin(plat.id, bizId, prof.profile_id || null);
+
+      const chkBtn = document.createElement("button");
+      chkBtn.type = "button";
+      chkBtn.className = "biz-plat-chip-check";
+      chkBtn.title = `${plat.label} 로그인 상태 확인`;
+      chkBtn.textContent = "확인";
+      chkBtn.onclick = async () => {
+        chkBtn.disabled = true;
+        chkBtn.textContent = "...";
+        try {
+          const st = await invoke("check_platform_login", {
+            platform: plat.id,
+            businessId: bizId,
+            profileId: prof.profile_id || null,
+          });
+          if (st?.logged_in) {
+            chip.classList.add("is-ok");
+            chip.classList.remove("is-warn");
+            loginBtn.textContent = st.account ? `${plat.short} (${st.account})` : `${plat.short} ✓`;
+            chkBtn.textContent = "✓";
+            // Persist detected account on extra profile
+            if (!prof.is_default && prof.profile_id && st.account) {
+              const bizObj = state.businesses.find((b) => b.id === bizId);
+              if (bizObj) {
+                const nextExtras = (bizObj.extra_profiles || []).map((ep) =>
+                  ep.id === prof.profile_id
+                    ? {
+                        ...ep,
+                        account: ep.platform === plat.id ? st.account : ep.account,
+                        accounts: { ...(ep.accounts || {}), [plat.id]: st.account },
+                      }
+                    : ep
+                );
+                const savedBiz = await invoke("upsert_business", {
+                  profile: { ...bizObj, extra_profiles: nextExtras, updated_at: Date.now() },
+                });
+                const bIdx = state.businesses.findIndex((b) => b.id === savedBiz.id);
+                if (bIdx >= 0) state.businesses[bIdx] = savedBiz;
+              }
+            }
+          } else {
+            chip.classList.add("is-warn");
+            chip.classList.remove("is-ok");
+            chkBtn.textContent = "필요";
+          }
+        } catch (_) {
+          chkBtn.textContent = "오류";
+        } finally {
+          chkBtn.disabled = false;
+        }
+      };
+
+      chip.append(loginBtn, chkBtn);
+      platWrap.appendChild(chip);
+    }
+
+    card.appendChild(platWrap);
+    board.appendChild(card);
+  }
 }
 
 function renderBusinessPresetsSection(selectedDefaultId = undefined) {
@@ -5044,7 +5278,7 @@ function closeSettingsModal() {
   }, { offsetY: 10 });
 }
 
-function openSettingsModal({ focusModel = false, focusNaverTrend = false } = {}) {
+function openSettingsModal({ focusModel = false, focusNaverTrend = false, focusKie = false } = {}) {
   if (!els.settingsModal) return;
   if (els.modelInput) {
     const savedModel = localStorage.getItem(STORAGE_KEYS.textModel);
@@ -5079,6 +5313,14 @@ function openSettingsModal({ focusModel = false, focusNaverTrend = false } = {})
   });
   if (focusModel && els.modelInput) {
     setTimeout(() => els.modelInput.focus(), 60);
+  } else if (focusKie && els.kieKeyInput) {
+    setTimeout(() => {
+      const cardEl = els.settingsKieCard || els.kieKeyInput.closest(".settings-provider-card");
+      cardEl?.scrollIntoView({ behavior: "smooth", block: "center" });
+      cardEl?.classList.add("is-highlighted");
+      setTimeout(() => cardEl?.classList.remove("is-highlighted"), 2000);
+      els.kieKeyInput.focus();
+    }, 90);
   } else if (focusNaverTrend && els.settingsNaverTrendCard) {
     setTimeout(() => {
       els.settingsNaverTrendCard.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -5161,6 +5403,7 @@ async function saveSettingsFromModal() {
     if (!nextKie) state.balances.kie = null;
 
     syncImageProviderUi({ reloadModels: true });
+    window.ShortsStudio?.onSharedStateChanged?.();
     closeSettingsModal();
     setInlineStatus(els.publishStatus, "이미지 API 설정을 저장했습니다.");
     appendLog(`이미지 API 설정 저장 완료 (활성 플랫폼: ${state.imageProvider})`);
@@ -6155,7 +6398,47 @@ async function runStartPipeline() {
           handleCancelledUi(results);
           return;
         }
-        if (parsed.code === "NAVER_LOGIN_REQUIRED" || parsed.code === "PLATFORM_LOGIN_REQUIRED") {
+        if (parsed.code === "KIE_API_KEY_REQUIRED") {
+    showAlert({
+      level: "warn",
+      title: "Kie.ai API 키가 필요합니다",
+      message: parsed.friendly,
+      detail: parsed.detail,
+      actionLabel: "Kie.ai API 키 입력하기",
+      onAction: () => openSettingsModal({ focusKie: true }),
+    });
+    return parsed;
+  }
+
+  if (
+    parsed.code === "INSTAGRAM_LOGIN_REQUIRED" ||
+    parsed.code === "FACEBOOK_LOGIN_REQUIRED" ||
+    parsed.code === "THREADS_LOGIN_REQUIRED" ||
+    parsed.code === "YOUTUBE_LOGIN_REQUIRED" ||
+    parsed.code === "TIKTOK_LOGIN_REQUIRED" ||
+    parsed.code === "NAVER_TV_LOGIN_REQUIRED"
+  ) {
+    const snsMap = {
+      INSTAGRAM_LOGIN_REQUIRED: { id: "instagram", label: "인스타그램" },
+      FACEBOOK_LOGIN_REQUIRED: { id: "facebook", label: "페이스북" },
+      THREADS_LOGIN_REQUIRED: { id: "threads", label: "쓰레드" },
+      YOUTUBE_LOGIN_REQUIRED: { id: "youtube", label: "유튜브" },
+      TIKTOK_LOGIN_REQUIRED: { id: "tiktok", label: "틱톡" },
+      NAVER_TV_LOGIN_REQUIRED: { id: "naver_tv", label: "네이버TV" },
+    };
+    const info = snsMap[parsed.code];
+    showAlert({
+      level: "warn",
+      title: `${info.label} 로그인이 필요합니다`,
+      message: parsed.friendly,
+      detail: parsed.detail,
+      actionLabel: `${info.label} 로그인 창 열기`,
+      onAction: () => triggerPlatformLogin(info.id, state.selectedBusinessId || null, null),
+    });
+    return parsed;
+  }
+
+  if (parsed.code === "NAVER_LOGIN_REQUIRED" || parsed.code === "PLATFORM_LOGIN_REQUIRED") {
           ensureAuthForProfile(state.selectedBusinessId, target.profileId || null)[target.platform].status = "warn";
           renderPlatformList();
         }
@@ -7155,6 +7438,7 @@ els.blogQualityManageBtn?.addEventListener("click", () => {
   window.QualityStudio?.openDirectives?.(state.selectedBusinessId || "", "blog");
 });
 els.navStudioCardnews?.addEventListener("click", () => setStageTab("cardnews"));
+els.navStudioShorts?.addEventListener("click", () => setStageTab("shorts"));
 els.navStudioSingleImage?.addEventListener("click", () => setStageTab("single-image"));
 els.businessTabBtn?.addEventListener("click", () => setStageTab("business"));
 els.navStudioScheduler?.addEventListener("click", () => setStageTab("scheduler"));
@@ -7213,14 +7497,16 @@ els.bizCheckLoginBtn?.addEventListener("click", () => {
 });
 const handleAddBizExtraProfile = async () => {
   if (!state.editingBusinessId) return;
-  const platId = els.bizExtraProfilePlatform?.value || "naver";
+  const platId = els.bizExtraProfilePlatform?.value || "all";
   const label = els.bizExtraProfileLabel?.value || "";
+  const note = els.bizExtraProfileNote?.value || "";
   if (els.bizAddExtraProfileBtn) els.bizAddExtraProfileBtn.disabled = true;
   try {
-    await addExtraProfile(state.editingBusinessId, platId, label);
+    await addExtraProfile(state.editingBusinessId, platId, label, note);
     if (els.bizExtraProfileLabel) els.bizExtraProfileLabel.value = "";
+    if (els.bizExtraProfileNote) els.bizExtraProfileNote.value = "";
   } catch (err) {
-    presentParsedError(err, "추가 계정 프로필 생성 실패");
+    presentParsedError(err, "브라우저 프로필 생성 실패");
   } finally {
     if (els.bizAddExtraProfileBtn) els.bizAddExtraProfileBtn.disabled = !state.editingBusinessId;
   }
@@ -7281,11 +7567,20 @@ listen("navigate-tab", (event) => {
   if (tab) setStageTab(tab);
 });
 
-listen("open-settings", () => {
+listen("open-settings", (event) => {
   if (els.onboardingView && !els.onboardingView.classList.contains("hidden")) {
     showWorkspaceView();
   }
-  openSettingsModal();
+  const target = String(event?.payload || "").trim().toLowerCase();
+  openSettingsModal({
+    focusKie: target === "kie",
+    focusNaverTrend: target === "naver" || target === "trend",
+  });
+});
+
+listen("scheduler-shorts-updated", () => {
+  window.ShortsStudio?.onSharedStateChanged?.();
+  window.SchedulerStudio?.onSharedStateChanged?.();
 });
 
 listen("scheduler-posts-updated", () => {
@@ -7457,6 +7752,19 @@ window.BlogPosterBridge = {
   getVisiblePresetsForBusiness,
   getExtraProfilesForBusiness: (businessId, platformId = null) =>
     getExtraProfilesFor(businessId || null, platformId),
+  getSelectableBrowserProfiles: (businessId, platformId = null) =>
+    getSelectableBrowserProfiles(businessId || null, platformId),
+  addExtraBrowserProfile: (businessId, platformId, label, note = "") =>
+    addExtraProfile(businessId || null, platformId || "all", label, note),
+  openBrowserProfileManager(businessId = null) {
+    setStageTab("business");
+    if (businessId && state.businesses.some((b) => b.id === businessId)) {
+      selectBusinessForEdit(businessId);
+    }
+    setTimeout(() => {
+      els.bizBrowserProfilesPanel?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 100);
+  },
   triggerPlatformLoginForBusiness: (platformId, businessId, profileId = null) =>
     triggerPlatformLogin(platformId, businessId || null, profileId || null),
   getCardNewsConfig: () => window.CardNewsStudio?.getConfig?.() || { modes: [], specs: [] },
@@ -7484,6 +7792,23 @@ window.BlogPosterBridge = {
   openSchedulerWithTrendReport(reportId, targetAction = "blog_auto") {
     setStageTab("scheduler");
     void window.SchedulerStudio?.createWorkflowFromTrendReport?.(reportId, targetAction);
+  },
+  getImageSettings: () => state.imageSettings,
+  async saveKieApiKeyQuick(rawKey) {
+    const clean = String(rawKey || "").trim();
+    if (!clean) throw new Error("INVALID_INPUT|Kie.ai API 키를 입력해 주세요.");
+    const nextSettings = {
+      ...state.imageSettings,
+      kie_api_key: clean,
+    };
+    const saved = await invoke("save_image_settings", { settings: nextSettings });
+    state.imageSettings = saved;
+    syncImageProviderUi({ reloadModels: false });
+    window.ShortsStudio?.onSharedStateChanged?.();
+    window.SchedulerStudio?.onSharedStateChanged?.();
+    void refreshProviderBalance("kie", { apiKeyOverride: clean, silent: true });
+    showToast("Kie.ai API 키를 저장했습니다.");
+    return saved;
   },
   getSavedPosts: () => state.posts,
   getBusinesses: () => state.businesses,

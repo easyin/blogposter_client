@@ -10,6 +10,7 @@ pub mod image_gen;
 pub mod platforms;
 pub mod quality;
 pub mod scheduler;
+pub mod shorts;
 pub mod trend;
 
 use cdp::ChromeManager;
@@ -215,6 +216,111 @@ pub struct BrowserProfileInfo {
     pub exists: bool,
     pub business_id: Option<String>,
     pub profile_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BusinessBrowserProfileSummary {
+    pub profile_id: Option<String>,
+    pub is_default: bool,
+    pub platform: String,
+    pub label: String,
+    pub note: String,
+    pub account: Option<String>,
+    pub accounts: HashMap<String, String>,
+    pub profile_dir: String,
+    pub exists: bool,
+}
+
+#[tauri::command]
+async fn list_business_browser_profiles(
+    business_id: Option<String>,
+) -> Result<Vec<BusinessBrowserProfileSummary>, String> {
+    tokio::task::spawn_blocking(move || {
+        let cleaned_biz = business_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let biz = cleaned_biz.as_deref().and_then(|bid| {
+            business::load_businesses_from(&env_check::businesses_file_path())
+                .ok()
+                .and_then(|list| list.into_iter().find(|b| b.id == bid))
+        });
+
+        let default_dir = env_check::profile_dir_for(cleaned_biz.as_deref(), None);
+        let default_label = match &biz {
+            Some(b) => format!("{} 기본 프로필", b.name.trim()),
+            None => "공용 기본 프로필".to_string(),
+        };
+
+        let mut out = vec![BusinessBrowserProfileSummary {
+            profile_id: None,
+            is_default: true,
+            platform: "all".to_string(),
+            label: default_label,
+            note: "이 업체의 기본 전용 Chrome 프로필".to_string(),
+            account: None,
+            accounts: HashMap::new(),
+            profile_dir: default_dir.to_string_lossy().to_string(),
+            exists: default_dir.exists(),
+        }];
+
+        if let Some(b) = biz {
+            for ep in b.extra_profiles {
+                let dir = env_check::profile_dir_for(Some(&b.id), Some(&ep.id));
+                out.push(BusinessBrowserProfileSummary {
+                    profile_id: Some(ep.id),
+                    is_default: false,
+                    platform: ep.platform,
+                    label: ep.label,
+                    note: ep.note,
+                    account: ep.account,
+                    accounts: ep.accounts,
+                    profile_dir: dir.to_string_lossy().to_string(),
+                    exists: dir.exists(),
+                });
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("브라우저 프로필 목록 조회 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn open_browser_profile_window(
+    state: State<'_, AppState>,
+    business_id: Option<String>,
+    profile_id: Option<String>,
+    url: Option<String>,
+) -> Result<String, String> {
+    let target_url = url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(validate_external_url)
+        .transpose()?
+        .unwrap_or_else(|| "https://www.google.com/".to_string());
+    let env = check_env_async().await?;
+    let chrome_path = env
+        .chrome
+        .path
+        .ok_or_else(|| "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다.".to_string())?;
+    let profile_dir = env_check::profile_dir_for(business_id.as_deref(), profile_id.as_deref());
+
+    let mut mgr = state.chrome.lock().await;
+    let ensured = mgr
+        .ensure_running(&chrome_path, &profile_dir, Some(&target_url))
+        .await?;
+    if !ensured.newly_launched {
+        if let Ok(tab) = cdp::new_tab(ensured.port, &target_url).await {
+            let _ = cdp::activate_tab(ensured.port, &tab.id).await;
+        }
+    }
+    Ok(format!(
+        "전용 Chrome 프로필을 열었습니다 ({}).",
+        profile_dir.to_string_lossy()
+    ))
 }
 
 #[tauri::command]
@@ -1409,6 +1515,612 @@ async fn read_image_data_url(path: String) -> Result<String, String> {
     .map_err(|e| format!("이미지 불러오기 작업 실패: {}", e))?
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishCardNewsSnsResponse {
+    pub deck: cardnews::CardNewsDeck,
+    pub outcomes: Vec<platforms::sns::SnsPlatformPublishOutcome>,
+    pub success_count: usize,
+}
+
+pub(crate) async fn publish_cardnews_sns_targets_internal(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    deck_id: &str,
+    raw_targets: &[platforms::sns::SnsUploadTarget],
+    business_id: Option<&str>,
+    caption_override: Option<&str>,
+) -> Result<PublishCardNewsSnsResponse, String> {
+    let mut targets: Vec<platforms::sns::SnsUploadTarget> = Vec::new();
+    for t in raw_targets {
+        let Some(norm_plat) = platforms::sns::normalize_sns_platform(&t.platform) else {
+            continue;
+        };
+        let prof = t
+            .profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let turl = t
+            .target_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if !targets
+            .iter()
+            .any(|x| x.platform == norm_plat && x.profile_id == prof && x.target_url == turl)
+        {
+            targets.push(platforms::sns::SnsUploadTarget {
+                platform: norm_plat.to_string(),
+                profile_id: prof,
+                target_url: turl,
+                visibility: t.visibility.clone(),
+            });
+        }
+    }
+    if targets.is_empty() {
+        return Err(
+            "INVALID_INPUT|업로드할 SNS 플랫폼(인스타그램·페이스북·쓰레드) 대상을 1개 이상 선택해 주세요."
+                .to_string(),
+        );
+    }
+
+    let decks_path = env_check::cardnews_decks_file_path();
+    let deck_id_owned = deck_id.trim().to_string();
+    let decks = tokio::task::spawn_blocking(move || cardnews::load_decks_from(&decks_path))
+        .await
+        .map_err(|e| format!("카드뉴스 불러오기 실패: {}", e))??;
+    let mut deck = decks
+        .into_iter()
+        .find(|d| d.id == deck_id_owned)
+        .ok_or_else(|| "업로드할 카드뉴스 덱을 찾을 수 없습니다.".to_string())?;
+
+    let slide_images = cardnews::collect_deck_slide_image_paths(&deck);
+    if slide_images.is_empty() {
+        return Err(
+            "INVALID_INPUT|생성된 카드뉴스 슬라이드 이미지가 없습니다. 먼저 이미지를 생성해 주세요."
+                .to_string(),
+        );
+    }
+
+    let caption = caption_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| cardnews::format_deck_caption_with_hashtags(&deck));
+
+    let env = check_env_async().await?;
+    let chrome_path = env.chrome.path.ok_or_else(|| {
+        "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다. 설치 가이드에 따라 Chrome을 설치해 주세요."
+            .to_string()
+    })?;
+
+    let eff_biz: Option<String> = business_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            deck.business_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string);
+
+    let sns_post = platforms::sns::SnsCardNewsPost {
+        title: deck.title.clone(),
+        caption,
+        images: slide_images,
+    };
+
+    let mut outcomes = Vec::new();
+    let mut success_count = 0usize;
+
+    for target in targets {
+        let plat = target.platform;
+        let chosen_prof = target.profile_id;
+        let display = platforms::sns::sns_display_name(&plat).to_string();
+        let profile_dir = env_check::profile_dir_for(eff_biz.as_deref(), chosen_prof.as_deref());
+        let port = {
+            let mut mgr = state.chrome.lock().await;
+            mgr.ensure_running(&chrome_path, &profile_dir, None)
+                .await?
+                .port
+        };
+
+        let opts = platforms::sns::SnsPublishOptions {
+            target_url: if plat == "facebook" {
+                target.target_url.clone()
+            } else {
+                None
+            },
+        };
+
+        let app_handle = app.clone();
+        let prefix = format!("[{}] ", display);
+        let on_progress: ProgressFn = Box::new(move |msg: &str| {
+            let _ = app_handle.emit("sns-upload-progress", format!("{}{}", prefix, msg));
+        });
+
+        match platforms::sns::publish_sns_cardnews(&plat, port, &sns_post, &opts, &on_progress).await
+        {
+            Ok(res) => {
+                success_count += 1;
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let record = cardnews::CardNewsUploadRecord {
+                    platform: plat.clone(),
+                    profile_id: chosen_prof.clone(),
+                    account: None,
+                    target_url: opts.target_url.clone(),
+                    post_url: res.url.clone(),
+                    uploaded_at: now_ms,
+                };
+                let decks_path_rec = env_check::cardnews_decks_file_path();
+                let did_rec = deck.id.clone();
+                if let Ok(Ok(updated_deck)) = tokio::task::spawn_blocking(move || {
+                    cardnews::record_deck_upload_in(&decks_path_rec, &did_rec, record)
+                })
+                .await
+                {
+                    deck = updated_deck;
+                }
+                outcomes.push(platforms::sns::SnsPlatformPublishOutcome {
+                    platform: plat,
+                    display_name: display,
+                    ok: true,
+                    url: res.url,
+                    message: res.message,
+                    images_uploaded: res.images_uploaded,
+                    profile_id: chosen_prof,
+                });
+            }
+            Err(err) => {
+                outcomes.push(platforms::sns::SnsPlatformPublishOutcome {
+                    platform: plat,
+                    display_name: display,
+                    ok: false,
+                    url: None,
+                    message: err,
+                    images_uploaded: 0,
+                    profile_id: chosen_prof,
+                });
+            }
+        }
+    }
+
+    Ok(PublishCardNewsSnsResponse {
+        deck,
+        outcomes,
+        success_count,
+    })
+}
+
+pub(crate) async fn publish_cardnews_sns_internal(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    deck_id: &str,
+    raw_platforms: &[String],
+    business_id: Option<&str>,
+    default_profile_id: Option<&str>,
+    profile_ids_by_platform: Option<&HashMap<String, String>>,
+    facebook_page_url: Option<&str>,
+    caption_override: Option<&str>,
+) -> Result<PublishCardNewsSnsResponse, String> {
+    let target_platforms = platforms::sns::normalize_sns_platforms_list(raw_platforms);
+    let targets: Vec<platforms::sns::SnsUploadTarget> = target_platforms
+        .into_iter()
+        .map(|plat| {
+            let chosen_prof = profile_ids_by_platform
+                .and_then(|m| m.get(&plat))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    default_profile_id
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                });
+            platforms::sns::SnsUploadTarget {
+                target_url: if plat == "facebook" {
+                    facebook_page_url
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                } else {
+                    None
+                },
+                platform: plat,
+                profile_id: chosen_prof,
+                visibility: None,
+            }
+        })
+        .collect();
+
+    publish_cardnews_sns_targets_internal(app, state, deck_id, &targets, business_id, caption_override)
+        .await
+}
+
+#[tauri::command]
+async fn set_cardnews_confirmed(
+    deck_id: String,
+    confirmed: bool,
+) -> Result<cardnews::CardNewsDeck, String> {
+    tokio::task::spawn_blocking(move || {
+        cardnews::set_deck_confirmed_in(&env_check::cardnews_decks_file_path(), &deck_id, confirmed)
+    })
+    .await
+    .map_err(|e| format!("카드뉴스 승인 상태 변경 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn publish_cardnews_sns(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    deck_id: String,
+    platforms: Option<Vec<String>>,
+    targets: Option<Vec<platforms::sns::SnsUploadTarget>>,
+    business_id: Option<String>,
+    profile_id: Option<String>,
+    profile_ids_by_platform: Option<HashMap<String, String>>,
+    facebook_page_url: Option<String>,
+    caption_override: Option<String>,
+) -> Result<PublishCardNewsSnsResponse, String> {
+    if let Some(explicit_targets) = targets.filter(|t| !t.is_empty()) {
+        run_cancellable(
+            &state.cancel_gen,
+            publish_cardnews_sns_targets_internal(
+                &app,
+                &state,
+                &deck_id,
+                &explicit_targets,
+                business_id.as_deref(),
+                caption_override.as_deref(),
+            ),
+        )
+        .await
+    } else {
+        let plats = platforms.unwrap_or_default();
+        run_cancellable(
+            &state.cancel_gen,
+            publish_cardnews_sns_internal(
+                &app,
+                &state,
+                &deck_id,
+                &plats,
+                business_id.as_deref(),
+                profile_id.as_deref(),
+                profile_ids_by_platform.as_ref(),
+                facebook_page_url.as_deref(),
+                caption_override.as_deref(),
+            ),
+        )
+        .await
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishShortsVideoResponse {
+    pub project: shorts::ShortsProject,
+    pub outcomes: Vec<platforms::sns::SnsPlatformPublishOutcome>,
+    pub success_count: usize,
+}
+
+pub(crate) async fn publish_shorts_video_targets_internal(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    project_id: &str,
+    raw_targets: &[platforms::sns::SnsUploadTarget],
+    business_id: Option<&str>,
+    scene_index: Option<usize>,
+    title_override: Option<&str>,
+    caption_override: Option<&str>,
+) -> Result<PublishShortsVideoResponse, String> {
+    let targets = platforms::video_sns::normalize_video_targets(raw_targets);
+    if targets.is_empty() {
+        return Err(
+            "INVALID_INPUT|업로드할 영상 플랫폼(유튜브·틱톡·인스타그램·쓰레드·네이버TV)을 1개 이상 선택해 주세요."
+                .to_string(),
+        );
+    }
+
+    let proj_path = env_check::shorts_projects_file_path();
+    let pid_owned = project_id.trim().to_string();
+    let list = tokio::task::spawn_blocking(move || shorts::load_shorts_projects_from(&proj_path))
+        .await
+        .map_err(|e| format!("쇼츠 프로젝트 조회 실패: {}", e))??;
+    let mut project = list
+        .into_iter()
+        .find(|p| p.id == pid_owned)
+        .ok_or_else(|| "업로드할 쇼츠 프로젝트를 찾을 수 없습니다.".to_string())?;
+
+    let video_path = scene_index
+        .and_then(|idx| project.scenes.get(idx))
+        .and_then(|s| s.video_path.as_deref())
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && Path::new(p).is_file())
+        .map(str::to_string)
+        .or_else(|| shorts::collect_shorts_video_paths(&project).into_iter().next())
+        .ok_or_else(|| {
+            "INVALID_INPUT|업로드할 생성 완료된 MP4 영상이 없습니다. 먼저 Kie.ai로 영상을 생성해 주세요."
+                .to_string()
+        })?;
+
+    let title = title_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| project.title.clone());
+    let caption = caption_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| shorts::format_shorts_caption_with_hashtags(&project));
+
+    let env = check_env_async().await?;
+    let chrome_path = env.chrome.path.ok_or_else(|| {
+        "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다. 설치 가이드에 따라 Chrome을 설치해 주세요."
+            .to_string()
+    })?;
+
+    let eff_biz: Option<String> = business_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            project
+                .business_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string);
+
+    let vpost = platforms::video_sns::ShortsVideoPost {
+        title,
+        caption,
+        tags: project.hashtags.clone(),
+        video_path,
+    };
+
+    let mut outcomes = Vec::new();
+    let mut success_count = 0usize;
+
+    for target in targets {
+        let plat = target.platform;
+        let chosen_prof = target.profile_id;
+        let display = platforms::video_sns::video_platform_display_name(&plat).to_string();
+        let profile_dir = env_check::profile_dir_for(eff_biz.as_deref(), chosen_prof.as_deref());
+        let port = {
+            let mut mgr = state.chrome.lock().await;
+            mgr.ensure_running(&chrome_path, &profile_dir, None)
+                .await?
+                .port
+        };
+
+        let opts = platforms::video_sns::VideoPublishOptions {
+            visibility: target.visibility.clone(),
+            target_url: target.target_url.clone(),
+        };
+
+        let app_handle = app.clone();
+        let prefix = format!("[{}] ", display);
+        let on_progress: ProgressFn = Box::new(move |msg: &str| {
+            let _ = app_handle.emit("video-upload-progress", format!("{}{}", prefix, msg));
+        });
+
+        let res = platforms::video_sns::publish_video_to_platform(
+            &plat,
+            port,
+            &vpost,
+            &opts,
+            &on_progress,
+        )
+        .await;
+
+        if let Ok(ref pub_res) = res {
+            success_count += 1;
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let rec = shorts::ShortsUploadRecord {
+                platform: plat.clone(),
+                profile_id: chosen_prof.clone(),
+                account: None,
+                video_url: pub_res.url.clone(),
+                uploaded_at: now_ms,
+            };
+            let proj_path_rec = env_check::shorts_projects_file_path();
+            let pid_rec = project.id.clone();
+            if let Ok(Ok(updated_proj)) = tokio::task::spawn_blocking(move || {
+                shorts::record_shorts_upload_in(&proj_path_rec, &pid_rec, rec)
+            })
+            .await
+            {
+                project = updated_proj;
+            }
+        }
+        outcomes.push(platforms::video_sns::make_video_outcome(
+            plat,
+            chosen_prof,
+            res,
+        ));
+    }
+
+    Ok(PublishShortsVideoResponse {
+        project,
+        outcomes,
+        success_count,
+    })
+}
+
+#[tauri::command]
+async fn set_shorts_confirmed(
+    project_id: String,
+    confirmed: bool,
+) -> Result<shorts::ShortsProject, String> {
+    tokio::task::spawn_blocking(move || {
+        shorts::set_shorts_confirmed_in(
+            &env_check::shorts_projects_file_path(),
+            &project_id,
+            confirmed,
+        )
+    })
+    .await
+    .map_err(|e| format!("쇼츠 승인 상태 변경 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn publish_shorts_video(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    targets: Vec<platforms::sns::SnsUploadTarget>,
+    business_id: Option<String>,
+    scene_index: Option<usize>,
+    title_override: Option<String>,
+    caption_override: Option<String>,
+) -> Result<PublishShortsVideoResponse, String> {
+    run_cancellable(
+        &state.cancel_gen,
+        publish_shorts_video_targets_internal(
+            &app,
+            &state,
+            &project_id,
+            &targets,
+            business_id.as_deref(),
+            scene_index,
+            title_override.as_deref(),
+            caption_override.as_deref(),
+        ),
+    )
+    .await
+}
+
+// ---------- Shorts Video Studio Commands (Kie.ai Exclusive) ----------
+
+#[tauri::command]
+async fn list_shorts_video_models() -> Result<Vec<shorts::ShortsVideoModelInfo>, String> {
+    Ok(shorts::kie_video_models())
+}
+
+#[tauri::command]
+async fn load_shorts_projects() -> Result<Vec<shorts::ShortsProject>, String> {
+    tokio::task::spawn_blocking(|| {
+        shorts::load_shorts_projects_from(&env_check::shorts_projects_file_path())
+    })
+    .await
+    .map_err(|e| format!("쇼츠 보관함 불러오기 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn upsert_shorts_project(
+    project: shorts::ShortsProject,
+) -> Result<shorts::ShortsProject, String> {
+    tokio::task::spawn_blocking(move || {
+        shorts::upsert_shorts_project_in(&env_check::shorts_projects_file_path(), project)
+    })
+    .await
+    .map_err(|e| format!("쇼츠 프로젝트 저장 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn delete_shorts_project(id: String) -> Result<Vec<shorts::ShortsProject>, String> {
+    tokio::task::spawn_blocking(move || {
+        shorts::delete_shorts_project_in(
+            &env_check::shorts_projects_file_path(),
+            &env_check::shorts_videos_dir(),
+            &id,
+        )
+    })
+    .await
+    .map_err(|e| format!("쇼츠 프로젝트 삭제 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn plan_shorts_project(
+    state: State<'_, AppState>,
+    req: shorts::PlanShortsRequest,
+) -> Result<shorts::ShortsProject, String> {
+    let env = check_env_async().await?;
+    let agy_path = env.ai_cli.path.ok_or_else(|| {
+        "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 설치 가이드에 따라 설치해 주세요."
+            .to_string()
+    })?;
+    let planned = run_cancellable(
+        &state.cancel_gen,
+        shorts::plan_shorts_project(&agy_path, &req),
+    )
+    .await?;
+    let saved = tokio::task::spawn_blocking(move || {
+        shorts::upsert_shorts_project_in(&env_check::shorts_projects_file_path(), planned)
+    })
+    .await
+    .map_err(|e| format!("쇼츠 기획 저장 실패: {}", e))??;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn generate_shorts_videos(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project: shorts::ShortsProject,
+    scene_indices: Option<Vec<usize>>,
+) -> Result<shorts::ShortsProject, String> {
+    let settings = tokio::task::spawn_blocking(|| {
+        image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("API 설정 불러오기 실패: {}", e))??;
+
+    // Enforce Kie.ai API key presence upfront before starting generation.
+    shorts::require_kie_api_key(&settings)?;
+
+    let app_handle = app.clone();
+    let on_progress = move |msg: &str| {
+        let _ = app_handle.emit("shorts-progress", msg);
+    };
+
+    let generated = run_cancellable(
+        &state.cancel_gen,
+        shorts::generate_shorts_videos(
+            &project,
+            &settings,
+            scene_indices.as_deref(),
+            &on_progress,
+        ),
+    )
+    .await?;
+
+    let saved = tokio::task::spawn_blocking(move || {
+        shorts::upsert_shorts_project_in(&env_check::shorts_projects_file_path(), generated)
+    })
+    .await
+    .map_err(|e| format!("생성된 쇼츠 저장 실패: {}", e))??;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn export_shorts_project(
+    project: shorts::ShortsProject,
+    export_dir: String,
+) -> Result<shorts::ShortsExportResult, String> {
+    let dir = export_dir.trim().to_string();
+    if dir.is_empty() {
+        return Err("INVALID_INPUT|내보낼 폴더를 선택해 주세요.".to_string());
+    }
+    tokio::task::spawn_blocking(move || shorts::export_shorts_project_to(&project, Path::new(&dir)))
+        .await
+        .map_err(|e| format!("쇼츠 내보내기 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn read_video_data_url(path: String) -> Result<String, String> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("영상 경로가 비어 있습니다.".to_string());
+    }
+    tokio::task::spawn_blocking(move || shorts::read_video_file_as_data_url(Path::new(&trimmed)))
+        .await
+        .map_err(|e| format!("영상 불러오기 작업 실패: {}", e))?
+}
+
 #[tauri::command]
 async fn pick_images(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -2597,6 +3309,8 @@ pub fn run() {
             verify_ai_auth,
             open_ai_login,
             get_browser_profile_info,
+            list_business_browser_profiles,
+            open_browser_profile_window,
             delete_browser_profile_dir,
             open_login_browser,
             check_platform_login,
@@ -2639,6 +3353,18 @@ pub fn run() {
             pick_export_folder,
             import_cardnews_ref_images,
             export_cardnews_files,
+            set_cardnews_confirmed,
+            publish_cardnews_sns,
+            list_shorts_video_models,
+            load_shorts_projects,
+            upsert_shorts_project,
+            delete_shorts_project,
+            plan_shorts_project,
+            generate_shorts_videos,
+            export_shorts_project,
+            set_shorts_confirmed,
+            publish_shorts_video,
+            read_video_data_url,
             open_folder_path,
             read_image_data_url,
             load_scheduler_state,

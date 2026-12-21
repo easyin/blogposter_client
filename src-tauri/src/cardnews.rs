@@ -343,6 +343,20 @@ pub struct ConsistencyReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CardNewsUploadRecord {
+    pub platform: String,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub target_url: Option<String>,
+    #[serde(default)]
+    pub post_url: Option<String>,
+    pub uploaded_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CardNewsDeck {
     pub id: String,
     pub title: String,
@@ -388,6 +402,10 @@ pub struct CardNewsDeck {
     pub parent_deck_id: Option<String>,
     #[serde(default, deserialize_with = "de_null_default")]
     pub sequel_recap: String,
+    #[serde(default)]
+    pub confirmed: bool,
+    #[serde(default)]
+    pub uploads: Vec<CardNewsUploadRecord>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -1030,6 +1048,81 @@ pub fn delete_deck_in(
         let _ = std::fs::remove_dir_all(img_dir);
     }
     Ok(decks)
+}
+
+pub fn set_deck_confirmed_in(
+    path: &Path,
+    deck_id: &str,
+    confirmed: bool,
+) -> Result<CardNewsDeck, String> {
+    let safe_id = sanitize_id(deck_id);
+    let mut decks = load_decks_from(path)?;
+    let Some(target) = decks
+        .iter_mut()
+        .find(|d| d.id == deck_id || sanitize_id(&d.id) == safe_id)
+    else {
+        return Err("카드뉴스 덱을 찾을 수 없습니다.".to_string());
+    };
+    target.confirmed = confirmed;
+    target.updated_at = now_unix_ms();
+    let updated = target.clone();
+    write_json_atomic(path, &decks, "카드뉴스 보관함")?;
+    Ok(updated)
+}
+
+pub fn record_deck_upload_in(
+    path: &Path,
+    deck_id: &str,
+    mut record: CardNewsUploadRecord,
+) -> Result<CardNewsDeck, String> {
+    let safe_id = sanitize_id(deck_id);
+    let mut decks = load_decks_from(path)?;
+    let Some(target) = decks
+        .iter_mut()
+        .find(|d| d.id == deck_id || sanitize_id(&d.id) == safe_id)
+    else {
+        return Err("카드뉴스 덱을 찾을 수 없습니다.".to_string());
+    };
+    record.platform = record.platform.trim().to_ascii_lowercase();
+    if record.uploaded_at == 0 {
+        record.uploaded_at = now_unix_ms() as i64;
+    }
+    target.uploads.push(record);
+    target.updated_at = now_unix_ms();
+    let updated = target.clone();
+    write_json_atomic(path, &decks, "카드뉴스 보관함")?;
+    Ok(updated)
+}
+
+/// Combines a deck's caption and normalized `#hashtags` into a single SNS post caption.
+pub fn format_deck_caption_with_hashtags(deck: &CardNewsDeck) -> String {
+    let body = deck.caption.trim();
+    let tags: Vec<String> = deck
+        .hashtags
+        .iter()
+        .map(|h| h.trim().trim_start_matches('#').trim())
+        .filter(|h| !h.is_empty())
+        .map(|h| format!("#{}", h.replace(' ', "")))
+        .collect();
+    match (body.is_empty(), tags.is_empty()) {
+        (true, true) => deck.title.trim().to_string(),
+        (false, true) => body.to_string(),
+        (true, false) => tags.join(" "),
+        (false, false) => format!("{}\n\n{}", body, tags.join(" ")),
+    }
+}
+
+/// Collects existing generated slide image file paths in slide index order.
+pub fn collect_deck_slide_image_paths(deck: &CardNewsDeck) -> Vec<String> {
+    let mut slides: Vec<&CardSlide> = deck.slides.iter().collect();
+    slides.sort_by_key(|s| s.index);
+    slides
+        .into_iter()
+        .filter_map(|s| s.image_path.as_deref())
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && Path::new(p).is_file())
+        .map(str::to_string)
+        .collect()
 }
 
 // ---------- Narrative Planning & Anti-Clone Prompt Architecture ----------
@@ -4898,6 +4991,8 @@ mod tests {
             total_parts: None,
             parent_deck_id: None,
             sequel_recap: String::new(),
+            confirmed: false,
+            uploads: Vec::new(),
             created_at: 100,
             updated_at: 100,
         };
@@ -5839,6 +5934,8 @@ mod tests {
             total_parts: None,
             parent_deck_id: None,
             sequel_recap: String::new(),
+            confirmed: false,
+            uploads: Vec::new(),
             created_at: now_unix_ms(),
             updated_at: now_unix_ms(),
         };
@@ -6116,6 +6213,8 @@ mod tests {
             total_parts: None,
             parent_deck_id: None,
             sequel_recap: String::new(),
+            confirmed: false,
+            uploads: Vec::new(),
             created_at: 100,
             updated_at: 100,
         };
@@ -6355,6 +6454,8 @@ mod tests {
             total_parts: None,
             parent_deck_id: None,
             sequel_recap: String::new(),
+            confirmed: false,
+            uploads: Vec::new(),
             created_at: 100,
             updated_at: 100,
         };
@@ -6599,6 +6700,8 @@ mod tests {
             total_parts: None,
             parent_deck_id: None,
             sequel_recap: String::new(),
+            confirmed: false,
+            uploads: Vec::new(),
             created_at: 100,
             updated_at: 100,
         };

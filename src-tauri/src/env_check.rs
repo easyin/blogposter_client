@@ -162,6 +162,16 @@ pub fn cardnews_images_dir() -> PathBuf {
     app_data_dir().join("cardnews-images")
 }
 
+/// Returns the path where saved Shorts video projects are persisted.
+pub fn shorts_projects_file_path() -> PathBuf {
+    app_data_dir().join("shorts_projects.json")
+}
+
+/// Returns the directory where generated Shorts MP4 videos are stored locally.
+pub fn shorts_videos_dir() -> PathBuf {
+    app_data_dir().join("shorts-videos")
+}
+
 /// Returns the path where trend analysis API settings are persisted.
 pub fn trend_settings_file_path() -> PathBuf {
     app_data_dir().join("trend_settings.json")

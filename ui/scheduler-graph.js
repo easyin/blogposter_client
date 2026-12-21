@@ -14,6 +14,8 @@
     business: { label: "업체·프리셋", color: "#10b981" },
     prompt_data: { label: "주제·큐", color: "#f59e0b" },
     post: { label: "블로그 글", color: "#3b82f6" },
+    cardnews: { label: "카드뉴스", color: "#a855f7" },
+    shorts: { label: "쇼츠 영상", color: "#ec4899" },
   };
 
   const NODE_CATEGORIES = [
@@ -199,6 +201,38 @@
       outputs: [{ id: "post", label: "승인 글(FIFO)", type: "post" }],
       defaultData: () => ({}),
     },
+    confirmed_cardnews: {
+      type: "confirmed_cardnews",
+      category: "serve",
+      title: "승인(Confirm) 카드뉴스 대기열",
+      shortLabel: "승인 카드뉴스",
+      description: "보관함의 승인됨·미업로드 카드뉴스 순차 공급(FIFO)",
+      icon: "🎴",
+      color: "#a855f7",
+      width: 266,
+      inputs: [
+        { id: "exec", label: "실행", type: "exec" },
+        { id: "business", label: "업체 필터", type: "business" },
+      ],
+      outputs: [{ id: "cardnews", label: "승인 카드뉴스(FIFO)", type: "cardnews" }],
+      defaultData: () => ({}),
+    },
+    confirmed_shorts: {
+      type: "confirmed_shorts",
+      category: "serve",
+      title: "승인(Confirm) 쇼츠 대기열",
+      shortLabel: "승인 쇼츠",
+      description: "보관함의 승인됨·미업로드 쇼츠 영상 순차 공급(FIFO)",
+      icon: "🎞️",
+      color: "#ec4899",
+      width: 266,
+      inputs: [
+        { id: "exec", label: "실행", type: "exec" },
+        { id: "business", label: "업체 필터", type: "business" },
+      ],
+      outputs: [{ id: "shorts", label: "승인 쇼츠(FIFO)", type: "shorts" }],
+      defaultData: () => ({}),
+    },
 
     // ---- Action Nodes ----
     gen_blog: {
@@ -239,13 +273,77 @@
         { id: "business", label: "업체·프리셋", type: "business" },
         { id: "prompt_data", label: "주제·큐", type: "prompt_data" },
       ],
-      outputs: [],
+      outputs: [{ id: "cardnews", label: "생성된 카드뉴스", type: "cardnews" }],
       defaultData: () => ({
         mode_id: "info_card",
         spec_id: "ig_4_5",
         slide_count: 6,
         generate_images: true,
         image_provider: "antigravity",
+      }),
+    },
+    gen_shorts: {
+      type: "gen_shorts",
+      category: "action",
+      title: "쇼츠 영상 생성 (Kie.ai)",
+      shortLabel: "쇼츠 영상",
+      description: "AI 쇼츠 기획 + Kie.ai 전용 9:16 영상 생성·보관",
+      icon: "🎬",
+      color: "#ec4899",
+      width: 274,
+      inputs: [
+        { id: "exec", label: "실행", type: "exec" },
+        { id: "business", label: "업체·프리셋", type: "business" },
+        { id: "prompt_data", label: "주제·큐", type: "prompt_data" },
+      ],
+      outputs: [{ id: "shorts", label: "생성된 쇼츠", type: "shorts" }],
+      defaultData: () => ({
+        model: "veo3_fast",
+        aspect_ratio: "9:16",
+        duration_sec: 8,
+        scene_count: 1,
+        with_audio: true,
+      }),
+    },
+    upload_sns: {
+      type: "upload_sns",
+      category: "action",
+      title: "SNS 카드뉴스 업로드",
+      shortLabel: "SNS 업로드",
+      description: "명시적 브라우저 프로필로 인스타그램·페이스북·쓰레드 멀티 계정 업로드",
+      icon: "📱",
+      color: "#f97316",
+      width: 312,
+      inputs: [
+        { id: "exec", label: "실행", type: "exec" },
+        { id: "business", label: "업체(프로필 기준)", type: "business" },
+        { id: "cardnews", label: "업로드할 카드뉴스", type: "cardnews" },
+      ],
+      outputs: [],
+      defaultData: () => ({
+        platforms: ["instagram"],
+        profile_id: "",
+        facebook_page_url: "",
+        targets: [{ platform: "instagram", profile_id: "", target_url: "", visibility: "" }],
+      }),
+    },
+    upload_shorts: {
+      type: "upload_shorts",
+      category: "action",
+      title: "쇼츠 영상 업로드 (5개 플랫폼)",
+      shortLabel: "쇼츠 업로드",
+      description: "명시적 브라우저 프로필로 유튜브·틱톡·인스타·쓰레드·네이버TV 업로드",
+      icon: "📺",
+      color: "#db2777",
+      width: 316,
+      inputs: [
+        { id: "exec", label: "실행", type: "exec" },
+        { id: "business", label: "업체(프로필 기준)", type: "business" },
+        { id: "shorts", label: "업로드할 쇼츠", type: "shorts" },
+      ],
+      outputs: [],
+      defaultData: () => ({
+        targets: [{ platform: "youtube", profile_id: "", target_url: "", visibility: "public" }],
       }),
     },
     upload_blog: {
@@ -440,6 +538,74 @@
       return graph;
     }
 
+    if (templateId === "cardnews_sns_auto") {
+      const nTrig = createNode("trigger_weekday", 40, 40);
+      const nBiz = createNode("business", 40, 330, bizData);
+      const nPrompt = createNode("prompt_queue", 40, 670);
+      const nCn = createNode("gen_cardnews", 380, 160);
+      const nSns = createNode("upload_sns", 720, 180);
+      graph.nodes.push(nTrig, nBiz, nPrompt, nCn, nSns);
+      addEdge(graph, nTrig.id, "exec", nCn.id, "exec");
+      addEdge(graph, nBiz.id, "business", nCn.id, "business");
+      addEdge(graph, nPrompt.id, "prompt_data", nCn.id, "prompt_data");
+      addEdge(graph, nCn.id, "cardnews", nSns.id, "cardnews");
+      addEdge(graph, nBiz.id, "business", nSns.id, "business");
+      return graph;
+    }
+
+    if (templateId === "confirmed_cardnews_upload") {
+      const nTrig = createNode("trigger_interval", 40, 40, { interval_days: 1 });
+      const nBiz = createNode("business", 40, 330, bizData);
+      const nSrc = createNode("confirmed_cardnews", 380, 170);
+      const nSns = createNode("upload_sns", 720, 170);
+      graph.nodes.push(nTrig, nBiz, nSrc, nSns);
+      addEdge(graph, nTrig.id, "exec", nSrc.id, "exec");
+      addEdge(graph, nBiz.id, "business", nSrc.id, "business");
+      addEdge(graph, nBiz.id, "business", nSns.id, "business");
+      addEdge(graph, nSrc.id, "cardnews", nSns.id, "cardnews");
+      return graph;
+    }
+
+    if (templateId === "shorts_auto") {
+      const nTrig = createNode("trigger_weekday", 40, 40);
+      const nBiz = createNode("business", 40, 330, bizData);
+      const nPrompt = createNode("prompt_queue", 40, 670);
+      const nSh = createNode("gen_shorts", 390, 170);
+      graph.nodes.push(nTrig, nBiz, nPrompt, nSh);
+      addEdge(graph, nTrig.id, "exec", nSh.id, "exec");
+      addEdge(graph, nBiz.id, "business", nSh.id, "business");
+      addEdge(graph, nPrompt.id, "prompt_data", nSh.id, "prompt_data");
+      return graph;
+    }
+
+    if (templateId === "shorts_upload_auto") {
+      const nTrig = createNode("trigger_weekday", 40, 40);
+      const nBiz = createNode("business", 40, 330, bizData);
+      const nPrompt = createNode("prompt_queue", 40, 670);
+      const nSh = createNode("gen_shorts", 380, 160);
+      const nUp = createNode("upload_shorts", 720, 180);
+      graph.nodes.push(nTrig, nBiz, nPrompt, nSh, nUp);
+      addEdge(graph, nTrig.id, "exec", nSh.id, "exec");
+      addEdge(graph, nBiz.id, "business", nSh.id, "business");
+      addEdge(graph, nPrompt.id, "prompt_data", nSh.id, "prompt_data");
+      addEdge(graph, nSh.id, "shorts", nUp.id, "shorts");
+      addEdge(graph, nBiz.id, "business", nUp.id, "business");
+      return graph;
+    }
+
+    if (templateId === "confirmed_shorts_upload") {
+      const nTrig = createNode("trigger_interval", 40, 40, { interval_days: 1 });
+      const nBiz = createNode("business", 40, 330, bizData);
+      const nSrc = createNode("confirmed_shorts", 380, 170);
+      const nUp = createNode("upload_shorts", 720, 170);
+      graph.nodes.push(nTrig, nBiz, nSrc, nUp);
+      addEdge(graph, nTrig.id, "exec", nSrc.id, "exec");
+      addEdge(graph, nBiz.id, "business", nSrc.id, "business");
+      addEdge(graph, nBiz.id, "business", nUp.id, "business");
+      addEdge(graph, nSrc.id, "shorts", nUp.id, "shorts");
+      return graph;
+    }
+
     if (templateId === "confirmed_upload") {
       const nTrig = createNode("trigger_interval", 40, 40, { interval_days: 1 });
       const nBiz = createNode("business", 40, 330, bizData);
@@ -596,6 +762,82 @@
       });
   }
 
+  const CARDNEWS_SNS_PLATFORMS = new Set(["instagram", "facebook", "threads"]);
+  const VIDEO_SNS_PLATFORMS = new Set(["youtube", "tiktok", "instagram", "threads", "naver_tv"]);
+
+  function normalizeUploadTargets(rawTargets, allowedSet, { forJob = false } = {}) {
+    const out = [];
+    const seen = new Set();
+    for (const item of Array.isArray(rawTargets) ? rawTargets : []) {
+      if (!item || typeof item !== "object") continue;
+      const plat = String(item.platform || "").trim().toLowerCase();
+      if (!allowedSet.has(plat)) continue;
+      const prof = String(item.profile_id || "").trim();
+      const targetUrl = String(item.target_url || "").trim();
+      const vis = String(item.visibility || "").trim();
+      const key = `${plat}::${prof}::${targetUrl.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (forJob) {
+        out.push({
+          platform: plat,
+          profile_id: prof || null,
+          target_url: targetUrl || null,
+          visibility: vis || null,
+        });
+      } else {
+        out.push({
+          platform: plat,
+          profile_id: prof,
+          target_url: targetUrl,
+          visibility: vis,
+        });
+      }
+    }
+    return out;
+  }
+
+  function hydrateSnsUploadNodeData(cfg) {
+    const rawTargets = Array.isArray(cfg?.targets) ? cfg.targets : [];
+    const normTargets = normalizeUploadTargets(rawTargets, CARDNEWS_SNS_PLATFORMS);
+    const platforms =
+      Array.isArray(cfg?.platforms) && cfg.platforms.length
+        ? [...cfg.platforms]
+        : normTargets.length > 0
+          ? Array.from(new Set(normTargets.map((t) => t.platform)))
+          : ["instagram"];
+    const fallbackTargets =
+      normTargets.length > 0
+        ? normTargets
+        : platforms
+            .filter((p) => CARDNEWS_SNS_PLATFORMS.has(String(p || "").toLowerCase()))
+            .map((p) => ({
+              platform: String(p).toLowerCase(),
+              profile_id: String(cfg?.profile_ids?.[p] || cfg?.profile_id || "").trim(),
+              target_url: String(p).toLowerCase() === "facebook" ? String(cfg?.facebook_page_url || "").trim() : "",
+              visibility: "",
+            }));
+    return {
+      platforms,
+      profile_id: cfg?.profile_id || "",
+      facebook_page_url: cfg?.facebook_page_url || "",
+      targets:
+        fallbackTargets.length > 0
+          ? fallbackTargets
+          : [{ platform: "instagram", profile_id: "", target_url: "", visibility: "" }],
+    };
+  }
+
+  function hydrateVideoUploadNodeData(cfg) {
+    const normTargets = normalizeUploadTargets(cfg?.targets, VIDEO_SNS_PLATFORMS);
+    return {
+      targets:
+        normTargets.length > 0
+          ? normTargets
+          : [{ platform: "youtube", profile_id: "", target_url: "", visibility: "public" }],
+    };
+  }
+
   function buildGraphFromScheduleJob(job) {
     if (!job) return createTemplateGraph("blog_auto");
 
@@ -666,6 +908,28 @@
       return graph;
     }
 
+    if (job.action === "upload_confirmed_cardnews") {
+      const nSrc = createNode("confirmed_cardnews", 380, 170);
+      const nSns = createNode("upload_sns", 720, 170, hydrateSnsUploadNodeData(job.sns_upload_config));
+      graph.nodes.push(nSrc, nSns);
+      addEdge(graph, nTrig.id, "exec", nSrc.id, "exec");
+      addEdge(graph, nBiz.id, "business", nSrc.id, "business");
+      addEdge(graph, nBiz.id, "business", nSns.id, "business");
+      addEdge(graph, nSrc.id, "cardnews", nSns.id, "cardnews");
+      return graph;
+    }
+
+    if (job.action === "upload_confirmed_shorts") {
+      const nSrc = createNode("confirmed_shorts", 380, 170);
+      const nUp = createNode("upload_shorts", 720, 170, hydrateVideoUploadNodeData(job.video_upload_config));
+      graph.nodes.push(nSrc, nUp);
+      addEdge(graph, nTrig.id, "exec", nSrc.id, "exec");
+      addEdge(graph, nBiz.id, "business", nSrc.id, "business");
+      addEdge(graph, nBiz.id, "business", nUp.id, "business");
+      addEdge(graph, nSrc.id, "shorts", nUp.id, "shorts");
+      return graph;
+    }
+
     if (job.action === "run_content_agent") {
       const nAgent = createNode("content_agent", 380, 140, {
         agent_id: job.agent_id || (job.id?.startsWith("sched_agent_") ? job.id.slice("sched_agent_".length) : ""),
@@ -717,8 +981,8 @@
     );
     graph.nodes.push(nPrompt);
 
-    if (job.action === "generate_cardnews") {
-      const nCn = createNode("gen_cardnews", 390, 170, {
+    if (job.action === "generate_cardnews" || job.action === "generate_and_upload_cardnews") {
+      const nCn = createNode("gen_cardnews", 380, 170, {
         mode_id: job.cardnews_config?.mode_id || "info_card",
         spec_id: job.cardnews_config?.spec_id || "ig_4_5",
         slide_count: job.cardnews_config?.slide_count || 6,
@@ -729,6 +993,33 @@
       addEdge(graph, nTrig.id, "exec", nCn.id, "exec");
       addEdge(graph, nBiz.id, "business", nCn.id, "business");
       addEdge(graph, nPrompt.id, "prompt_data", nCn.id, "prompt_data");
+      if (job.action === "generate_and_upload_cardnews") {
+        const nSns = createNode("upload_sns", 720, 180, hydrateSnsUploadNodeData(job.sns_upload_config));
+        graph.nodes.push(nSns);
+        addEdge(graph, nCn.id, "cardnews", nSns.id, "cardnews");
+        addEdge(graph, nBiz.id, "business", nSns.id, "business");
+      }
+      return graph;
+    }
+
+    if (job.action === "generate_shorts" || job.action === "generate_and_upload_shorts") {
+      const nSh = createNode("gen_shorts", 390, 170, {
+        model: job.shorts_config?.model || "veo3_fast",
+        aspect_ratio: job.shorts_config?.aspect_ratio || "9:16",
+        duration_sec: job.shorts_config?.duration_sec || 8,
+        scene_count: job.shorts_config?.scene_count || 1,
+        with_audio: job.shorts_config?.with_audio !== false,
+      });
+      graph.nodes.push(nSh);
+      addEdge(graph, nTrig.id, "exec", nSh.id, "exec");
+      addEdge(graph, nBiz.id, "business", nSh.id, "business");
+      addEdge(graph, nPrompt.id, "prompt_data", nSh.id, "prompt_data");
+      if (job.action === "generate_and_upload_shorts") {
+        const nUp = createNode("upload_shorts", 720, 180, hydrateVideoUploadNodeData(job.video_upload_config));
+        graph.nodes.push(nUp);
+        addEdge(graph, nSh.id, "shorts", nUp.id, "shorts");
+        addEdge(graph, nBiz.id, "business", nUp.id, "business");
+      }
       return graph;
     }
 
@@ -825,8 +1116,13 @@
     let action = null;
     let genBlogNode = null;
     let genCnNode = null;
+    let genShortsNode = null;
     let confirmedNode = null;
+    let confirmedCnNode = null;
+    let confirmedShortsNode = null;
     let uploadNode = null;
+    let uploadSnsNode = null;
+    let uploadShortsNode = null;
     let analyzeTrendNode = null;
     let contentAgentNode = null;
     let trendBeforeGen = false;
@@ -834,9 +1130,14 @@
     const directAgent = execTargets.find((n) => n.type === "content_agent");
     const directTrend = execTargets.find((n) => n.type === "analyze_trend");
     const directCn = execTargets.find((n) => n.type === "gen_cardnews");
+    const directShorts = execTargets.find((n) => n.type === "gen_shorts");
     const directBlog = execTargets.find((n) => n.type === "gen_blog");
     const directConfirmed = execTargets.find((n) => n.type === "confirmed_source");
+    const directConfirmedCn = execTargets.find((n) => n.type === "confirmed_cardnews");
+    const directConfirmedShorts = execTargets.find((n) => n.type === "confirmed_shorts");
     const directUpload = execTargets.find((n) => n.type === "upload_blog");
+    const directUploadSns = execTargets.find((n) => n.type === "upload_sns");
+    const directUploadShorts = execTargets.find((n) => n.type === "upload_shorts");
 
     if (directAgent) {
       contentAgentNode = directAgent;
@@ -846,6 +1147,7 @@
       const trendOutTargets = findDownstreamNodes(graph, analyzeTrendNode.id, "prompt_data");
       const linkedBlog = trendOutTargets.find((n) => n.type === "gen_blog");
       const linkedCn = trendOutTargets.find((n) => n.type === "gen_cardnews");
+      const linkedShorts = trendOutTargets.find((n) => n.type === "gen_shorts");
       if (linkedBlog) {
         genBlogNode = linkedBlog;
         trendBeforeGen = true;
@@ -860,13 +1162,48 @@
       } else if (linkedCn) {
         genCnNode = linkedCn;
         trendBeforeGen = true;
-        action = "generate_cardnews";
+        const cnOutTargets = findDownstreamNodes(graph, genCnNode.id, "cardnews");
+        const linkedSns = cnOutTargets.find((n) => n.type === "upload_sns");
+        if (linkedSns) {
+          uploadSnsNode = linkedSns;
+          action = "generate_and_upload_cardnews";
+        } else {
+          action = "generate_cardnews";
+        }
+      } else if (linkedShorts) {
+        genShortsNode = linkedShorts;
+        trendBeforeGen = true;
+        const shortsOutTargets = findDownstreamNodes(graph, genShortsNode.id, "shorts");
+        const linkedUpShorts = shortsOutTargets.find((n) => n.type === "upload_shorts");
+        if (linkedUpShorts) {
+          uploadShortsNode = linkedUpShorts;
+          action = "generate_and_upload_shorts";
+        } else {
+          action = "generate_shorts";
+        }
       } else {
         action = "analyze_trend";
       }
+    } else if (directShorts) {
+      genShortsNode = directShorts;
+      const shortsOutTargets = findDownstreamNodes(graph, genShortsNode.id, "shorts");
+      const linkedUpShorts = shortsOutTargets.find((n) => n.type === "upload_shorts");
+      if (linkedUpShorts) {
+        uploadShortsNode = linkedUpShorts;
+        action = "generate_and_upload_shorts";
+      } else {
+        action = "generate_shorts";
+      }
     } else if (directCn) {
       genCnNode = directCn;
-      action = "generate_cardnews";
+      const cnOutTargets = findDownstreamNodes(graph, genCnNode.id, "cardnews");
+      const linkedSns = cnOutTargets.find((n) => n.type === "upload_sns");
+      if (linkedSns) {
+        uploadSnsNode = linkedSns;
+        action = "generate_and_upload_cardnews";
+      } else {
+        action = "generate_cardnews";
+      }
     } else if (directBlog) {
       genBlogNode = directBlog;
       const postOutTargets = findDownstreamNodes(graph, genBlogNode.id, "post");
@@ -889,6 +1226,30 @@
       }
       uploadNode = linkedUpload;
       action = "upload_confirmed_blog";
+    } else if (directConfirmedCn) {
+      confirmedCnNode = directConfirmedCn;
+      const cnOutTargets = findDownstreamNodes(graph, confirmedCnNode.id, "cardnews");
+      const linkedSns = cnOutTargets.find((n) => n.type === "upload_sns");
+      if (!linkedSns) {
+        return fail(
+          "승인(Confirm) 카드뉴스 노드의 '승인 카드뉴스(FIFO)' 포트를 'SNS 카드뉴스 업로드' 노드에 연결해 주세요.",
+          confirmedCnNode.id
+        );
+      }
+      uploadSnsNode = linkedSns;
+      action = "upload_confirmed_cardnews";
+    } else if (directConfirmedShorts) {
+      confirmedShortsNode = directConfirmedShorts;
+      const shOutTargets = findDownstreamNodes(graph, confirmedShortsNode.id, "shorts");
+      const linkedUpShorts = shOutTargets.find((n) => n.type === "upload_shorts");
+      if (!linkedUpShorts) {
+        return fail(
+          "승인(Confirm) 쇼츠 노드의 '승인 쇼츠(FIFO)' 포트를 '쇼츠 영상 업로드' 노드에 연결해 주세요.",
+          confirmedShortsNode.id
+        );
+      }
+      uploadShortsNode = linkedUpShorts;
+      action = "upload_confirmed_shorts";
     } else if (directUpload) {
       uploadNode = directUpload;
       const postSrc = findInputSourceNode(graph, uploadNode.id, "post");
@@ -907,18 +1268,59 @@
       } else {
         return fail("업로드할 글 소스가 올바르지 않습니다.", uploadNode.id);
       }
+    } else if (directUploadSns) {
+      uploadSnsNode = directUploadSns;
+      const cnSrc = findInputSourceNode(graph, uploadSnsNode.id, "cardnews");
+      if (!cnSrc) {
+        return fail(
+          "SNS 카드뉴스 업로드 노드의 '업로드할 카드뉴스'에 '카드뉴스 생성' 또는 '승인 카드뉴스' 노드를 연결해 주세요.",
+          uploadSnsNode.id
+        );
+      }
+      if (cnSrc.type === "gen_cardnews") {
+        genCnNode = cnSrc;
+        action = "generate_and_upload_cardnews";
+      } else if (cnSrc.type === "confirmed_cardnews") {
+        confirmedCnNode = cnSrc;
+        action = "upload_confirmed_cardnews";
+      } else {
+        return fail("업로드할 카드뉴스 소스가 올바르지 않습니다.", uploadSnsNode.id);
+      }
+    } else if (directUploadShorts) {
+      uploadShortsNode = directUploadShorts;
+      const shSrc = findInputSourceNode(graph, uploadShortsNode.id, "shorts");
+      if (!shSrc) {
+        return fail(
+          "쇼츠 영상 업로드 노드의 '업로드할 쇼츠'에 '쇼츠 영상 생성' 또는 '승인 쇼츠' 노드를 연결해 주세요.",
+          uploadShortsNode.id
+        );
+      }
+      if (shSrc.type === "gen_shorts") {
+        genShortsNode = shSrc;
+        action = "generate_and_upload_shorts";
+      } else if (shSrc.type === "confirmed_shorts") {
+        confirmedShortsNode = shSrc;
+        action = "upload_confirmed_shorts";
+      } else {
+        return fail("업로드할 쇼츠 소스가 올바르지 않습니다.", uploadShortsNode.id);
+      }
     } else {
       return fail(
-        "트리거를 '트렌드 분석 실행', '블로그 글 생성', '카드뉴스 생성', '승인(Confirm) 글', 또는 '블로그 업로드' 노드에 연결해 주세요.",
+        "트리거를 '트렌드 분석 실행', '블로그 글 생성', '카드뉴스 생성', '쇼츠 영상 생성', '승인 대기열', 또는 업로드 노드에 연결해 주세요.",
         triggerNode.id
       );
     }
 
     let bizNode = null;
     if (uploadNode) bizNode = findInputSourceNode(graph, uploadNode.id, "business");
+    if (!bizNode && uploadSnsNode) bizNode = findInputSourceNode(graph, uploadSnsNode.id, "business");
+    if (!bizNode && uploadShortsNode) bizNode = findInputSourceNode(graph, uploadShortsNode.id, "business");
     if (!bizNode && genBlogNode) bizNode = findInputSourceNode(graph, genBlogNode.id, "business");
     if (!bizNode && genCnNode) bizNode = findInputSourceNode(graph, genCnNode.id, "business");
+    if (!bizNode && genShortsNode) bizNode = findInputSourceNode(graph, genShortsNode.id, "business");
     if (!bizNode && confirmedNode) bizNode = findInputSourceNode(graph, confirmedNode.id, "business");
+    if (!bizNode && confirmedCnNode) bizNode = findInputSourceNode(graph, confirmedCnNode.id, "business");
+    if (!bizNode && confirmedShortsNode) bizNode = findInputSourceNode(graph, confirmedShortsNode.id, "business");
     if (!bizNode && analyzeTrendNode) {
       bizNode = findInputSourceNode(graph, analyzeTrendNode.id, "business");
     }
@@ -932,6 +1334,9 @@
       if (genBlogNode) rawPromptSrc = findInputSourceNode(graph, genBlogNode.id, "prompt_data");
       if (!rawPromptSrc && genCnNode) {
         rawPromptSrc = findInputSourceNode(graph, genCnNode.id, "prompt_data");
+      }
+      if (!rawPromptSrc && genShortsNode) {
+        rawPromptSrc = findInputSourceNode(graph, genShortsNode.id, "prompt_data");
       }
       if (rawPromptSrc?.type === "analyze_trend") {
         analyzeTrendNode = rawPromptSrc;
@@ -954,10 +1359,62 @@
         genBlogNode.id
       );
     }
-    if (action === "generate_cardnews" && !promptNode && !analyzeTrendNode) {
+    if (
+      (action === "generate_cardnews" || action === "generate_and_upload_cardnews") &&
+      !promptNode &&
+      !analyzeTrendNode
+    ) {
       return fail(
         "'카드뉴스 생성'의 '주제·큐' 포트에 Serve Node 또는 '트렌드 분석 실행' 노드를 연결해 주세요.",
         genCnNode.id
+      );
+    }
+    if (
+      (action === "generate_shorts" || action === "generate_and_upload_shorts") &&
+      !promptNode &&
+      !analyzeTrendNode
+    ) {
+      return fail(
+        "'쇼츠 영상 생성 (Kie.ai)'의 '주제·큐' 포트에 Serve Node 또는 '트렌드 분석 실행' 노드를 연결해 주세요.",
+        genShortsNode.id
+      );
+    }
+
+    const compiledSnsTargets = (() => {
+      if (!uploadSnsNode) return [];
+      const fromTargets = normalizeUploadTargets(uploadSnsNode.data?.targets, CARDNEWS_SNS_PLATFORMS, {
+        forJob: true,
+      });
+      if (fromTargets.length > 0) return fromTargets;
+      const legacyPlats = Array.isArray(uploadSnsNode.data?.platforms)
+        ? uploadSnsNode.data.platforms.filter((p) => CARDNEWS_SNS_PLATFORMS.has(String(p || "").toLowerCase()))
+        : [];
+      return legacyPlats.map((p) => ({
+        platform: String(p).toLowerCase(),
+        profile_id: String(uploadSnsNode.data?.profile_id || "").trim() || null,
+        target_url:
+          String(p).toLowerCase() === "facebook"
+            ? String(uploadSnsNode.data?.facebook_page_url || "").trim() || null
+            : null,
+        visibility: null,
+      }));
+    })();
+
+    if (uploadSnsNode && compiledSnsTargets.length === 0) {
+      return fail(
+        "'SNS 카드뉴스 업로드' 노드에서 인스타그램·페이스북·쓰레드 업로드 대상을 1개 이상 추가해 주세요.",
+        uploadSnsNode.id
+      );
+    }
+
+    const compiledVideoTargets = uploadShortsNode
+      ? normalizeUploadTargets(uploadShortsNode.data?.targets, VIDEO_SNS_PLATFORMS, { forJob: true })
+      : [];
+
+    if (uploadShortsNode && compiledVideoTargets.length === 0) {
+      return fail(
+        "'쇼츠 영상 업로드' 노드에서 유튜브·틱톡·인스타그램·쓰레드·네이버TV 중 1개 이상 업로드 대상을 추가해 주세요.",
+        uploadShortsNode.id
       );
     }
 
@@ -965,6 +1422,8 @@
     const isTrendSource = promptNode?.type === "trend_source";
     const useQueue =
       action !== "upload_confirmed_blog" &&
+      action !== "upload_confirmed_cardnews" &&
+      action !== "upload_confirmed_shorts" &&
       (isTrendSource
         ? pqData.serve_mode !== "single"
         : promptNode?.type === "prompt_queue"
@@ -1036,7 +1495,12 @@
           analyzeTrendNode.id
         );
       }
-    } else if (action !== "upload_confirmed_blog" && action !== "run_content_agent") {
+    } else if (
+      action !== "upload_confirmed_blog" &&
+      action !== "upload_confirmed_cardnews" &&
+      action !== "upload_confirmed_shorts" &&
+      action !== "run_content_agent"
+    ) {
       if (useQueue && queueItems.length === 0) {
         return fail(
           isTrendSource
@@ -1058,7 +1522,9 @@
     const now = Date.now();
     const gbData = genBlogNode?.data || {};
     const gcData = genCnNode?.data || {};
+    const gsData = genShortsNode?.data || {};
     const upData = uploadNode?.data || {};
+    const snsData = uploadSnsNode?.data || {};
     const fallbackModel = String(meta.defaultModel || "").trim() || "gemini-helium-low";
 
     const job = {
@@ -1121,6 +1587,32 @@
         include_trend_context: atData.include_trend_context !== false,
         model: String(atData.model || "").trim() || fallbackModel,
       },
+      shorts_config: {
+        model: String(gsData.model || "").trim() || "veo3_fast",
+        aspect_ratio: gsData.aspect_ratio || "9:16",
+        duration_sec: Math.min(15, Math.max(4, parseInt(gsData.duration_sec ?? 8, 10) || 8)),
+        scene_count: Math.min(4, Math.max(1, parseInt(gsData.scene_count ?? 1, 10) || 1)),
+        with_audio: gsData.with_audio !== false,
+        text_model: fallbackModel,
+      },
+      sns_upload_config: {
+        platforms:
+          compiledSnsTargets.length > 0
+            ? Array.from(new Set(compiledSnsTargets.map((t) => t.platform)))
+            : Array.isArray(snsData.platforms) && snsData.platforms.length > 0
+              ? [...snsData.platforms]
+              : ["instagram"],
+        profile_id: String(snsData.profile_id || "").trim() || null,
+        profile_ids: {},
+        facebook_page_url:
+          compiledSnsTargets.find((t) => t.platform === "facebook" && t.target_url)?.target_url ||
+          String(snsData.facebook_page_url || "").trim() ||
+          null,
+        targets: compiledSnsTargets,
+      },
+      video_upload_config: {
+        targets: compiledVideoTargets,
+      },
       timing: {
         cadence,
         weekdays: cadence === "weekdays" ? weekdays : [1, 2, 3, 4, 5],
@@ -1146,6 +1638,15 @@
         ? "트렌드 분석 → 생성 + 업로드"
         : "즉석 생성 + 업로드",
       upload_confirmed_blog: "승인 글 순차 업로드",
+      generate_shorts: trendBeforeGen ? "트렌드 분석 → 쇼츠 생성(Kie.ai)" : "쇼츠 영상 생성(Kie.ai)",
+      generate_and_upload_shorts: trendBeforeGen
+        ? "트렌드 분석 → 쇼츠 생성 + 영상 업로드"
+        : "쇼츠 생성 + 영상 업로드",
+      upload_confirmed_shorts: "승인 쇼츠 영상 순차 업로드",
+      generate_and_upload_cardnews: trendBeforeGen
+        ? "트렌드 분석 → 카드뉴스 + SNS 업로드"
+        : "카드뉴스 생성 + SNS 업로드",
+      upload_confirmed_cardnews: "승인 카드뉴스 SNS 순차 업로드",
       analyze_trend: "트렌드 분석 · 저장",
       run_content_agent: "AI 총괄 에이전트 자동 사이클",
     };

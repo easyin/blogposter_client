@@ -272,7 +272,16 @@
     viewCarouselBtn: document.getElementById("cn-view-carousel-btn"),
     viewGridBtn: document.getElementById("cn-view-grid-btn"),
     autosaveBadge: document.getElementById("cn-autosave-badge"),
+    confirmToggleBtn: document.getElementById("cn-confirm-toggle-btn"),
     exportBtn: document.getElementById("cn-export-btn"),
+    snsPublishBox: document.getElementById("cn-sns-publish-box"),
+    snsManageProfilesBtn: document.getElementById("cn-sns-manage-profiles-btn"),
+    snsPublishBtn: document.getElementById("cn-sns-publish-btn"),
+    snsUploadHistory: document.getElementById("cn-sns-upload-history"),
+    snsTargetsList: document.getElementById("cn-sns-targets-list"),
+    snsProgressRow: document.getElementById("cn-sns-progress-row"),
+    snsStatusText: document.getElementById("cn-sns-status-text"),
+    snsResultsList: document.getElementById("cn-sns-results-list"),
     qcOverall: document.getElementById("cn-qc-overall"),
     qcStyle: document.getElementById("cn-qc-style"),
     qcContinuity: document.getElementById("cn-qc-continuity"),
@@ -2443,6 +2452,7 @@
     els.gridStage?.classList.toggle("hidden", !isGrid);
 
     renderQcDashboard();
+    renderSnsPublishUi();
 
     if (!isGrid) {
       await renderSlideToCanvas(els.activeCanvas, activeSlide, cnState.activeSlideIndex, deck);
@@ -4234,6 +4244,318 @@
     });
   });
 
+  // ---------- SNS Direct Upload (Instagram · Facebook · Threads — Multi-Profile Targets) ----------
+
+  const SNS_PLATFORMS = [
+    { id: "instagram", label: "인스타그램" },
+    { id: "facebook", label: "페이스북" },
+    { id: "threads", label: "쓰레드" },
+  ];
+
+  let snsPublishBusy = false;
+  let snsUploadTargets = [
+    { id: "cn_t_1", enabled: true, platform: "instagram", profile_id: "", target_url: "", authText: "미확인", authCls: "pill-neutral" },
+    { id: "cn_t_2", enabled: false, platform: "facebook", profile_id: "", target_url: "", authText: "미확인", authCls: "pill-neutral" },
+    { id: "cn_t_3", enabled: false, platform: "threads", profile_id: "", target_url: "", authText: "미확인", authCls: "pill-neutral" },
+  ];
+
+  function renderSnsPublishUi() {
+    const deck = cnState.deck;
+    if (!deck) return;
+
+    if (els.confirmToggleBtn) {
+      const isConf = Boolean(deck.confirmed);
+      els.confirmToggleBtn.textContent = isConf ? "✓ 발행 승인됨" : "발행 승인";
+      els.confirmToggleBtn.className = `btn ${isConf ? "btn-success" : "btn-secondary"} btn-sm`;
+    }
+
+    const bizId = deck.business_id || els.businessSelect?.value || null;
+    if (els.snsTargetsList) {
+      els.snsTargetsList.innerHTML = "";
+      for (const rowData of snsUploadTargets) {
+        const profiles = bridge.getSelectableBrowserProfiles?.(bizId, rowData.platform) || [
+          { id: "", displayLabel: "기본 프로필" },
+        ];
+        if (rowData.profile_id && !profiles.some((p) => p.id === rowData.profile_id)) {
+          profiles.push({ id: rowData.profile_id, displayLabel: `프로필 (${rowData.profile_id})` });
+        }
+
+        const row = document.createElement("div");
+        row.className = "upload-target-row";
+
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.checked = rowData.enabled;
+        chk.onchange = () => {
+          rowData.enabled = chk.checked;
+        };
+
+        const platSel = document.createElement("select");
+        platSel.className = "upload-target-plat-select";
+        for (const p of SNS_PLATFORMS) {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = p.label;
+          platSel.appendChild(opt);
+        }
+        platSel.value = rowData.platform;
+        platSel.onchange = () => {
+          rowData.platform = platSel.value;
+          rowData.authText = "미확인";
+          rowData.authCls = "pill-neutral";
+          renderSnsPublishUi();
+        };
+
+        const profSel = document.createElement("select");
+        profSel.className = "upload-target-profile-select";
+        profSel.title = "이 업로드에 사용할 전용 Chrome 브라우저 프로필 선택";
+        for (const pr of profiles) {
+          const opt = document.createElement("option");
+          opt.value = pr.id;
+          opt.textContent = pr.displayLabel;
+          profSel.appendChild(opt);
+        }
+        profSel.value = rowData.profile_id || "";
+        profSel.onchange = () => {
+          rowData.profile_id = profSel.value;
+          rowData.authText = "미확인";
+          rowData.authCls = "pill-neutral";
+          renderSnsPublishUi();
+        };
+
+        const authPill = document.createElement("span");
+        authPill.className = `pill ${rowData.authCls || "pill-neutral"}`;
+        authPill.textContent = rowData.authText || "미확인";
+
+        const chkBtn = document.createElement("button");
+        chkBtn.type = "button";
+        chkBtn.className = "btn btn-ghost btn-sm";
+        chkBtn.textContent = "확인";
+        chkBtn.onclick = async () => {
+          rowData.authText = "확인 중...";
+          rowData.authCls = "pill-loading";
+          renderSnsPublishUi();
+          try {
+            const st = await invoke("check_platform_login", {
+              platform: rowData.platform,
+              businessId: bizId,
+              profileId: rowData.profile_id || null,
+            });
+            if (st?.logged_in) {
+              rowData.authText = st.account ? `로그인됨 (${st.account})` : "로그인됨";
+              rowData.authCls = "pill-ok";
+            } else {
+              rowData.authText = "로그인 필요";
+              rowData.authCls = "pill-warn";
+            }
+          } catch (_) {
+            rowData.authText = "확인 실패";
+            rowData.authCls = "pill-err";
+          }
+          renderSnsPublishUi();
+        };
+
+        const loginBtn = document.createElement("button");
+        loginBtn.type = "button";
+        loginBtn.className = "btn btn-secondary btn-sm";
+        loginBtn.textContent = "로그인 창";
+        loginBtn.onclick = async () => {
+          try {
+            const msg = await invoke("open_login_browser", {
+              platform: rowData.platform,
+              businessId: bizId,
+              profileId: rowData.profile_id || null,
+            });
+            showToast(msg || "전용 Chrome 로그인 창을 열었습니다.");
+          } catch (err) {
+            presentParsedError(err, "SNS 로그인 창 열기 실패");
+          }
+        };
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-ghost btn-sm";
+        delBtn.textContent = "×";
+        delBtn.title = "이 업로드 대상 제거";
+        delBtn.onclick = () => {
+          snsUploadTargets = snsUploadTargets.filter((t) => t.id !== rowData.id);
+          renderSnsPublishUi();
+        };
+
+        row.append(chk, platSel, profSel, authPill, chkBtn, loginBtn, delBtn);
+
+        if (rowData.platform === "facebook") {
+          const fbIn = document.createElement("input");
+          fbIn.type = "url";
+          fbIn.className = "upload-target-extra-input";
+          fbIn.placeholder = "페이스북 페이지 URL (비우면 개인 피드)";
+          fbIn.value = rowData.target_url || "";
+          fbIn.oninput = () => {
+            rowData.target_url = fbIn.value;
+          };
+          row.appendChild(fbIn);
+        }
+
+        els.snsTargetsList.appendChild(row);
+      }
+    }
+
+    if (els.snsUploadHistory) {
+      const uploads = Array.isArray(deck.uploads) ? deck.uploads : [];
+      if (!uploads.length) {
+        els.snsUploadHistory.classList.add("hidden");
+        els.snsUploadHistory.innerHTML = "";
+      } else {
+        els.snsUploadHistory.classList.remove("hidden");
+        els.snsUploadHistory.innerHTML = "";
+        for (const u of uploads.slice(-8).reverse()) {
+          const meta = SNS_PLATFORMS.find((x) => x.id === u.platform);
+          const profLabel = u.profile_id ? ` · ${u.profile_id}` : "";
+          const chip = document.createElement("span");
+          chip.className = "pill pill-ok";
+          chip.textContent = `${meta?.label || u.platform}${profLabel} 업로드됨 (${formatShortTimestamp ? formatShortTimestamp(u.uploaded_at) : ""})`;
+          els.snsUploadHistory.appendChild(chip);
+        }
+      }
+    }
+  }
+
+  async function publishDeckToSelectedSns() {
+    if (snsPublishBusy || !cnState.deck) return;
+    const activeTargets = snsUploadTargets
+      .filter((t) => t.enabled)
+      .map((t) => ({
+        platform: t.platform,
+        profile_id: t.profile_id || null,
+        target_url: t.platform === "facebook" && t.target_url?.trim() ? t.target_url.trim() : null,
+        visibility: null,
+      }));
+    if (!activeTargets.length) {
+      showToast("업로드할 SNS(인스타그램·페이스북·쓰레드) 대상을 1개 이상 체크해 주세요.");
+      return;
+    }
+
+    const readySlides = (cnState.deck.slides || []).filter((s) => Boolean(s.image_path));
+    if (!readySlides.length) {
+      showToast("생성된 카드뉴스 슬라이드 이미지가 없습니다. 먼저 이미지를 생성해 주세요.");
+      return;
+    }
+
+    snsPublishBusy = true;
+    if (els.snsPublishBtn) els.snsPublishBtn.disabled = true;
+    els.snsProgressRow?.classList.remove("hidden");
+    if (els.snsStatusText) els.snsStatusText.textContent = "SNS 업로드 준비 중...";
+    els.snsResultsList?.classList.add("hidden");
+
+    try {
+      cnState.deck.caption = els.captionInput?.value || "";
+      cnState.deck.hashtags = String(els.hashtagsInput?.value || "")
+        .split(/[\s,#]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const savedDeck = await invoke("upsert_cardnews_deck", { deck: cnState.deck });
+      cnState.deck = savedDeck;
+
+      const resp = await invoke("publish_cardnews_sns", {
+        deckId: cnState.deck.id,
+        platforms: null,
+        targets: activeTargets,
+        businessId: cnState.deck.business_id || els.businessSelect?.value || null,
+        profileId: null,
+        profileIdsByPlatform: null,
+        facebookPageUrl: null,
+        captionOverride: null,
+      });
+
+      if (resp?.deck) {
+        cnState.deck = resp.deck;
+        const idx = cnState.decks.findIndex((d) => d.id === resp.deck.id);
+        if (idx >= 0) cnState.decks[idx] = resp.deck;
+        renderDecksSidebar();
+        renderSnsPublishUi();
+      }
+
+      if (els.snsResultsList && Array.isArray(resp?.outcomes)) {
+        els.snsResultsList.innerHTML = "";
+        for (const o of resp.outcomes) {
+          const row = document.createElement("div");
+          row.className = `cn-sns-result-item ${o.ok ? "is-ok" : "is-err"}`;
+          const profTag = o.profile_id ? ` [${o.profile_id}]` : " [기본]";
+          row.innerHTML = `
+            <span class="pill ${o.ok ? "pill-ok" : "pill-err"}">${o.display_name}${profTag}</span>
+            <span class="cn-sns-result-msg"></span>
+            ${o.url ? `<button type="button" class="btn btn-ghost btn-sm cn-sns-open-url">열기 ↗</button>` : ""}
+          `;
+          row.querySelector(".cn-sns-result-msg").textContent = o.message || "";
+          row.querySelector(".cn-sns-open-url")?.addEventListener("click", () => {
+            bridge.openExternalSafe?.(o.url);
+          });
+          els.snsResultsList.appendChild(row);
+        }
+        els.snsResultsList.classList.remove("hidden");
+      }
+
+      if (resp?.success_count > 0) {
+        showToast(`SNS ${resp.success_count}곳에 카드뉴스 업로드를 완료했습니다!`);
+      } else {
+        showToast("SNS 업로드에 실패했습니다. 선택한 브라우저 프로필의 로그인 상태를 확인해 주세요.");
+      }
+    } catch (err) {
+      presentParsedError(err, "카드뉴스 SNS 업로드 실패");
+    } finally {
+      snsPublishBusy = false;
+      if (els.snsPublishBtn) els.snsPublishBtn.disabled = false;
+      els.snsProgressRow?.classList.add("hidden");
+    }
+  }
+
+  els.confirmToggleBtn?.addEventListener("click", async () => {
+    if (!cnState.deck) return;
+    try {
+      const updated = await invoke("set_cardnews_confirmed", {
+        deckId: cnState.deck.id,
+        confirmed: !cnState.deck.confirmed,
+      });
+      cnState.deck = updated;
+      const idx = cnState.decks.findIndex((d) => d.id === updated.id);
+      if (idx >= 0) cnState.decks[idx] = updated;
+      renderDecksSidebar();
+      renderSnsPublishUi();
+      showToast(updated.confirmed ? "카드뉴스를 스케줄러 발행 승인 목록에 추가했습니다." : "카드뉴스 발행 승인을 해제했습니다.");
+    } catch (err) {
+      presentParsedError(err, "카드뉴스 승인 상태 변경 실패");
+    }
+  });
+
+  els.snsManageProfilesBtn?.addEventListener("click", () => {
+    const bizId = cnState.deck?.business_id || els.businessSelect?.value || null;
+    bridge.openBrowserProfileManager?.(bizId);
+  });
+  els.snsPublishBtn?.addEventListener("click", () => void publishDeckToSelectedSns());
+  els.snsPublishBox?.querySelectorAll(".cn-sns-add-target-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const plat = btn.dataset.platform || "instagram";
+      snsUploadTargets.push({
+        id: `cn_t_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        enabled: true,
+        platform: plat,
+        profile_id: "",
+        target_url: "",
+        authText: "미확인",
+        authCls: "pill-neutral",
+      });
+      renderSnsPublishUi();
+    });
+  });
+
+  listen("sns-upload-progress", (event) => {
+    const msg = String(event.payload || "");
+    if (msg && els.snsStatusText) {
+      els.snsProgressRow?.classList.remove("hidden");
+      els.snsStatusText.textContent = msg;
+    }
+  });
+
   listen("scheduler-cardnews-updated", async () => {
     try {
       const decks = await invoke("load_cardnews_decks");
@@ -4244,6 +4566,7 @@
 
   window.CardNewsStudio = {
     getConfig: () => cnState.config,
+    getDecks: () => cnState.decks,
     async onActivate() {
       await initIfNeeded();
       syncWarningBanner();
@@ -4260,6 +4583,7 @@
       syncBusinessSelector();
       syncQualityBar();
       renderDecksSidebar();
+      renderSnsPublishUi();
       void syncProviderAndModels();
     },
     getTopbarImageLabel,

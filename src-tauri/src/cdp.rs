@@ -587,6 +587,60 @@ impl CdpSession {
         .await?;
         Ok(())
     }
+
+    /// Locates a DOM `<input type="file">` via `selector_js` (an expression returning the Element)
+    /// and attaches `files` using Chrome DevTools Protocol `DOM.setFileInputFiles`.
+    pub async fn set_file_input_files(
+        &mut self,
+        selector_js: &str,
+        files: &[String],
+    ) -> Result<(), String> {
+        if files.is_empty() {
+            return Err("첨부할 파일 목록이 비어 있습니다.".to_string());
+        }
+        let _ = self.send("DOM.enable", json!({})).await;
+        let _ = self
+            .send("DOM.getDocument", json!({ "depth": -1, "pierce": true }))
+            .await;
+
+        let eval_res = self
+            .send(
+                "Runtime.evaluate",
+                json!({
+                    "expression": selector_js,
+                    "returnByValue": false,
+                    "awaitPromise": false
+                }),
+            )
+            .await?;
+        if let Some(exc) = eval_res.get("exceptionDetails") {
+            return Err(format!("파일 입력 요소 조회 스크립트 오류: {}", exc));
+        }
+        let object_id = eval_res
+            .pointer("/result/objectId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "파일 업로드 입력 요소(<input type=\"file\">)를 찾지 못했습니다.".to_string())?
+            .to_string();
+
+        let node_res = self
+            .send("DOM.requestNode", json!({ "objectId": object_id }))
+            .await?;
+        let node_id = node_res
+            .get("nodeId")
+            .and_then(Value::as_i64)
+            .filter(|&id| id > 0)
+            .ok_or_else(|| "파일 업로드 입력 요소의 DOM nodeId를 얻지 못했습니다.".to_string())?;
+
+        self.send(
+            "DOM.setFileInputFiles",
+            json!({
+                "nodeId": node_id,
+                "files": files
+            }),
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

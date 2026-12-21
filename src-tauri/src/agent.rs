@@ -84,6 +84,18 @@ fn default_cardnews_slides() -> usize {
     6
 }
 
+fn default_shorts_aspect_ratio() -> String {
+    "9:16".to_string()
+}
+
+fn default_shorts_duration() -> u32 {
+    8
+}
+
+fn default_shorts_scenes() -> usize {
+    1
+}
+
 fn default_trend_refresh_days() -> u32 {
     7
 }
@@ -170,6 +182,28 @@ pub struct AgentConfig {
     pub brand_voice: String,
     #[serde(default)]
     pub text_model: Option<String>,
+    #[serde(default)]
+    pub enable_shorts: bool,
+    #[serde(default)]
+    pub shorts_model: Option<String>,
+    #[serde(default = "default_shorts_aspect_ratio")]
+    pub shorts_aspect_ratio: String,
+    #[serde(default = "default_shorts_duration")]
+    pub shorts_duration_sec: u32,
+    #[serde(default = "default_shorts_scenes")]
+    pub shorts_scene_count: usize,
+    #[serde(default = "default_true")]
+    pub shorts_with_audio: bool,
+    #[serde(default)]
+    pub cardnews_publish_platforms: Vec<String>,
+    #[serde(default)]
+    pub cardnews_sns_profile_id: Option<String>,
+    #[serde(default)]
+    pub facebook_page_url: Option<String>,
+    #[serde(default)]
+    pub cardnews_publish_targets: Vec<crate::platforms::sns::SnsUploadTarget>,
+    #[serde(default)]
+    pub shorts_publish_targets: Vec<crate::platforms::sns::SnsUploadTarget>,
 }
 
 impl Default for AgentConfig {
@@ -203,6 +237,17 @@ impl Default for AgentConfig {
             goal: String::new(),
             brand_voice: String::new(),
             text_model: None,
+            enable_shorts: false,
+            shorts_model: Some(crate::shorts::DEFAULT_SHORTS_MODEL.to_string()),
+            shorts_aspect_ratio: default_shorts_aspect_ratio(),
+            shorts_duration_sec: default_shorts_duration(),
+            shorts_scene_count: default_shorts_scenes(),
+            shorts_with_audio: true,
+            cardnews_publish_platforms: Vec::new(),
+            cardnews_sns_profile_id: None,
+            facebook_page_url: None,
+            cardnews_publish_targets: Vec::new(),
+            shorts_publish_targets: Vec::new(),
         }
     }
 }
@@ -304,6 +349,8 @@ pub struct AgentToolResult {
     pub image_paths: Vec<String>,
     #[serde(default)]
     pub job_id: Option<String>,
+    #[serde(default)]
+    pub shorts_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -634,6 +681,18 @@ pub fn normalize_agent_config(mut cfg: AgentConfig) -> AgentConfig {
     cfg.goal = cfg.goal.trim().to_string();
     cfg.brand_voice = cfg.brand_voice.trim().to_string();
     cfg.text_model = clean_opt(cfg.text_model.as_deref());
+    cfg.shorts_model = clean_opt(cfg.shorts_model.as_deref())
+        .or_else(|| Some(crate::shorts::DEFAULT_SHORTS_MODEL.to_string()));
+    cfg.shorts_aspect_ratio =
+        crate::shorts::normalize_video_aspect_ratio(&cfg.shorts_aspect_ratio);
+    cfg.shorts_duration_sec = cfg.shorts_duration_sec.clamp(4, 15);
+    cfg.shorts_scene_count = cfg.shorts_scene_count.clamp(1, 4);
+    cfg.cardnews_publish_platforms =
+        crate::platforms::sns::normalize_sns_platforms_list(&cfg.cardnews_publish_platforms);
+    cfg.cardnews_sns_profile_id = clean_opt(cfg.cardnews_sns_profile_id.as_deref());
+    cfg.facebook_page_url = clean_opt(cfg.facebook_page_url.as_deref());
+    cfg.shorts_publish_targets =
+        crate::platforms::video_sns::normalize_video_targets(&cfg.shorts_publish_targets);
     cfg
 }
 
@@ -1200,11 +1259,22 @@ pub fn build_strategist_prompt(
     p.push_str("\n[에이전트 운영 설정]\n");
     p.push_str(&format!("- 자율성 모드: {}\n", agent.config.autonomy_mode));
     p.push_str(&format!(
-        "- 허용 채널: 블로그={} ({}), 카드뉴스={} (기본모드={})\n",
+        "- 허용 채널: 블로그={} ({}), 카드뉴스={} (기본모드={}, SNS업로드={}), 쇼츠(Kie.ai 전용)={} (모델={}, {}초)\n",
         agent.config.enable_blog,
         agent.config.blog_platform,
         agent.config.enable_cardnews,
-        agent.config.cardnews_mode_id
+        agent.config.cardnews_mode_id,
+        if agent.config.cardnews_publish_platforms.is_empty() {
+            "미설정".to_string()
+        } else {
+            agent.config.cardnews_publish_platforms.join(",")
+        },
+        agent.config.enable_shorts,
+        agent.config
+            .shorts_model
+            .as_deref()
+            .unwrap_or(crate::shorts::DEFAULT_SHORTS_MODEL),
+        agent.config.shorts_duration_sec
     ));
     p.push_str(&format!(
         "- 스케줄 간격 범위: {}시간 ~ {}시간 (선호 시각 {})\n",
@@ -1329,7 +1399,7 @@ pub fn build_strategist_prompt(
     }
 
     p.push_str("\n[이번 사이클 기획 규칙]\n");
-    p.push_str("1. 허용된 채널만 tasks에 넣으세요. 블로그는 최대 1개, 카드뉴스는 최대 1개까지만 계획하세요.\n");
+    p.push_str("1. 허용된 채널만 tasks에 넣으세요. 블로그는 최대 1개, 카드뉴스는 최대 1개, 쇼츠(channel: \"shorts\")는 최대 1개까지만 계획하세요.\n");
     p.push_str("2. 기 발행 목록과 제목·주제가 겹치지 않게 새로운 앵글이나 트렌드·성과 개선(이벤트/CTA/후킹) 포인트를 반영하세요.\n");
     p.push_str("3. next_schedule.recommended_delay_hours는 성과·트렌드 변화·업종 주기를 고려해 권장 실행 간격(시간 단위 정수)을 제시하세요.\n");
     p.push_str("4. 중요: 외부 도구(웹 검색, 파일 읽기, 터미널 등)를 절대 호출하지 말고 아래 JSON 객체 1개만 출력하세요.\n\n");
@@ -1407,10 +1477,13 @@ pub fn parse_cycle_plan_json(raw: &str) -> Result<AgentCyclePlan, String> {
     let mut tasks = Vec::new();
     let mut seen_blog = false;
     let mut seen_cardnews = false;
+    let mut seen_shorts = false;
     if let Some(arr) = val.get("tasks").and_then(Value::as_array) {
         for item in arr {
             let ch_raw = get_str(item, "channel").to_ascii_lowercase();
-            let channel = if ch_raw.contains("card") || ch_raw == "sns" {
+            let channel = if ch_raw.contains("short") || ch_raw.contains("video") || ch_raw == "reels" {
+                "shorts".to_string()
+            } else if ch_raw.contains("card") || ch_raw == "sns" {
                 "cardnews".to_string()
             } else if ch_raw == "blog" {
                 "blog".to_string()
@@ -1423,14 +1496,19 @@ pub fn parse_cycle_plan_json(raw: &str) -> Result<AgentCyclePlan, String> {
             if channel == "cardnews" && seen_cardnews {
                 continue;
             }
+            if channel == "shorts" && seen_shorts {
+                continue;
+            }
             let topic = get_str(item, "topic");
             if topic.is_empty() {
                 continue;
             }
             if channel == "blog" {
                 seen_blog = true;
-            } else {
+            } else if channel == "cardnews" {
                 seen_cardnews = true;
+            } else {
+                seen_shorts = true;
             }
             tasks.push(AgentPlannedTask {
                 channel,
@@ -1655,7 +1733,7 @@ pub fn extract_urls_from_text(text: &str) -> Vec<String> {
 
 const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한 턴에 최대 6개까지 순서대로 실행)]
 1. create_or_update_business: {"name": "업체명", "category": "업종", "description": "상세소개"} — 업체 신규 등록/수정 및 에이전트 연결 (첨부 사진 자동 포함)
-2. update_agent_config: {"autonomy_mode": "approval|draft_auto|full_auto", "enable_blog": true, "enable_cardnews": true, "blog_platform": "naver|tistory", "blog_url": "주소", "blog_image_count": "auto", "cardnews_mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "cardnews_slide_count": 6, "min_interval_hours": 24, "max_interval_hours": 168, "preferred_time": "10:00", "active_weekdays": [1,2,3,4,5], "goal": "목표", "brand_voice": "말투", "enabled": true} (변경할 키만 포함; blog_image_count는 "auto"(2000자 기준 5~8장) 또는 0~12)
+2. update_agent_config: {"autonomy_mode": "approval|draft_auto|full_auto", "enable_blog": true, "enable_cardnews": true, "enable_shorts": false, "shorts_model": "veo3_fast|veo-3-1|muse/video-2-0|bytedance/seedance-2-5|kling-3.0-omni/text-to-video|kling-4.5-preview/text-to-video|wan/2-7-text-to-video|ltx/2-5-pro-text-to-video|...", "shorts_duration_sec": 8, "shorts_scene_count": 1, "cardnews_publish_platforms": ["instagram","facebook","threads"], "facebook_page_url": "선택: 페이스북 페이지 URL", "blog_platform": "naver|tistory", "blog_url": "주소", "blog_image_count": "auto", "cardnews_mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "cardnews_slide_count": 6, "min_interval_hours": 24, "max_interval_hours": 168, "preferred_time": "10:00", "active_weekdays": [1,2,3,4,5], "goal": "목표", "brand_voice": "말투", "enabled": true} (변경할 키만 포함; blog_image_count는 "auto"(2000자 기준 5~8장) 또는 0~12)
 3. analyze_trend: {"prompt": "트렌드 분석 주제", "manual_keywords": ["키워드1"], "range": "3m"}
 4. generate_blog_post: {"topic": "블로그 글 주제", "instructions": "추가 작성 지침", "auto_publish": false}
 5. generate_cardnews: {"topic": "카드뉴스 주제/스토리", "instructions": "추가 지침", "mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "slide_count": 6}
@@ -1668,15 +1746,19 @@ const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한
 12. run_full_cycle: {} — 성과점검 → 트렌드 → 전략 → 블로그/카드뉴스 제작 → 발행/승인 → 다음 스케줄까지 전체 1사이클 실행
 13. generate_images: {"prompts": ["이미지 프롬프트1", "프롬프트2"], "aspect_ratio": "1:1|4:5|16:9|3:4|4:3|9:16", "provider": "deapi|kie(생략 시 설정값)", "attach_to_post_id": "선택: 생성 후 블로그 글에 첨부"} — AI 단일/배치 이미지 생성
 14. manage_posts: {"action": "list|get|update|confirm|delete", "post_id": "대상 ID", "title": "제목", "html": "본문HTML", "tags": ["태그"], "confirmed": true, "limit": 10} — 저장된 블로그 글 조회·수정·확정·삭제
-15. manage_cardnews: {"action": "list|get|delete|review_consistency|regenerate_slides|export", "deck_id": "덱 ID", "slide_indices": [0, 2], "fix_hints": {"0": "수정지침"}, "export_dir": "생략 시 ~/Downloads"} — 카드뉴스 목록/상세/삭제/일관성 검수/슬라이드 재생성/파일 내보내기
-16. manage_scheduler: {"action": "list|create|update|toggle|delete|run_now|toggle_global", "job_id": "작업 ID", "name": "작업명", "job_action": "generate_blog|generate_cardnews|generate_and_upload_blog|upload_confirmed_blog|analyze_trend|run_content_agent", "topic": "주제", "custom_prompt": "추가 프롬프트", "fixed_time": "09:00", "weekdays": [1,2,3,4,5], "interval_days": 1, "enabled": true} — 예약 스케줄 작업 전체 제어
+15. manage_cardnews: {"action": "list|get|confirm|delete|review_consistency|regenerate_slides|export", "deck_id": "덱 ID", "confirmed": true, "slide_indices": [0, 2], "fix_hints": {"0": "수정지침"}, "export_dir": "생략 시 ~/Downloads"} — 카드뉴스 목록/상세/발행승인/삭제/일관성 검수/슬라이드 재생성/파일 내보내기
+16. manage_scheduler: {"action": "list|create|update|toggle|delete|run_now|toggle_global", "job_id": "작업 ID", "name": "작업명", "job_action": "generate_blog|generate_cardnews|generate_and_upload_blog|upload_confirmed_blog|generate_shorts|generate_and_upload_shorts|upload_confirmed_shorts|generate_and_upload_cardnews|upload_confirmed_cardnews|analyze_trend|run_content_agent", "topic": "주제", "custom_prompt": "추가 프롬프트", "sns_platforms": ["instagram","facebook","threads"], "sns_targets": [{"platform":"instagram","profile_id":"선택"}], "video_targets": [{"platform":"youtube|tiktok|instagram|threads|naver_tv","profile_id":"선택","visibility":"public"}], "facebook_page_url": "선택", "shorts_model": "veo3_fast", "shorts_duration_sec": 8, "fixed_time": "09:00", "weekdays": [1,2,3,4,5], "interval_days": 1, "enabled": true} — 예약 스케줄 작업 전체 제어 (쇼츠 생성·업로드 및 SNS 카드뉴스 멀티프로필 업로드 포함)
 17. manage_businesses: {"action": "list|switch|update|delete", "business_id": "업체 ID", "name": "업체명", "category": "업종", "description": "소개"} — 등록된 업체 조회·전환·수정·삭제
 18. manage_presets: {"action": "list|create|update|delete", "preset_id": "프리셋 ID", "name": "이름", "text": "지침 본문", "business_id": "생략 시 공용"} — 작성 지침 프리셋 조회·생성·수정·삭제
 19. manage_trends: {"action": "list|get|delete|queue_to_scheduler", "report_id": "리포트 ID", "job_id": "생략 시 새 큐 작업 생성", "limit": 5} — 트렌드 리포트 조회·삭제 및 추천 주제를 스케줄러 큐로 연결
 20. manage_quality: {"action": "list_audits|list_directives|toggle_directive|delete_directive|delete_audit", "id": "대상 ID", "active": true} — 성과 진단 및 품질 지침 조회·토글·삭제
-21. manage_app_settings: {"action": "get_status|update_image_settings|update_agent_model|check_login", "image_provider": "deapi|kie", "deapi_model": "모델ID", "kie_model": "모델ID", "text_model": "텍스트모델ID", "platform": "naver|tistory", "profile_id": "선택"} — API 연동 상태 확인(비밀키 비노출), 모델 변경, 블로그 로그인 상태 점검
-22. navigate_app: {"tab": "blog|trend|quality|cardnews|single-image|business|scheduler|agent|settings", "post_id": "선택", "deck_id": "선택", "report_id": "선택", "audit_id": "선택"} — 앱 화면 탭 전환 또는 설정 창 열기
+21. manage_app_settings: {"action": "get_status|update_image_settings|update_agent_model|check_login", "image_provider": "deapi|kie", "deapi_model": "모델ID", "kie_model": "모델ID", "text_model": "텍스트모델ID", "platform": "naver|tistory|instagram|facebook|threads|youtube|tiktok|naver_tv", "profile_id": "선택: 특정 브라우저 프로필 ID"} — API 연동 상태 확인(Kie.ai 쇼츠 키 포함·비밀키 비노출), 모델 변경, 블로그·SNS·영상 플랫폼 브라우저 프로필별 로그인 점검
+22. navigate_app: {"tab": "blog|trend|quality|cardnews|shorts|single-image|business|scheduler|agent|settings", "post_id": "선택", "deck_id": "선택", "report_id": "선택", "audit_id": "선택"} — 앱 화면 탭 전환 또는 설정 창 열기
 23. browse_url: {"url": "https://..."} — 내장 브라우저로 웹페이지를 열어 제목·본문·접근 가능 여부를 확인 (사용자가 URL을 주고 질문/요약/참고/분석을 요청하면 반드시 먼저 호출, "done": false)
+24. generate_shorts: {"topic": "쇼츠 영상 주제", "instructions": "추가 연출 지침", "model": "veo3_fast|veo-3-1|muse/video-2-0|bytedance/seedance-2-5|bytedance/seedance-2-0|bytedance/seedance-1.5-pro|kling-3.0-omni/text-to-video|gemini-omni-video|kling-4.5-preview/text-to-video|kling-3.0/video|kling-2.6/text-to-video|wan/2-7-text-to-video|wan/2-6-text-to-video|ltx/2-5-pro-text-to-video|ltx/2-5-fast-text-to-video 등 (생략 시 설정값)", "duration_sec": 8, "scene_count": 1, "aspect_ratio": "9:16|16:9|1:1", "with_audio": true, "ref_image_path": "선택: 시작 이미지 경로"} — AI 쇼츠 기획 + Kie.ai 전용 영상 생성 (Kie.ai API 키 미설정 시 설정 안내 반환)
+25. manage_shorts: {"action": "list|get|confirm|delete|export", "project_id": "쇼츠 프로젝트 ID", "confirmed": true, "export_dir": "생략 시 ~/Downloads"} — 생성된 쇼츠 영상 보관함 조회·발행승인·삭제·MP4 내보내기
+26. publish_cardnews: {"deck_id": "생략 시 최근 카드뉴스", "platforms": ["instagram","facebook","threads"], "targets": [{"platform":"instagram","profile_id":"선택(다른 계정 프로필)","target_url":"선택"}], "facebook_page_url": "선택: 페이스북 페이지 URL", "profile_id": "선택: 기본 프로필 ID"} — 전용 Chrome 프로필(멀티계정 지원)로 인스타그램·페이스북·쓰레드에 카드뉴스 업로드
+27. publish_shorts: {"project_id": "생략 시 최근 쇼츠", "targets": [{"platform":"youtube|tiktok|instagram|threads|naver_tv","profile_id":"선택(다른 계정 프로필)","visibility":"public|unlisted|private"}], "scene_index": 0} — 전용 Chrome 프로필(멀티계정 지원)로 유튜브·틱톡·인스타그램·쓰레드·네이버TV에 쇼츠 MP4 업로드
 
 도구 호출 엄격 규칙 (최우선):
 - **일반 대화·질문·인사·설명·아이디어 논의·추천 요청**에는 반드시 `"tool_calls": []`, `"done": true`로 답만 하세요.
@@ -2901,6 +2983,7 @@ pub(crate) async fn execute_agent_cycle_inner(
     plan.tasks.retain(|t| {
         (t.channel == "blog" && agent.config.enable_blog)
             || (t.channel == "cardnews" && agent.config.enable_cardnews)
+            || (t.channel == "shorts" && agent.config.enable_shorts)
     });
 
     steps.push(AgentStepLog {
@@ -3282,32 +3365,182 @@ pub(crate) async fn execute_agent_cycle_inner(
                     created_deck_id = Some(deck.id.clone());
                     created_deck_title = Some(deck.title.clone());
 
+                    let sns_targets = agent.config.cardnews_publish_platforms.clone();
+                    let mode_str = agent.config.autonomy_mode.as_str();
                     let now_i = now_epoch_ms();
-                    ensure_inbox_item_dedup(
-                        &mut agent.inbox,
-                        AgentInboxItem {
-                            id: format!("inb_cn_{}", now_i),
-                            kind: "cardnews_ready".to_string(),
-                            status: "open".to_string(),
-                            title: format!("카드뉴스 제작 완료: {}", deck.title),
-                            summary: format!(
-                                "{}장 슬라이드 · 캡션 준비 완료{}",
-                                deck.slides.len(),
-                                qc_note
-                            ),
-                            post_id: None,
-                            deck_id: Some(deck.id.clone()),
-                            audit_id: None,
-                            tracked_id: None,
-                            url: None,
-                            question: Some(
-                                "내보내어 SNS에 업로드한 뒤 게시물 URL을 등록하면 D+3/D+7 성과를 자동 분석합니다.".to_string(),
-                            ),
-                            rationale: Some(task.rationale.clone()),
-                            created_at: now_i,
-                            resolved_at: None,
-                        },
-                    );
+                    if !sns_targets.is_empty() && mode_str == "full_auto" {
+                        emit_agent_progress(
+                            app,
+                            agent_id,
+                            "publish_cardnews",
+                            86,
+                            &format!("SNS({}) 카드뉴스 자동 업로드 중...", sns_targets.join(", ")),
+                            &deck.title,
+                            &mut progress_ctx,
+                        )
+                        .await;
+                        let app_state = app.state::<AppState>();
+                        match crate::publish_cardnews_sns_internal(
+                            app,
+                            &app_state,
+                            &deck.id,
+                            &sns_targets,
+                            Some(&biz.id),
+                            agent.config.cardnews_sns_profile_id.as_deref(),
+                            None,
+                            agent.config.facebook_page_url.as_deref(),
+                            None,
+                        )
+                        .await
+                        {
+                            Ok(resp) if resp.success_count > 0 => {
+                                let _ = app.emit("scheduler-cardnews-updated", &resp.deck.id);
+                                for o in resp.outcomes.iter().filter(|o| o.ok) {
+                                    if let Some(ref u) = o.url {
+                                        if published_url.is_none() {
+                                            published_url = Some(u.clone());
+                                        }
+                                        let norm_u = u.trim().trim_end_matches('/').to_ascii_lowercase();
+                                        if !agent.tracked_posts.iter().any(|t| {
+                                            t.url.trim().trim_end_matches('/').to_ascii_lowercase() == norm_u
+                                        }) {
+                                            agent.tracked_posts.insert(
+                                                0,
+                                                TrackedContentItem {
+                                                    id: format!("trk_sns_{}_{}", o.platform, now_epoch_ms()),
+                                                    channel: "sns".to_string(),
+                                                    platform: normalize_platform(&o.platform).to_string(),
+                                                    source_id: Some(deck.id.clone()),
+                                                    profile_id: o.profile_id.clone(),
+                                                    url: u.clone(),
+                                                    title: deck.title.clone(),
+                                                    content_excerpt: deck.caption.chars().take(600).collect(),
+                                                    published_at: now_epoch_ms(),
+                                                    checkpoints_days: agent.config.audit_checkpoints_days.clone(),
+                                                    audited_checkpoints: Vec::new(),
+                                                    last_audit_id: None,
+                                                    last_audited_at: None,
+                                                    last_verdict_code: None,
+                                                    last_score: None,
+                                                    last_views: None,
+                                                    last_likes: None,
+                                                    last_comments: None,
+                                                },
+                                            );
+                                        }
+                                    }
+                                }
+                                let ok_names: Vec<String> = resp
+                                    .outcomes
+                                    .iter()
+                                    .filter(|o| o.ok)
+                                    .map(|o| o.display_name.clone())
+                                    .collect();
+                                steps.push(AgentStepLog {
+                                    phase: "publish_cardnews".to_string(),
+                                    label: "카드뉴스 SNS 자동 발행".to_string(),
+                                    status: "ok".to_string(),
+                                    detail: format!("{} 업로드 완료: \"{}\"", ok_names.join("·"), deck.title),
+                                    timestamp: now_epoch_ms(),
+                                });
+                            }
+                            Ok(resp) => {
+                                partial_warn = true;
+                                let errs: Vec<String> = resp
+                                    .outcomes
+                                    .iter()
+                                    .filter(|o| !o.ok)
+                                    .map(|o| format!("{}: {}", o.display_name, o.message))
+                                    .collect();
+                                ensure_inbox_item_dedup(
+                                    &mut agent.inbox,
+                                    AgentInboxItem {
+                                        id: format!("inb_cnpub_{}", now_i),
+                                        kind: "cardnews_publish_approval".to_string(),
+                                        status: "open".to_string(),
+                                        title: format!("카드뉴스 SNS 업로드 확인: {}", deck.title),
+                                        summary: format!("대상: {} · 자동 업로드 실패({})", sns_targets.join(", "), errs.join(" / ")),
+                                        post_id: None,
+                                        deck_id: Some(deck.id.clone()),
+                                        audit_id: None,
+                                        tracked_id: None,
+                                        url: None,
+                                        question: Some("SNS 로그인 상태를 확인한 뒤 'SNS 업로드 승인'을 눌러 발행하세요.".to_string()),
+                                        rationale: Some(task.rationale.clone()),
+                                        created_at: now_i,
+                                        resolved_at: None,
+                                    },
+                                );
+                            }
+                            Err(err) => {
+                                partial_warn = true;
+                                steps.push(AgentStepLog {
+                                    phase: "publish_cardnews".to_string(),
+                                    label: "카드뉴스 SNS 업로드 실패".to_string(),
+                                    status: "warn".to_string(),
+                                    detail: err,
+                                    timestamp: now_epoch_ms(),
+                                });
+                            }
+                        }
+                    } else if !sns_targets.is_empty() {
+                        ensure_inbox_item_dedup(
+                            &mut agent.inbox,
+                            AgentInboxItem {
+                                id: format!("inb_cnpub_{}", now_i),
+                                kind: "cardnews_publish_approval".to_string(),
+                                status: "open".to_string(),
+                                title: format!("카드뉴스 SNS 발행 승인 대기: {}", deck.title),
+                                summary: format!(
+                                    "{}장 슬라이드{} · 대상 SNS: {}",
+                                    deck.slides.len(),
+                                    qc_note,
+                                    sns_targets
+                                        .iter()
+                                        .map(|p| crate::platforms::sns::sns_display_name(p))
+                                        .collect::<Vec<_>>()
+                                        .join("·")
+                                ),
+                                post_id: None,
+                                deck_id: Some(deck.id.clone()),
+                                audit_id: None,
+                                tracked_id: None,
+                                url: None,
+                                question: Some(
+                                    "승인 버튼을 누르면 선택한 SNS(인스타그램·페이스북·쓰레드)에 바로 업로드합니다.".to_string(),
+                                ),
+                                rationale: Some(task.rationale.clone()),
+                                created_at: now_i,
+                                resolved_at: None,
+                            },
+                        );
+                    } else {
+                        ensure_inbox_item_dedup(
+                            &mut agent.inbox,
+                            AgentInboxItem {
+                                id: format!("inb_cn_{}", now_i),
+                                kind: "cardnews_ready".to_string(),
+                                status: "open".to_string(),
+                                title: format!("카드뉴스 제작 완료: {}", deck.title),
+                                summary: format!(
+                                    "{}장 슬라이드 · 캡션 준비 완료{}",
+                                    deck.slides.len(),
+                                    qc_note
+                                ),
+                                post_id: None,
+                                deck_id: Some(deck.id.clone()),
+                                audit_id: None,
+                                tracked_id: None,
+                                url: None,
+                                question: Some(
+                                    "SNS에 업로드하거나 내보낸 뒤 게시물 URL을 등록하면 D+3/D+7 성과를 자동 분석합니다.".to_string(),
+                                ),
+                                rationale: Some(task.rationale.clone()),
+                                created_at: now_i,
+                                resolved_at: None,
+                            },
+                        );
+                    }
                     steps.push(AgentStepLog {
                         phase: "produce_cardnews".to_string(),
                         label: "카드뉴스 제작".to_string(),
@@ -3330,6 +3563,216 @@ pub(crate) async fn execute_agent_cycle_inner(
                         detail: err,
                         timestamp: now_epoch_ms(),
                     });
+                }
+            }
+        } else if task.channel == "shorts" {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "produce_shorts",
+                84,
+                &format!("쇼츠 영상(Kie.ai) 기획·생성 중: {}", task.topic),
+                &task.rationale,
+                &mut progress_ctx,
+            )
+            .await;
+
+            let img_settings = tokio::task::spawn_blocking(|| {
+                image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+
+            if let Err(key_err) = crate::shorts::require_kie_api_key(&img_settings) {
+                partial_warn = true;
+                let now_i = now_epoch_ms();
+                ensure_inbox_item_dedup(
+                    &mut agent.inbox,
+                    AgentInboxItem {
+                        id: format!("inb_kie_{}", now_i),
+                        kind: "kie_api_key_needed".to_string(),
+                        status: "open".to_string(),
+                        title: "쇼츠 영상 생성을 위해 Kie.ai API 키가 필요합니다".to_string(),
+                        summary: format!("계획된 쇼츠 주제: {}", task.topic),
+                        post_id: None,
+                        deck_id: None,
+                        audit_id: None,
+                        tracked_id: None,
+                        url: None,
+                        question: Some("쇼츠 영상 생성은 Kie.ai 전용입니다. API 설정에서 Kie.ai API 키를 입력해 주세요.".to_string()),
+                        rationale: Some(key_err.clone()),
+                        created_at: now_i,
+                        resolved_at: None,
+                    },
+                );
+                steps.push(AgentStepLog {
+                    phase: "produce_shorts".to_string(),
+                    label: "쇼츠 생성 보류 (Kie.ai 키 필요)".to_string(),
+                    status: "warn".to_string(),
+                    detail: key_err,
+                    timestamp: now_epoch_ms(),
+                });
+            } else {
+                let req = crate::shorts::PlanShortsRequest {
+                    topic: task.topic.clone(),
+                    instructions: composed_inst,
+                    aspect_ratio: agent.config.shorts_aspect_ratio.clone(),
+                    model: agent
+                        .config
+                        .shorts_model
+                        .clone()
+                        .unwrap_or_else(|| crate::shorts::DEFAULT_SHORTS_MODEL.to_string()),
+                    duration_sec: agent.config.shorts_duration_sec,
+                    scene_count: agent.config.shorts_scene_count,
+                    with_audio: agent.config.shorts_with_audio,
+                    business_id: Some(biz.id.clone()),
+                    business_context: scheduler::build_business_context(Some(&biz), "auto"),
+                    quality_directives: sns_directives.clone(),
+                    ref_image_path: biz.images.first().map(|img| img.path.clone()),
+                    text_model: eff_model.clone(),
+                };
+                match crate::shorts::plan_shorts_project(&agy_path, &req).await {
+                    Ok(planned) => {
+                        let app_c = app.clone();
+                        let on_p = move |msg: &str| {
+                            let _ = app_c.emit("shorts-progress", msg);
+                        };
+                        match crate::shorts::generate_shorts_videos(&planned, &img_settings, None, &on_p).await {
+                            Ok(gen_proj) => {
+                                let saved_proj = tokio::task::spawn_blocking(move || {
+                                    crate::shorts::upsert_shorts_project_in(
+                                        &env_check::shorts_projects_file_path(),
+                                        gen_proj,
+                                    )
+                                })
+                                .await
+                                .ok()
+                                .and_then(|r| r.ok())
+                                .unwrap_or(planned);
+                                let _ = app.emit("scheduler-shorts-updated", &saved_proj.id);
+                                steps.push(AgentStepLog {
+                                    phase: "produce_shorts".to_string(),
+                                    label: "쇼츠 영상 제작 완료".to_string(),
+                                    status: "ok".to_string(),
+                                    detail: format!(
+                                        "\"{}\" (Kie.ai {} · {}씬)",
+                                        saved_proj.title,
+                                        saved_proj.model,
+                                        saved_proj.scenes.len()
+                                    ),
+                                    timestamp: now_epoch_ms(),
+                                });
+
+                                let vid_targets = agent.config.shorts_publish_targets.clone();
+                                if !vid_targets.is_empty() {
+                                    let mode_str = agent.config.autonomy_mode.as_str();
+                                    let now_i = now_epoch_ms();
+                                    if mode_str == "full_auto" {
+                                        let app_state = app.state::<AppState>();
+                                        match crate::publish_shorts_video_targets_internal(
+                                            app,
+                                            &app_state,
+                                            &saved_proj.id,
+                                            &vid_targets,
+                                            Some(&biz.id),
+                                            None,
+                                            None,
+                                            None,
+                                        )
+                                        .await
+                                        {
+                                            Ok(resp) if resp.success_count > 0 => {
+                                                let _ = app.emit("scheduler-shorts-updated", &resp.project.id);
+                                                let ok_names: Vec<String> = resp
+                                                    .outcomes
+                                                    .iter()
+                                                    .filter(|o| o.ok)
+                                                    .map(|o| o.display_name.clone())
+                                                    .collect();
+                                                steps.push(AgentStepLog {
+                                                    phase: "publish_shorts".to_string(),
+                                                    label: "쇼츠 영상 자동 업로드".to_string(),
+                                                    status: "ok".to_string(),
+                                                    detail: format!("{} 업로드 완료", ok_names.join("·")),
+                                                    timestamp: now_epoch_ms(),
+                                                });
+                                            }
+                                            _ => {
+                                                partial_warn = true;
+                                                ensure_inbox_item_dedup(
+                                                    &mut agent.inbox,
+                                                    AgentInboxItem {
+                                                        id: format!("inb_shpub_{}", now_i),
+                                                        kind: "shorts_publish_approval".to_string(),
+                                                        status: "open".to_string(),
+                                                        title: format!("쇼츠 영상 업로드 확인: {}", saved_proj.title),
+                                                        summary: format!("대상 {}곳 · 로그인 확인 후 승인해 주세요.", vid_targets.len()),
+                                                        post_id: None,
+                                                        deck_id: Some(saved_proj.id.clone()),
+                                                        audit_id: None,
+                                                        tracked_id: None,
+                                                        url: None,
+                                                        question: Some("승인 버튼을 누르면 설정된 영상 플랫폼에 업로드합니다.".to_string()),
+                                                        rationale: Some(task.rationale.clone()),
+                                                        created_at: now_i,
+                                                        resolved_at: None,
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    } else {
+                                        ensure_inbox_item_dedup(
+                                            &mut agent.inbox,
+                                            AgentInboxItem {
+                                                id: format!("inb_shpub_{}", now_i),
+                                                kind: "shorts_publish_approval".to_string(),
+                                                status: "open".to_string(),
+                                                title: format!("쇼츠 영상 업로드 승인 대기: {}", saved_proj.title),
+                                                summary: format!(
+                                                    "대상: {}",
+                                                    vid_targets
+                                                        .iter()
+                                                        .map(|t| crate::platforms::video_sns::video_platform_display_name(&t.platform))
+                                                        .collect::<Vec<_>>()
+                                                        .join("·")
+                                                ),
+                                                post_id: None,
+                                                deck_id: Some(saved_proj.id.clone()),
+                                                audit_id: None,
+                                                tracked_id: None,
+                                                url: None,
+                                                question: Some("승인 버튼을 누르면 선택한 영상 플랫폼에 바로 업로드합니다.".to_string()),
+                                                rationale: Some(task.rationale.clone()),
+                                                created_at: now_i,
+                                                resolved_at: None,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                partial_warn = true;
+                                steps.push(AgentStepLog {
+                                    phase: "produce_shorts".to_string(),
+                                    label: "쇼츠 영상 생성 실패".to_string(),
+                                    status: "warn".to_string(),
+                                    detail: err,
+                                    timestamp: now_epoch_ms(),
+                                });
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        partial_warn = true;
+                        steps.push(AgentStepLog {
+                            phase: "produce_shorts".to_string(),
+                            label: "쇼츠 기획 실패".to_string(),
+                            status: "warn".to_string(),
+                            detail: err,
+                            timestamp: now_epoch_ms(),
+                        });
+                    }
                 }
             }
         }
@@ -3498,10 +3941,101 @@ pub(crate) async fn approve_inbox_publish(
         .iter()
         .position(|i| i.id == inbox_id)
         .ok_or_else(|| "해당 인박스 항목을 찾지 못했습니다.".to_string())?;
+
+    // Handle Shorts video publish approval when kind == "shorts_publish_approval"
+    if agent.inbox[inbox_idx].kind == "shorts_publish_approval" {
+        if let Some(proj_id) = agent.inbox[inbox_idx].deck_id.clone() {
+            let targets = if agent.config.shorts_publish_targets.is_empty() {
+                vec![crate::platforms::sns::SnsUploadTarget {
+                    platform: "youtube".to_string(),
+                    profile_id: None,
+                    target_url: None,
+                    visibility: Some("public".to_string()),
+                }]
+            } else {
+                agent.config.shorts_publish_targets.clone()
+            };
+            let app_state = app.state::<AppState>();
+            let resp = crate::publish_shorts_video_targets_internal(
+                app,
+                &app_state,
+                &proj_id,
+                &targets,
+                clean_opt(Some(&agent.business_id)).as_deref(),
+                None,
+                None,
+                None,
+            )
+            .await?;
+            if resp.success_count == 0 {
+                let errs: Vec<String> = resp
+                    .outcomes
+                    .iter()
+                    .map(|o| format!("{}: {}", o.display_name, o.message))
+                    .collect();
+                return Err(format!("쇼츠 영상 업로드 실패: {}", errs.join(" | ")));
+            }
+            let now = now_epoch_ms();
+            if let Some(first_url) = resp.outcomes.iter().find_map(|o| o.url.clone()) {
+                agent.inbox[inbox_idx].url = Some(first_url);
+            }
+            agent.inbox[inbox_idx].status = "resolved".to_string();
+            agent.inbox[inbox_idx].resolved_at = Some(now);
+            agent.updated_at = now;
+            let saved = save_agent_snapshot(app, agent).await?;
+            let _ = app.emit("scheduler-shorts-updated", &proj_id);
+            let _ = app.emit("agent-store-updated", agent_id);
+            return Ok(saved);
+        }
+    }
+
+    // Handle Card News SNS publish approval if deck_id is present without post_id
+    if agent.inbox[inbox_idx].post_id.is_none() {
+        if let Some(deck_id) = agent.inbox[inbox_idx].deck_id.clone() {
+            let platforms = if agent.config.cardnews_publish_platforms.is_empty() {
+                vec!["instagram".to_string()]
+            } else {
+                agent.config.cardnews_publish_platforms.clone()
+            };
+            let app_state = app.state::<AppState>();
+            let resp = crate::publish_cardnews_sns_internal(
+                app,
+                &app_state,
+                &deck_id,
+                &platforms,
+                clean_opt(Some(&agent.business_id)).as_deref(),
+                agent.config.cardnews_sns_profile_id.as_deref(),
+                None,
+                agent.config.facebook_page_url.as_deref(),
+                None,
+            )
+            .await?;
+            if resp.success_count == 0 {
+                let errs: Vec<String> = resp
+                    .outcomes
+                    .iter()
+                    .map(|o| format!("{}: {}", o.display_name, o.message))
+                    .collect();
+                return Err(format!("카드뉴스 SNS 업로드 실패: {}", errs.join(" | ")));
+            }
+            let now = now_epoch_ms();
+            if let Some(first_url) = resp.outcomes.iter().find_map(|o| o.url.clone()) {
+                agent.inbox[inbox_idx].url = Some(first_url);
+            }
+            agent.inbox[inbox_idx].status = "resolved".to_string();
+            agent.inbox[inbox_idx].resolved_at = Some(now);
+            agent.updated_at = now;
+            let saved = save_agent_snapshot(app, agent).await?;
+            let _ = app.emit("scheduler-cardnews-updated", &deck_id);
+            let _ = app.emit("agent-store-updated", agent_id);
+            return Ok(saved);
+        }
+    }
+
     let post_id = agent.inbox[inbox_idx]
         .post_id
         .clone()
-        .ok_or_else(|| "승인할 블로그 글 ID가 없습니다.".to_string())?;
+        .ok_or_else(|| "승인할 블로그 글 또는 카드뉴스 ID가 없습니다.".to_string())?;
 
     let post = tokio::task::spawn_blocking({
         let pid = post_id.clone();
@@ -4599,11 +5133,48 @@ async fn tool_manage_cardnews(
                 Err(err) => Ok(tool_msg("manage_cardnews", "error", "내보내기 실패", err)),
             }
         }
+        "confirm" => {
+            let bid = agent.business_id.clone();
+            let confirmed = args_obj
+                .get("confirmed")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let d_opt = tokio::task::spawn_blocking(move || find_deck(deck_id, bid))
+                .await
+                .map_err(|e| format!("카드뉴스 로드 실패: {}", e))??;
+            let Some(deck) = d_opt else {
+                return Ok(tool_msg("manage_cardnews", "warn", "카드뉴스 없음", "대상 deck_id를 찾지 못했습니다."));
+            };
+            let did = deck.id.clone();
+            let updated = tokio::task::spawn_blocking(move || {
+                crate::cardnews::set_deck_confirmed_in(
+                    &env_check::cardnews_decks_file_path(),
+                    &did,
+                    confirmed,
+                )
+            })
+            .await
+            .map_err(|e| format!("카드뉴스 승인 변경 실패: {}", e))??;
+            let _ = app.emit("scheduler-cardnews-updated", &updated.id);
+            actions_summary.push(format!(
+                "카드뉴스 {} {}",
+                updated.title,
+                if confirmed { "발행 승인" } else { "승인 해제" }
+            ));
+            Ok(AgentToolResult {
+                tool: "manage_cardnews".to_string(),
+                status: "ok".to_string(),
+                title: if confirmed { "카드뉴스 발행 승인 완료" } else { "카드뉴스 승인 해제" }.to_string(),
+                detail: updated.title,
+                deck_id: Some(updated.id),
+                ..Default::default()
+            })
+        }
         _ => Ok(tool_msg(
             "manage_cardnews",
             "warn",
             "지원하지 않는 action",
-            "action은 list, get, delete, review_consistency, regenerate_slides, export 중 하나여야 합니다.",
+            "action은 list, get, confirm, delete, review_consistency, regenerate_slides, export 중 하나여야 합니다.",
         )),
     }
 }
@@ -4613,6 +5184,15 @@ fn parse_schedule_action(raw: &str) -> ScheduleActionKind {
         "generate_cardnews" => ScheduleActionKind::GenerateCardnews,
         "generate_and_upload_blog" => ScheduleActionKind::GenerateAndUploadBlog,
         "upload_confirmed_blog" => ScheduleActionKind::UploadConfirmedBlog,
+        "generate_shorts" | "shorts" => ScheduleActionKind::GenerateShorts,
+        "generate_and_upload_shorts" | "shorts_upload" => {
+            ScheduleActionKind::GenerateAndUploadShorts
+        }
+        "upload_confirmed_shorts" => ScheduleActionKind::UploadConfirmedShorts,
+        "generate_and_upload_cardnews" | "cardnews_sns" => {
+            ScheduleActionKind::GenerateAndUploadCardnews
+        }
+        "upload_confirmed_cardnews" => ScheduleActionKind::UploadConfirmedCardnews,
         "analyze_trend" => ScheduleActionKind::AnalyzeTrend,
         "run_content_agent" => ScheduleActionKind::RunContentAgent,
         _ => ScheduleActionKind::GenerateBlog,
@@ -4758,6 +5338,9 @@ async fn tool_manage_scheduler(
                             cardnews_config: CardNewsJobConfig::default(),
                             upload_config: UploadJobConfig::default(),
                             trend_config: Default::default(),
+                            shorts_config: Default::default(),
+                            sns_upload_config: Default::default(),
+                            video_upload_config: Default::default(),
                             timing: scheduler::ScheduleTiming::default(),
                             graph: None,
                             trend_report_id: None,
@@ -4796,6 +5379,47 @@ async fn tool_manage_scheduler(
                         if !wds.is_empty() {
                             job.timing.cadence = scheduler::CadenceKind::Weekdays;
                             job.timing.weekdays = wds;
+                        }
+                    }
+                    if let Some(arr) = args_c.get("sns_platforms").and_then(Value::as_array) {
+                        let plats: Vec<String> = arr
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect();
+                        let norm = crate::platforms::sns::normalize_sns_platforms_list(&plats);
+                        if !norm.is_empty() {
+                            job.sns_upload_config.platforms = norm;
+                        }
+                    }
+                    if let Some(fb) = args_c.get("facebook_page_url").and_then(Value::as_str) {
+                        job.sns_upload_config.facebook_page_url = clean_opt(Some(fb));
+                    }
+                    if let Some(sm) = args_c.get("shorts_model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        job.shorts_config.model = Some(sm.to_string());
+                    }
+                    if let Some(dur) = args_c.get("shorts_duration_sec").and_then(Value::as_u64) {
+                        job.shorts_config.duration_sec = (dur as u32).clamp(4, 15);
+                    }
+                    if let Some(sc) = args_c.get("shorts_scene_count").and_then(Value::as_u64) {
+                        job.shorts_config.scene_count = (sc as usize).clamp(1, 4);
+                    }
+                    if let Some(ar) = args_c.get("shorts_aspect_ratio").and_then(Value::as_str) {
+                        job.shorts_config.aspect_ratio = crate::shorts::normalize_video_aspect_ratio(ar);
+                    }
+                    if let Some(v_targets) = args_c.get("video_targets").and_then(|v| {
+                        serde_json::from_value::<Vec<crate::platforms::sns::SnsUploadTarget>>(v.clone()).ok()
+                    }) {
+                        let norm = crate::platforms::video_sns::normalize_video_targets(&v_targets);
+                        if !norm.is_empty() {
+                            job.video_upload_config.targets = norm;
+                        }
+                    }
+                    if let Some(s_targets) = args_c.get("sns_targets").and_then(|v| {
+                        serde_json::from_value::<Vec<crate::platforms::sns::SnsUploadTarget>>(v.clone()).ok()
+                    }) {
+                        if !s_targets.is_empty() {
+                            job.sns_upload_config.targets = s_targets;
                         }
                     }
                     let mut norm = scheduler::normalize_job(job, now_ms);
@@ -5240,6 +5864,9 @@ async fn tool_manage_trends(
                         cardnews_config: CardNewsJobConfig::default(),
                         upload_config: UploadJobConfig::default(),
                         trend_config: Default::default(),
+                        shorts_config: Default::default(),
+                        sns_upload_config: Default::default(),
+                        video_upload_config: Default::default(),
                         timing: scheduler::ScheduleTiming::default(),
                         graph: None,
                         trend_report_id: Some(rep.id.clone()),
@@ -5407,12 +6034,13 @@ async fn tool_manage_app_settings(
             .await
             .map_err(|e| format!("설정 상태 조회 실패: {}", e))?;
             let summary = format!(
-                "이미지 공급자: {} (deAPI 키={}, deAPI 모델={}, Kie 키={}, Kie 모델={})\n네이버 트렌드 OpenAPI 키={}, SearchAd 키={}\n에이전트 텍스트 모델: {}\n전역 스케줄러: {} ({}개 작업)",
+                "이미지 공급자: {} (deAPI 키={}, deAPI 모델={}, Kie 키={}, Kie 모델={})\n쇼츠 영상 생성(Kie.ai 전용): {}\n네이버 트렌드 OpenAPI 키={}, SearchAd 키={}\n에이전트 텍스트 모델: {}\n전역 스케줄러: {} ({}개 작업)",
                 img.provider.as_deref().unwrap_or("deapi"),
                 if img.deapi_api_key.trim().is_empty() { "미설정" } else { "연동됨" },
                 img.deapi_model.as_deref().unwrap_or("기본"),
                 if img.kie_api_key.trim().is_empty() { "미설정" } else { "연동됨" },
                 img.kie_model.as_deref().unwrap_or("기본"),
+                if img.kie_api_key.trim().is_empty() { "Kie.ai API 키 미설정 (설정 필요)" } else { "사용 가능 (Kie.ai 연동됨)" },
                 if tr.naver_client_id.trim().is_empty() { "미설정" } else { "연동됨" },
                 if tr.naver_ad_api_key.trim().is_empty() { "미설정" } else { "연동됨" },
                 agent.config.text_model.as_deref().unwrap_or("기본(gemini-helium-low)"),
@@ -5519,6 +6147,7 @@ fn tool_navigate_app(
         "trend",
         "quality",
         "cardnews",
+        "shorts",
         "single-image",
         "business",
         "scheduler",
@@ -5923,6 +6552,739 @@ async fn tool_browse_url(
     }
 }
 
+async fn tool_generate_shorts(
+    app: &tauri::AppHandle,
+    agent: &ContentAgent,
+    agy_path: &str,
+    text_model: Option<&str>,
+    clean_attached: &[String],
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let topic = args_obj
+        .get("topic")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_default();
+    if topic.is_empty() {
+        return Ok(tool_msg(
+            "generate_shorts",
+            "warn",
+            "주제 필요",
+            "생성할 쇼츠 영상의 주제(topic)를 지정해 주세요.",
+        ));
+    }
+
+    let img_settings = tokio::task::spawn_blocking(|| {
+        image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default();
+
+    if let Err(key_err) = crate::shorts::require_kie_api_key(&img_settings) {
+        let _ = app.emit("open-settings", "kie");
+        return Ok(tool_msg(
+            "generate_shorts",
+            "warn",
+            "Kie.ai API 키 설정 필요",
+            format!(
+                "{} (API 설정 창에서 Kie.ai 키를 입력한 뒤 다시 요청해 주세요.)",
+                key_err
+            ),
+        ));
+    }
+
+    let biz_id = clean_opt(Some(&agent.business_id));
+    let biz = tokio::task::spawn_blocking({
+        let bid = biz_id.clone();
+        move || {
+            let list = load_businesses_from(&env_check::businesses_file_path()).unwrap_or_default();
+            bid.and_then(|id| list.into_iter().find(|b| b.id == id))
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let directives = tokio::task::spawn_blocking({
+        let bid = biz_id.clone();
+        move || {
+            crate::quality::load_active_directive_lines(
+                &env_check::quality_store_file_path(),
+                bid.as_deref(),
+                "sns",
+            )
+        }
+    })
+    .await
+    .unwrap_or_default();
+
+    let ref_img = args_obj
+        .get("ref_image_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| clean_attached.first().cloned())
+        .or_else(|| {
+            biz.as_ref()
+                .and_then(|b| b.images.first())
+                .map(|i| i.path.clone())
+        });
+
+    let model = args_obj
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| agent.config.shorts_model.clone())
+        .unwrap_or_else(|| crate::shorts::DEFAULT_SHORTS_MODEL.to_string());
+    let aspect_ratio = args_obj
+        .get("aspect_ratio")
+        .and_then(Value::as_str)
+        .map(crate::shorts::normalize_video_aspect_ratio)
+        .unwrap_or_else(|| agent.config.shorts_aspect_ratio.clone());
+    let duration_sec = args_obj
+        .get("duration_sec")
+        .and_then(Value::as_u64)
+        .map(|v| (v as u32).clamp(4, 15))
+        .unwrap_or(agent.config.shorts_duration_sec);
+    let scene_count = args_obj
+        .get("scene_count")
+        .and_then(Value::as_u64)
+        .map(|v| (v as usize).clamp(1, 4))
+        .unwrap_or(agent.config.shorts_scene_count);
+    let with_audio = args_obj
+        .get("with_audio")
+        .and_then(Value::as_bool)
+        .unwrap_or(agent.config.shorts_with_audio);
+    let instructions = args_obj
+        .get("instructions")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let req = crate::shorts::PlanShortsRequest {
+        topic,
+        instructions,
+        aspect_ratio,
+        model,
+        duration_sec,
+        scene_count,
+        with_audio,
+        business_id: biz_id,
+        business_context: scheduler::build_business_context(biz.as_ref(), "auto"),
+        quality_directives: directives,
+        ref_image_path: ref_img,
+        text_model: text_model.map(str::to_string),
+    };
+
+    let planned = match crate::shorts::plan_shorts_project(agy_path, &req).await {
+        Ok(p) => p,
+        Err(err) => {
+            return Ok(tool_msg(
+                "generate_shorts",
+                "error",
+                "쇼츠 기획 실패",
+                err,
+            ));
+        }
+    };
+
+    let app_c = app.clone();
+    let on_p = move |msg: &str| {
+        let _ = app_c.emit("shorts-progress", msg);
+    };
+    match crate::shorts::generate_shorts_videos(&planned, &img_settings, None, &on_p).await {
+        Ok(gen_proj) => {
+            let saved = tokio::task::spawn_blocking(move || {
+                crate::shorts::upsert_shorts_project_in(
+                    &env_check::shorts_projects_file_path(),
+                    gen_proj,
+                )
+            })
+            .await
+            .map_err(|e| format!("쇼츠 저장 실패: {}", e))??;
+            let _ = app.emit("scheduler-shorts-updated", &saved.id);
+            actions_summary.push(format!("쇼츠 영상 생성: {}", saved.title));
+            Ok(AgentToolResult {
+                tool: "generate_shorts".to_string(),
+                status: "ok".to_string(),
+                title: format!("쇼츠 영상 생성 완료: {}", saved.title),
+                detail: format!(
+                    "Kie.ai {} · {} · {}씬 MP4 저장 완료 (id={})",
+                    saved.model,
+                    saved.aspect_ratio,
+                    saved.scenes.len(),
+                    saved.id
+                ),
+                shorts_id: Some(saved.id),
+                ..Default::default()
+            })
+        }
+        Err(err) => Ok(tool_msg(
+            "generate_shorts",
+            "error",
+            "쇼츠 영상 생성 실패",
+            err,
+        )),
+    }
+}
+
+async fn tool_manage_shorts(
+    app: &tauri::AppHandle,
+    agent: &ContentAgent,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let action = args_obj
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .trim()
+        .to_ascii_lowercase();
+    let project_id = args_obj
+        .get("project_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    match action.as_str() {
+        "list" => {
+            let bid = clean_opt(Some(&agent.business_id));
+            let items = tokio::task::spawn_blocking(move || {
+                let mut all = crate::shorts::load_shorts_projects_from(
+                    &env_check::shorts_projects_file_path(),
+                )
+                .unwrap_or_default();
+                if let Some(ref b) = bid {
+                    let filtered: Vec<_> = all
+                        .iter()
+                        .filter(|p| p.business_id.as_deref() == Some(b.as_str()))
+                        .cloned()
+                        .collect();
+                    if !filtered.is_empty() {
+                        all = filtered;
+                    }
+                }
+                all
+            })
+            .await
+            .unwrap_or_default();
+            if items.is_empty() {
+                return Ok(tool_msg(
+                    "manage_shorts",
+                    "ok",
+                    "저장된 쇼츠 없음",
+                    "아직 생성된 쇼츠 영상 프로젝트가 없습니다.",
+                ));
+            }
+            let lines: Vec<String> = items
+                .iter()
+                .take(10)
+                .map(|p| {
+                    let done_cnt = p.scenes.iter().filter(|s| s.video_path.is_some()).count();
+                    format!(
+                        "- id={} | \"{}\" | {} | {}/{}씬 완료",
+                        p.id,
+                        p.title,
+                        p.model,
+                        done_cnt,
+                        p.scenes.len()
+                    )
+                })
+                .collect();
+            Ok(tool_msg(
+                "manage_shorts",
+                "ok",
+                format!("저장된 쇼츠 {}건", items.len()),
+                lines.join("\n"),
+            ))
+        }
+        "get" => {
+            let pid = project_id.clone();
+            let item = tokio::task::spawn_blocking(move || {
+                let all = crate::shorts::load_shorts_projects_from(
+                    &env_check::shorts_projects_file_path(),
+                )
+                .unwrap_or_default();
+                match pid {
+                    Some(id) => all.into_iter().find(|p| p.id == id),
+                    None => all.into_iter().next(),
+                }
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some(p) = item else {
+                return Ok(tool_msg("manage_shorts", "warn", "쇼츠 없음", "해당 쇼츠 프로젝트를 찾지 못했습니다."));
+            };
+            Ok(AgentToolResult {
+                tool: "manage_shorts".to_string(),
+                status: "ok".to_string(),
+                title: p.title.clone(),
+                detail: format!(
+                    "id={} · 모델={} · 비율={} · {}씬 · 캡션: {}",
+                    p.id,
+                    p.model,
+                    p.aspect_ratio,
+                    p.scenes.len(),
+                    p.caption.chars().take(120).collect::<String>()
+                ),
+                shorts_id: Some(p.id),
+                ..Default::default()
+            })
+        }
+        "delete" => {
+            let Some(pid) = project_id else {
+                return Ok(tool_msg("manage_shorts", "warn", "ID 필요", "삭제할 project_id를 지정해 주세요."));
+            };
+            let pid_c = pid.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::shorts::delete_shorts_project_in(
+                    &env_check::shorts_projects_file_path(),
+                    &env_check::shorts_videos_dir(),
+                    &pid_c,
+                )
+            })
+            .await
+            .map_err(|e| format!("쇼츠 삭제 실패: {}", e))??;
+            let _ = app.emit("scheduler-shorts-updated", "");
+            actions_summary.push(format!("쇼츠 삭제: {}", pid));
+            Ok(tool_msg("manage_shorts", "ok", "쇼츠 삭제 완료", format!("id={}", pid)))
+        }
+        "confirm" => {
+            let confirmed = args_obj
+                .get("confirmed")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let pid = project_id.clone();
+            let target_id = tokio::task::spawn_blocking(move || {
+                let all = crate::shorts::load_shorts_projects_from(
+                    &env_check::shorts_projects_file_path(),
+                )
+                .unwrap_or_default();
+                match pid {
+                    Some(id) => all.into_iter().find(|p| p.id == id).map(|p| p.id),
+                    None => all.into_iter().next().map(|p| p.id),
+                }
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some(tid) = target_id else {
+                return Ok(tool_msg("manage_shorts", "warn", "쇼츠 없음", "승인할 쇼츠 프로젝트를 찾지 못했습니다."));
+            };
+            let tid_c = tid.clone();
+            let updated = tokio::task::spawn_blocking(move || {
+                crate::shorts::set_shorts_confirmed_in(
+                    &env_check::shorts_projects_file_path(),
+                    &tid_c,
+                    confirmed,
+                )
+            })
+            .await
+            .map_err(|e| format!("쇼츠 승인 변경 실패: {}", e))??;
+            let _ = app.emit("scheduler-shorts-updated", &updated.id);
+            Ok(AgentToolResult {
+                tool: "manage_shorts".to_string(),
+                status: "ok".to_string(),
+                title: if confirmed { "쇼츠 발행 승인 완료" } else { "쇼츠 승인 해제" }.to_string(),
+                detail: updated.title,
+                shorts_id: Some(updated.id),
+                ..Default::default()
+            })
+        }
+        "export" => {
+            let pid = project_id.clone();
+            let item = tokio::task::spawn_blocking(move || {
+                let all = crate::shorts::load_shorts_projects_from(
+                    &env_check::shorts_projects_file_path(),
+                )
+                .unwrap_or_default();
+                match pid {
+                    Some(id) => all.into_iter().find(|p| p.id == id),
+                    None => all.into_iter().next(),
+                }
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some(proj) = item else {
+                return Ok(tool_msg("manage_shorts", "warn", "쇼츠 없음", "내보낼 쇼츠 프로젝트를 찾지 못했습니다."));
+            };
+            let home_dl = std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .map(|h| std::path::PathBuf::from(h).join("Downloads").join(&proj.id))
+                .unwrap_or_else(|_| std::env::temp_dir().join(&proj.id));
+            let dest_dir = args_obj
+                .get("export_dir")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or(home_dl);
+            let pid_out = proj.id.clone();
+            match tokio::task::spawn_blocking(move || {
+                crate::shorts::export_shorts_project_to(&proj, &dest_dir)
+            })
+            .await
+            .map_err(|e| format!("쇼츠 내보내기 실패: {}", e))?
+            {
+                Ok(res) => {
+                    actions_summary.push(format!("쇼츠 MP4 {}개 내보내기", res.video_count));
+                    Ok(AgentToolResult {
+                        tool: "manage_shorts".to_string(),
+                        status: "ok".to_string(),
+                        title: format!("쇼츠 MP4 {}개 내보내기 완료", res.video_count),
+                        detail: res.export_dir,
+                        shorts_id: Some(pid_out),
+                        ..Default::default()
+                    })
+                }
+                Err(err) => Ok(tool_msg("manage_shorts", "error", "쇼츠 내보내기 실패", err)),
+            }
+        }
+        _ => Ok(tool_msg(
+            "manage_shorts",
+            "warn",
+            "지원하지 않는 action",
+            "list, get, delete, export 중 선택해 주세요.",
+        )),
+    }
+}
+
+async fn tool_publish_cardnews(
+    app: &tauri::AppHandle,
+    agent: &ContentAgent,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let deck_id_arg = args_obj
+        .get("deck_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let bid = clean_opt(Some(&agent.business_id));
+    let target_deck = tokio::task::spawn_blocking({
+        let did = deck_id_arg.clone();
+        let bid_c = bid.clone();
+        move || {
+            let decks = load_decks_from(&env_check::cardnews_decks_file_path()).unwrap_or_default();
+            if let Some(id) = did {
+                decks.into_iter().find(|d| d.id == id)
+            } else {
+                decks
+                    .iter()
+                    .find(|d| bid_c.as_deref().map(|b| d.business_id.as_deref() == Some(b)).unwrap_or(true))
+                    .cloned()
+                    .or_else(|| decks.into_iter().next())
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let Some(deck) = target_deck else {
+        return Ok(tool_msg(
+            "publish_cardnews",
+            "warn",
+            "업로드할 카드뉴스 없음",
+            "저장된 카드뉴스 덱을 찾지 못했습니다. 먼저 카드뉴스를 생성해 주세요.",
+        ));
+    };
+
+    let raw_plats: Vec<String> = args_obj
+        .get("platforms")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            if let Some(p) = args_obj.get("platform").and_then(Value::as_str) {
+                vec![p.to_string()]
+            } else if !agent.config.cardnews_publish_platforms.is_empty() {
+                agent.config.cardnews_publish_platforms.clone()
+            } else {
+                vec!["instagram".to_string()]
+            }
+        });
+
+    let profile_id = args_obj
+        .get("profile_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| agent.config.cardnews_sns_profile_id.clone());
+
+    let fb_url = args_obj
+        .get("facebook_page_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| agent.config.facebook_page_url.clone());
+
+    let app_state = app.state::<AppState>();
+    let explicit_targets: Option<Vec<crate::platforms::sns::SnsUploadTarget>> = args_obj
+        .get("targets")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+
+    let pub_res = if let Some(t_list) = explicit_targets.filter(|l| !l.is_empty()) {
+        crate::publish_cardnews_sns_targets_internal(
+            app,
+            &app_state,
+            &deck.id,
+            &t_list,
+            bid.as_deref(),
+            None,
+        )
+        .await
+    } else if !agent.config.cardnews_publish_targets.is_empty() && args_obj.get("platforms").is_none() && args_obj.get("platform").is_none() {
+        crate::publish_cardnews_sns_targets_internal(
+            app,
+            &app_state,
+            &deck.id,
+            &agent.config.cardnews_publish_targets,
+            bid.as_deref(),
+            None,
+        )
+        .await
+    } else {
+        crate::publish_cardnews_sns_internal(
+            app,
+            &app_state,
+            &deck.id,
+            &raw_plats,
+            bid.as_deref(),
+            profile_id.as_deref(),
+            None,
+            fb_url.as_deref(),
+            None,
+        )
+        .await
+    };
+    match pub_res
+    {
+        Ok(resp) => {
+            let _ = app.emit("scheduler-cardnews-updated", &resp.deck.id);
+            let lines: Vec<String> = resp
+                .outcomes
+                .iter()
+                .map(|o| {
+                    if o.ok {
+                        format!(
+                            "✓ {}: {}",
+                            o.display_name,
+                            o.url.as_deref().unwrap_or(&o.message)
+                        )
+                    } else {
+                        format!("✗ {}: {}", o.display_name, o.message)
+                    }
+                })
+                .collect();
+            let first_url = resp.outcomes.iter().find_map(|o| o.url.clone());
+            if resp.success_count > 0 {
+                actions_summary.push(format!(
+                    "카드뉴스 SNS {}곳 업로드 완료",
+                    resp.success_count
+                ));
+            }
+            Ok(AgentToolResult {
+                tool: "publish_cardnews".to_string(),
+                status: if resp.success_count == 0 {
+                    "error"
+                } else if resp.success_count < resp.outcomes.len() {
+                    "warn"
+                } else {
+                    "ok"
+                }
+                .to_string(),
+                title: format!(
+                    "카드뉴스 SNS 업로드 ({}/{} 성공)",
+                    resp.success_count,
+                    resp.outcomes.len()
+                ),
+                detail: lines.join("\n"),
+                deck_id: Some(resp.deck.id),
+                url: first_url,
+                ..Default::default()
+            })
+        }
+        Err(err) => Ok(tool_msg(
+            "publish_cardnews",
+            "error",
+            "카드뉴스 SNS 업로드 실패",
+            err,
+        )),
+    }
+}
+
+async fn tool_publish_shorts(
+    app: &tauri::AppHandle,
+    agent: &ContentAgent,
+    args_obj: &Value,
+    actions_summary: &mut Vec<String>,
+) -> Result<AgentToolResult, String> {
+    let proj_id_arg = args_obj
+        .get("project_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let bid = clean_opt(Some(&agent.business_id));
+
+    let target_proj = tokio::task::spawn_blocking({
+        let pid = proj_id_arg.clone();
+        let bid_c = bid.clone();
+        move || {
+            let list = crate::shorts::load_shorts_projects_from(
+                &env_check::shorts_projects_file_path(),
+            )
+            .unwrap_or_default();
+            if let Some(id) = pid {
+                list.into_iter().find(|p| p.id == id)
+            } else {
+                list.iter()
+                    .find(|p| bid_c.as_deref().map(|b| p.business_id.as_deref() == Some(b)).unwrap_or(true))
+                    .cloned()
+                    .or_else(|| list.into_iter().next())
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let Some(proj) = target_proj else {
+        return Ok(tool_msg(
+            "publish_shorts",
+            "warn",
+            "업로드할 쇼츠 없음",
+            "저장된 쇼츠 영상 프로젝트를 찾지 못했습니다.",
+        ));
+    };
+
+    let targets: Vec<crate::platforms::sns::SnsUploadTarget> = args_obj
+        .get("targets")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_else(|| {
+            if let Some(arr) = args_obj.get("platforms").and_then(Value::as_array) {
+                let prof = args_obj
+                    .get("profile_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|p| crate::platforms::sns::SnsUploadTarget {
+                        platform: p.to_string(),
+                        profile_id: prof.clone(),
+                        target_url: None,
+                        visibility: Some("public".to_string()),
+                    })
+                    .collect()
+            } else if !agent.config.shorts_publish_targets.is_empty() {
+                agent.config.shorts_publish_targets.clone()
+            } else {
+                vec![crate::platforms::sns::SnsUploadTarget {
+                    platform: "youtube".to_string(),
+                    profile_id: None,
+                    target_url: None,
+                    visibility: Some("public".to_string()),
+                }]
+            }
+        });
+
+    let scene_index = args_obj
+        .get("scene_index")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+
+    let app_state = app.state::<AppState>();
+    match crate::publish_shorts_video_targets_internal(
+        app,
+        &app_state,
+        &proj.id,
+        &targets,
+        bid.as_deref(),
+        scene_index,
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(resp) => {
+            let _ = app.emit("scheduler-shorts-updated", &resp.project.id);
+            let lines: Vec<String> = resp
+                .outcomes
+                .iter()
+                .map(|o| {
+                    let prof_lbl = o
+                        .profile_id
+                        .as_deref()
+                        .map(|p| format!(" [프로필:{}]", p))
+                        .unwrap_or_default();
+                    if o.ok {
+                        format!(
+                            "✓ {}{}: {}",
+                            o.display_name,
+                            prof_lbl,
+                            o.url.as_deref().unwrap_or(&o.message)
+                        )
+                    } else {
+                        format!("✗ {}{}: {}", o.display_name, prof_lbl, o.message)
+                    }
+                })
+                .collect();
+            let first_url = resp.outcomes.iter().find_map(|o| o.url.clone());
+            if resp.success_count > 0 {
+                actions_summary.push(format!("쇼츠 영상 {}곳 업로드 완료", resp.success_count));
+            }
+            Ok(AgentToolResult {
+                tool: "publish_shorts".to_string(),
+                status: if resp.success_count == 0 {
+                    "error"
+                } else if resp.success_count < resp.outcomes.len() {
+                    "warn"
+                } else {
+                    "ok"
+                }
+                .to_string(),
+                title: format!(
+                    "쇼츠 영상 업로드 ({}/{} 성공)",
+                    resp.success_count,
+                    resp.outcomes.len()
+                ),
+                detail: lines.join("\n"),
+                shorts_id: Some(resp.project.id),
+                url: first_url,
+                ..Default::default()
+            })
+        }
+        Err(err) => Ok(tool_msg(
+            "publish_shorts",
+            "error",
+            "쇼츠 영상 업로드 실패",
+            err,
+        )),
+    }
+}
+
 async fn dispatch_agent_tool(
     app: &tauri::AppHandle,
     agent_id: &str,
@@ -6078,6 +7440,43 @@ async fn dispatch_agent_tool(
             }
             if let Some(b) = args_obj.get("enable_cardnews").and_then(Value::as_bool) {
                 agent.config.enable_cardnews = b;
+            }
+            if let Some(b) = args_obj.get("enable_shorts").and_then(Value::as_bool) {
+                agent.config.enable_shorts = b;
+            }
+            if let Some(m) = args_obj.get("shorts_model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                agent.config.shorts_model = Some(m.to_string());
+            }
+            if let Some(ar) = args_obj.get("shorts_aspect_ratio").and_then(Value::as_str) {
+                agent.config.shorts_aspect_ratio = crate::shorts::normalize_video_aspect_ratio(ar);
+            }
+            if let Some(d) = args_obj.get("shorts_duration_sec").and_then(Value::as_u64) {
+                agent.config.shorts_duration_sec = (d as u32).clamp(4, 15);
+            }
+            if let Some(sc) = args_obj.get("shorts_scene_count").and_then(Value::as_u64) {
+                agent.config.shorts_scene_count = (sc as usize).clamp(1, 4);
+            }
+            if let Some(au) = args_obj.get("shorts_with_audio").and_then(Value::as_bool) {
+                agent.config.shorts_with_audio = au;
+            }
+            if let Some(arr) = args_obj.get("cardnews_publish_platforms").and_then(Value::as_array) {
+                let plats: Vec<String> = arr.iter().filter_map(Value::as_str).map(str::to_string).collect();
+                agent.config.cardnews_publish_platforms =
+                    crate::platforms::sns::normalize_sns_platforms_list(&plats);
+            }
+            if let Some(fb) = args_obj.get("facebook_page_url").and_then(Value::as_str) {
+                agent.config.facebook_page_url = clean_opt(Some(fb));
+            }
+            if let Some(ct) = args_obj.get("cardnews_publish_targets").and_then(|v| {
+                serde_json::from_value::<Vec<crate::platforms::sns::SnsUploadTarget>>(v.clone()).ok()
+            }) {
+                agent.config.cardnews_publish_targets = ct;
+            }
+            if let Some(st) = args_obj.get("shorts_publish_targets").and_then(|v| {
+                serde_json::from_value::<Vec<crate::platforms::sns::SnsUploadTarget>>(v.clone()).ok()
+            }) {
+                agent.config.shorts_publish_targets =
+                    crate::platforms::video_sns::normalize_video_targets(&st);
             }
             if let Some(p) = args_obj.get("blog_platform").and_then(Value::as_str) {
                 agent.config.blog_platform = if p.trim().eq_ignore_ascii_case("tistory") {
@@ -7420,6 +8819,67 @@ async fn dispatch_agent_tool(
             )
             .await;
             Box::pin(tool_browse_url(app, agent, args_obj, actions_summary)).await
+        }
+        "generate_shorts" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "produce_shorts",
+                pct,
+                "쇼츠 영상(Kie.ai) 기획 및 생성 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_generate_shorts(
+                app,
+                agent,
+                agy_path,
+                model,
+                clean_attached,
+                args_obj,
+                actions_summary,
+            ))
+            .await
+        }
+        "manage_shorts" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "tool",
+                pct,
+                "쇼츠 영상 보관함을 조회·관리하는 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_manage_shorts(app, agent, args_obj, actions_summary)).await
+        }
+        "publish_cardnews" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "publish_cardnews",
+                pct,
+                "SNS(인스타그램·페이스북·쓰레드)에 카드뉴스 업로드 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_publish_cardnews(app, agent, args_obj, actions_summary)).await
+        }
+        "publish_shorts" => {
+            emit_agent_progress(
+                app,
+                agent_id,
+                "publish_shorts",
+                pct,
+                "유튜브·틱톡·인스타그램·쓰레드·네이버TV에 쇼츠 영상 업로드 중...",
+                "",
+                &mut dummy_ctx,
+            )
+            .await;
+            Box::pin(tool_publish_shorts(app, agent, args_obj, actions_summary)).await
         }
         other => Ok(tool_msg(
             other,

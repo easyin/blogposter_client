@@ -17,7 +17,10 @@
 
   const INBOX_KIND_META = {
     approval_publish: { label: "발행 승인", pillClass: "pill-info" },
+    cardnews_publish_approval: { label: "SNS 발행 승인", pillClass: "pill-info" },
+    shorts_publish_approval: { label: "쇼츠 발행 승인", pillClass: "pill-info" },
     cardnews_ready: { label: "카드뉴스 완료", pillClass: "pill-ok" },
+    kie_api_key_needed: { label: "Kie.ai 키 필요", pillClass: "pill-warn" },
     ask_conversion: { label: "문의전환 확인", pillClass: "pill-warn" },
     need_views: { label: "조회수 입력", pillClass: "pill-neutral" },
   };
@@ -29,6 +32,10 @@
     generate_blog_post: "블로그 글 생성",
     generate_cardnews: "카드뉴스 제작",
     publish_blog_post: "블로그 업로드",
+    publish_cardnews: "카드뉴스 SNS 업로드",
+    generate_shorts: "쇼츠 영상 생성 (Kie.ai)",
+    publish_shorts: "쇼츠 영상 업로드",
+    manage_shorts: "쇼츠 보관함 관리",
     audit_performance: "성과 수집 · 진단",
     record_feedback: "피드백 반영 재진단",
     register_tracked_url: "URL 성과 추적 등록",
@@ -108,6 +115,23 @@
         autonomy_mode: opts.autonomyMode || "approval",
         enable_blog: opts.enableBlog !== false,
         enable_cardnews: opts.enableCardnews !== false,
+        enable_shorts: Boolean(opts.enableShorts),
+        shorts_model: opts.shortsModel || "veo3_fast",
+        shorts_aspect_ratio: opts.shortsAspectRatio || "9:16",
+        shorts_duration_sec: Number.isFinite(opts.shortsDurationSec) ? opts.shortsDurationSec : 8,
+        shorts_scene_count: Number.isFinite(opts.shortsSceneCount) ? opts.shortsSceneCount : 1,
+        shorts_with_audio: opts.shortsWithAudio !== false,
+        cardnews_publish_platforms: Array.isArray(opts.cardnewsPublishPlatforms)
+          ? [...opts.cardnewsPublishPlatforms]
+          : [],
+        cardnews_sns_profile_id: opts.cardnewsSnsProfileId || null,
+        facebook_page_url: opts.facebookPageUrl || null,
+        cardnews_publish_targets: Array.isArray(opts.cardnewsPublishTargets)
+          ? [...opts.cardnewsPublishTargets]
+          : [],
+        shorts_publish_targets: Array.isArray(opts.shortsPublishTargets)
+          ? [...opts.shortsPublishTargets]
+          : [],
         blog_platform: opts.blogPlatform === "tistory" ? "tistory" : "naver",
         blog_profile_id: opts.blogProfileId || null,
         blog_url: opts.blogUrl || null,
@@ -214,6 +238,9 @@
     showToast,
     presentParsedError,
     getExtraProfilesForBusiness,
+    getSelectableBrowserProfiles,
+    openBrowserProfileManager,
+    triggerPlatformLoginForBusiness,
     getCardNewsConfig,
     formatShortTimestamp,
     openExternalSafe,
@@ -234,6 +261,9 @@
     progress: null,
     chatBusy: false,
     confirmDeleteId: null,
+    drawerTargetsAgentId: null,
+    draftCnTargets: [],
+    draftShortsTargets: [],
   };
 
   const els = {
@@ -284,6 +314,14 @@
     cfgAutonomy: document.getElementById("agent-cfg-autonomy"),
     cfgEnableBlog: document.getElementById("agent-cfg-enable-blog"),
     cfgEnableCardnews: document.getElementById("agent-cfg-enable-cardnews"),
+    cfgEnableShorts: document.getElementById("agent-cfg-enable-shorts"),
+    cfgManageProfilesBtn: document.getElementById("agent-cfg-manage-profiles-btn"),
+    cfgCnAddTargetBtn: document.getElementById("agent-cfg-cn-add-target-btn"),
+    cfgCnTargetsList: document.getElementById("agent-cfg-cn-targets-list"),
+    cfgShortsAddTargetBtn: document.getElementById("agent-cfg-shorts-add-target-btn"),
+    cfgShortsTargetsList: document.getElementById("agent-cfg-shorts-targets-list"),
+    cfgShortsModel: document.getElementById("agent-cfg-shorts-model"),
+    cfgShortsDuration: document.getElementById("agent-cfg-shorts-duration"),
     cfgTextModel: document.getElementById("agent-cfg-text-model"),
     cfgBlogPlatform: document.getElementById("agent-cfg-blog-platform"),
     cfgBlogProfile: document.getElementById("agent-cfg-blog-profile"),
@@ -372,20 +410,150 @@
 
   function populateProfileSelect(selectEl, businessId, platform, currentVal = "") {
     if (!selectEl) return;
-    const prev = currentVal || selectEl.value || "";
+    const prev = currentVal ?? selectEl.value ?? "";
     selectEl.innerHTML = "";
-    const defOpt = document.createElement("option");
-    defOpt.value = "";
-    defOpt.textContent = "기본 프로필";
-    selectEl.appendChild(defOpt);
-    const extras = getExtraProfilesForBusiness?.(businessId || null, platform || "naver") || [];
-    for (const p of extras) {
+    const selectable =
+      getSelectableBrowserProfiles?.(businessId || null, platform || "naver") || [
+        { id: "", label: "기본 프로필" },
+        ...(getExtraProfilesForBusiness?.(businessId || null, platform || "naver") || []).map((p) => ({
+          id: p.id,
+          label: p.account ? `${p.label} (${p.account})` : p.label,
+        })),
+      ];
+    for (const p of selectable) {
       const opt = document.createElement("option");
-      opt.value = p.id;
-      opt.textContent = p.account ? `${p.label} (${p.account})` : p.label;
+      opt.value = p.id || "";
+      opt.textContent = p.label;
       selectEl.appendChild(opt);
     }
-    selectEl.value = prev && extras.some((p) => p.id === prev) ? prev : "";
+    if (prev && !selectable.some((p) => (p.id || "") === prev)) {
+      const opt = document.createElement("option");
+      opt.value = prev;
+      opt.textContent = `알 수 없는 프로필 (${prev})`;
+      selectEl.appendChild(opt);
+    }
+    selectEl.value = prev || "";
+  }
+
+  function hydrateAgentTargetsFromConfig(c) {
+    const rawCn = Array.isArray(c?.cardnews_publish_targets) ? c.cardnews_publish_targets : [];
+    const cnTargets =
+      rawCn.length > 0
+        ? rawCn.map((t) => ({
+            platform: String(t.platform || "instagram").toLowerCase(),
+            profile_id: String(t.profile_id || "").trim(),
+            target_url: String(t.target_url || "").trim(),
+            visibility: "",
+          }))
+        : (Array.isArray(c?.cardnews_publish_platforms) ? c.cardnews_publish_platforms : []).map((p) => ({
+            platform: String(p || "instagram").toLowerCase(),
+            profile_id: String(c?.cardnews_sns_profile_id || "").trim(),
+            target_url: String(p || "").toLowerCase() === "facebook" ? String(c?.facebook_page_url || "").trim() : "",
+            visibility: "",
+          }));
+
+    const rawSh = Array.isArray(c?.shorts_publish_targets) ? c.shorts_publish_targets : [];
+    const shortsTargets = rawSh.map((t) => ({
+      platform: String(t.platform || "youtube").toLowerCase(),
+      profile_id: String(t.profile_id || "").trim(),
+      target_url: String(t.target_url || "").trim(),
+      visibility: String(t.visibility || (t.platform === "youtube" ? "public" : "")).trim(),
+    }));
+    return { cnTargets, shortsTargets };
+  }
+
+  function renderAgentTargetsList(container, targets, businessId, platformOptions, { showFbUrl = false, showYtVis = false } = {}) {
+    if (!container) return;
+    container.innerHTML = "";
+    if (!Array.isArray(targets) || targets.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "agent-empty-box";
+      empty.textContent = "자동 업로드 대상 미설정 (추가 버튼으로 플랫폼과 브라우저 프로필을 지정하세요)";
+      container.appendChild(empty);
+      return;
+    }
+
+    targets.forEach((t, idx) => {
+      const row = document.createElement("div");
+      row.className = "upload-target-row";
+
+      const platSel = document.createElement("select");
+      platSel.className = "upload-target-plat-select";
+      for (const optDef of platformOptions) {
+        const opt = document.createElement("option");
+        opt.value = optDef.value;
+        opt.textContent = optDef.label;
+        platSel.appendChild(opt);
+      }
+      platSel.value = t.platform || platformOptions[0].value;
+      platSel.onchange = () => {
+        t.platform = platSel.value;
+        if (t.platform === "youtube" && !t.visibility) t.visibility = "public";
+        renderAgentTargetsList(container, targets, businessId, platformOptions, { showFbUrl, showYtVis });
+      };
+
+      const profSel = document.createElement("select");
+      profSel.className = "upload-target-profile-select";
+      profSel.title = "업로드에 사용할 전용 Chrome 브라우저 프로필";
+      populateProfileSelect(profSel, businessId, t.platform, t.profile_id || "");
+      profSel.onchange = () => {
+        t.profile_id = profSel.value;
+      };
+
+      row.append(platSel, profSel);
+
+      if (showYtVis && t.platform === "youtube") {
+        const visSel = document.createElement("select");
+        visSel.className = "upload-target-vis-select";
+        for (const [v, l] of [
+          ["public", "공개"],
+          ["unlisted", "일부 공개"],
+          ["private", "비공개"],
+        ]) {
+          const o = document.createElement("option");
+          o.value = v;
+          o.textContent = l;
+          visSel.appendChild(o);
+        }
+        visSel.value = t.visibility || "public";
+        visSel.onchange = () => {
+          t.visibility = visSel.value;
+        };
+        row.appendChild(visSel);
+      }
+
+      if (showFbUrl && t.platform === "facebook") {
+        const fbIn = document.createElement("input");
+        fbIn.type = "url";
+        fbIn.className = "upload-target-extra-input";
+        fbIn.placeholder = "페이스북 페이지 URL (선택)";
+        fbIn.value = t.target_url || "";
+        fbIn.oninput = () => {
+          t.target_url = fbIn.value;
+        };
+        row.appendChild(fbIn);
+      }
+
+      const loginBtn = document.createElement("button");
+      loginBtn.type = "button";
+      loginBtn.className = "btn btn-ghost btn-sm";
+      loginBtn.textContent = "로그인";
+      loginBtn.onclick = () =>
+        void triggerPlatformLoginForBusiness?.(t.platform, businessId || null, t.profile_id || null);
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "btn btn-ghost btn-sm";
+      rmBtn.textContent = "×";
+      rmBtn.title = "대상 삭제";
+      rmBtn.onclick = () => {
+        targets.splice(idx, 1);
+        renderAgentTargetsList(container, targets, businessId, platformOptions, { showFbUrl, showYtVis });
+      };
+
+      row.append(loginBtn, rmBtn);
+      container.appendChild(row);
+    });
   }
 
   function populateCardNewsModeOptions() {
@@ -589,6 +757,44 @@
         openBtn.onclick = () => bridge.openSavedPost?.(item.post_id);
 
         actions.append(pubBtn, draftBtn, openBtn);
+      } else if (item.kind === "cardnews_publish_approval" && item.deck_id) {
+        const pubSnsBtn = document.createElement("button");
+        pubSnsBtn.type = "button";
+        pubSnsBtn.className = "btn btn-primary btn-sm";
+        pubSnsBtn.textContent = "SNS 업로드 승인";
+        pubSnsBtn.onclick = () => void handleApprovePublish(agent.id, item.id, "publish", pubSnsBtn);
+
+        const openCnBtn = document.createElement("button");
+        openCnBtn.type = "button";
+        openCnBtn.className = "btn btn-secondary btn-sm";
+        openCnBtn.textContent = "카드뉴스 보기";
+        openCnBtn.onclick = () => bridge.openCardNewsDeck?.(item.deck_id);
+
+        actions.append(pubSnsBtn, openCnBtn);
+      } else if (item.kind === "shorts_publish_approval" && item.deck_id) {
+        const pubShBtn = document.createElement("button");
+        pubShBtn.type = "button";
+        pubShBtn.className = "btn btn-primary btn-sm";
+        pubShBtn.textContent = "쇼츠 업로드 승인";
+        pubShBtn.onclick = () => void handleApprovePublish(agent.id, item.id, "publish", pubShBtn);
+
+        const openShBtn = document.createElement("button");
+        openShBtn.type = "button";
+        openShBtn.className = "btn btn-secondary btn-sm";
+        openShBtn.textContent = "쇼츠 보기";
+        openShBtn.onclick = () => {
+          setStageTab?.("shorts");
+          window.ShortsStudio?.openProject?.(item.deck_id);
+        };
+
+        actions.append(pubShBtn, openShBtn);
+      } else if (item.kind === "kie_api_key_needed") {
+        const keyBtn = document.createElement("button");
+        keyBtn.type = "button";
+        keyBtn.className = "btn btn-primary btn-sm";
+        keyBtn.textContent = "Kie.ai API 키 입력";
+        keyBtn.onclick = () => bridge.openSettingsModal?.({ focusKie: true });
+        actions.append(keyBtn);
       } else if (item.kind === "cardnews_ready" && item.deck_id) {
         const openCnBtn = document.createElement("button");
         openCnBtn.type = "button";
@@ -782,11 +988,20 @@
     }
 
     if (tr.deck_id) {
+      const isShortsTool =
+        tr.tool === "generate_shorts" || tr.tool === "publish_shorts" || tr.tool === "manage_shorts";
       const cnBtn = document.createElement("button");
       cnBtn.type = "button";
       cnBtn.className = "btn btn-secondary btn-sm";
-      cnBtn.textContent = "카드뉴스 스튜디오 열기";
-      cnBtn.onclick = () => bridge.openCardNewsDeck?.(tr.deck_id);
+      cnBtn.textContent = isShortsTool ? "쇼츠 스튜디오 열기" : "카드뉴스 스튜디오 열기";
+      cnBtn.onclick = () => {
+        if (isShortsTool) {
+          setStageTab?.("shorts");
+          window.ShortsStudio?.openProject?.(tr.deck_id);
+        } else {
+          bridge.openCardNewsDeck?.(tr.deck_id);
+        }
+      };
       actions.appendChild(cnBtn);
     }
 
@@ -1054,6 +1269,48 @@
     if (els.cfgAutonomy) els.cfgAutonomy.value = c.autonomy_mode || "approval";
     if (els.cfgEnableBlog) els.cfgEnableBlog.checked = c.enable_blog !== false;
     if (els.cfgEnableCardnews) els.cfgEnableCardnews.checked = c.enable_cardnews !== false;
+    if (els.cfgEnableShorts) els.cfgEnableShorts.checked = Boolean(c.enable_shorts);
+    if (agState.drawerTargetsAgentId !== `${agent.id}:${agent.updated_at || 0}`) {
+      const hydrated = hydrateAgentTargetsFromConfig(c);
+      agState.draftCnTargets = hydrated.cnTargets;
+      agState.draftShortsTargets = hydrated.shortsTargets;
+      agState.drawerTargetsAgentId = `${agent.id}:${agent.updated_at || 0}`;
+    }
+    renderAgentTargetsList(
+      els.cfgCnTargetsList,
+      agState.draftCnTargets,
+      agent.business_id,
+      [
+        { value: "instagram", label: "인스타그램" },
+        { value: "facebook", label: "페이스북" },
+        { value: "threads", label: "쓰레드" },
+      ],
+      { showFbUrl: true }
+    );
+    renderAgentTargetsList(
+      els.cfgShortsTargetsList,
+      agState.draftShortsTargets,
+      agent.business_id,
+      [
+        { value: "youtube", label: "유튜브 쇼츠" },
+        { value: "tiktok", label: "틱톡" },
+        { value: "instagram", label: "인스타그램 릴스" },
+        { value: "threads", label: "쓰레드" },
+        { value: "naver_tv", label: "네이버TV" },
+      ],
+      { showYtVis: true }
+    );
+    if (els.cfgShortsModel) {
+      const targetModel = c.shorts_model || "veo3_fast";
+      if (targetModel && !Array.from(els.cfgShortsModel.options).some((o) => o.value === targetModel)) {
+        const opt = document.createElement("option");
+        opt.value = targetModel;
+        opt.textContent = targetModel;
+        els.cfgShortsModel.appendChild(opt);
+      }
+      els.cfgShortsModel.value = targetModel;
+    }
+    if (els.cfgShortsDuration) els.cfgShortsDuration.value = String(c.shorts_duration_sec ?? 8);
     if (els.cfgTextModel) els.cfgTextModel.value = c.text_model || "";
     const plat = c.blog_platform || "naver";
     if (els.cfgBlogPlatform) els.cfgBlogPlatform.value = plat;
@@ -1401,7 +1658,7 @@
       showToast(
         mode === "draft"
           ? "임시저장 업로드를 완료했습니다."
-          : "블로그 발행을 완료하고 성과 추적을 시작했습니다."
+          : "발행 승인을 완료했습니다."
       );
     } catch (err) {
       presentParsedError(err, "발행 승인 처리 실패");
@@ -1465,10 +1722,37 @@
     let agent = getActiveAgent();
     const enableBlog = Boolean(els.cfgEnableBlog?.checked);
     const enableCardnews = Boolean(els.cfgEnableCardnews?.checked);
-    if (!enableBlog && !enableCardnews) {
-      showToast("블로그 또는 카드뉴스 중 최소 1개 채널을 켜 두세요.");
+    const enableShorts = Boolean(els.cfgEnableShorts?.checked);
+    if (!enableBlog && !enableCardnews && !enableShorts) {
+      showToast("블로그·카드뉴스·쇼츠 중 최소 1개 채널을 켜 두세요.");
       return;
     }
+    const normalizeTargetsForSave = (list, allowed) => {
+      const out = [];
+      const seen = new Set();
+      for (const t of Array.isArray(list) ? list : []) {
+        const plat = String(t?.platform || "").trim().toLowerCase();
+        if (!allowed.includes(plat)) continue;
+        const prof = String(t?.profile_id || "").trim() || null;
+        const url = String(t?.target_url || "").trim() || null;
+        const vis = String(t?.visibility || "").trim() || null;
+        const key = `${plat}::${prof || ""}::${(url || "").toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ platform: plat, profile_id: prof, target_url: url, visibility: vis });
+      }
+      return out;
+    };
+    const cnTargets = normalizeTargetsForSave(agState.draftCnTargets, ["instagram", "facebook", "threads"]);
+    const shortsTargets = normalizeTargetsForSave(agState.draftShortsTargets, [
+      "youtube",
+      "tiktok",
+      "instagram",
+      "threads",
+      "naver_tv",
+    ]);
+    const snsPlatforms = Array.from(new Set(cnTargets.map((t) => t.platform)));
+    const firstFbUrl = cnTargets.find((t) => t.platform === "facebook" && t.target_url)?.target_url || null;
     const weekdays = [];
     els.cfgWeekdaysWrap?.querySelectorAll('input[type="checkbox"]:checked').forEach((cb) => {
       const n = parseInt(cb.value, 10);
@@ -1487,6 +1771,13 @@
         autonomy_mode: els.cfgAutonomy?.value || "approval",
         enable_blog: enableBlog,
         enable_cardnews: enableCardnews,
+        enable_shorts: enableShorts,
+        shorts_model: els.cfgShortsModel?.value || "veo3_fast",
+        shorts_duration_sec: Math.min(15, Math.max(4, parseInt(els.cfgShortsDuration?.value ?? "8", 10) || 8)),
+        cardnews_publish_platforms: snsPlatforms,
+        facebook_page_url: firstFbUrl,
+        cardnews_publish_targets: cnTargets,
+        shorts_publish_targets: shortsTargets,
         text_model: els.cfgTextModel?.value.trim() || null,
         blog_platform: els.cfgBlogPlatform?.value === "tistory" ? "tistory" : "naver",
         blog_profile_id: els.cfgBlogProfile?.value || null,
@@ -1702,6 +1993,51 @@
     const active = getActiveAgent();
     syncBlogUrlLabel(els.cfgBlogPlatform.value);
     populateProfileSelect(els.cfgBlogProfile, active.business_id, els.cfgBlogPlatform.value);
+  });
+  els.cfgManageProfilesBtn?.addEventListener("click", () => {
+    const active = getActiveAgent();
+    openBrowserProfileManager?.(active.business_id || null);
+  });
+  els.cfgCnAddTargetBtn?.addEventListener("click", () => {
+    const active = getActiveAgent();
+    const opts = ["instagram", "facebook", "threads"];
+    const nextPlat = opts.find((p) => !agState.draftCnTargets.some((t) => t.platform === p)) || "instagram";
+    agState.draftCnTargets.push({ platform: nextPlat, profile_id: "", target_url: "", visibility: "" });
+    renderAgentTargetsList(
+      els.cfgCnTargetsList,
+      agState.draftCnTargets,
+      active.business_id,
+      [
+        { value: "instagram", label: "인스타그램" },
+        { value: "facebook", label: "페이스북" },
+        { value: "threads", label: "쓰레드" },
+      ],
+      { showFbUrl: true }
+    );
+  });
+  els.cfgShortsAddTargetBtn?.addEventListener("click", () => {
+    const active = getActiveAgent();
+    const opts = ["youtube", "tiktok", "instagram", "threads", "naver_tv"];
+    const nextPlat = opts.find((p) => !agState.draftShortsTargets.some((t) => t.platform === p)) || "youtube";
+    agState.draftShortsTargets.push({
+      platform: nextPlat,
+      profile_id: "",
+      target_url: "",
+      visibility: nextPlat === "youtube" ? "public" : "",
+    });
+    renderAgentTargetsList(
+      els.cfgShortsTargetsList,
+      agState.draftShortsTargets,
+      active.business_id,
+      [
+        { value: "youtube", label: "유튜브 쇼츠" },
+        { value: "tiktok", label: "틱톡" },
+        { value: "instagram", label: "인스타그램 릴스" },
+        { value: "threads", label: "쓰레드" },
+        { value: "naver_tv", label: "네이버TV" },
+      ],
+      { showYtVis: true }
+    );
   });
   els.cfgSaveBtn?.addEventListener("click", () => void handleSaveSettings());
   els.deleteBtn?.addEventListener("click", async () => {

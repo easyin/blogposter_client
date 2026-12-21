@@ -1,5 +1,7 @@
 pub mod naver;
+pub mod sns;
 pub mod tistory;
+pub mod video_sns;
 
 use crate::cdp::{self, CdpSession};
 use serde::{Deserialize, Serialize};
@@ -96,6 +98,12 @@ pub fn get_platform(id: &str) -> Option<Box<dyn BlogPlatform>> {
     match id {
         "naver" => Some(Box::new(naver::NaverBlogPlatform)),
         "tistory" => Some(Box::new(tistory::TistoryPlatform)),
+        "instagram" => Some(Box::new(sns::InstagramPlatform)),
+        "facebook" => Some(Box::new(sns::FacebookPlatform)),
+        "threads" => Some(Box::new(sns::ThreadsPlatform)),
+        "youtube" => Some(Box::new(video_sns::YouTubePlatform)),
+        "tiktok" => Some(Box::new(video_sns::TikTokPlatform)),
+        "naver_tv" => Some(Box::new(video_sns::NaverTvPlatform)),
         _ => None,
     }
 }

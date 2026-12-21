@@ -15,6 +15,8 @@
     appendLog,
     getVisiblePresetsForBusiness,
     getExtraProfilesForBusiness,
+    getSelectableBrowserProfiles,
+    openBrowserProfileManager,
     triggerPlatformLoginForBusiness,
     formatShortTimestamp,
   } = bridge;
@@ -26,6 +28,11 @@
     generate_cardnews: "카드뉴스 생성",
     generate_and_upload_blog: "즉석 생성 + 업로드",
     upload_confirmed_blog: "승인 글 순차 업로드",
+    generate_shorts: "쇼츠 영상 생성 (Kie.ai)",
+    generate_and_upload_shorts: "쇼츠 생성 + 영상 업로드",
+    upload_confirmed_shorts: "승인 쇼츠 영상 업로드",
+    generate_and_upload_cardnews: "카드뉴스 + SNS 업로드",
+    upload_confirmed_cardnews: "승인 카드뉴스 SNS 업로드",
     analyze_trend: "트렌드 분석 · 저장",
     run_content_agent: "AI 총괄 에이전트",
   };
@@ -474,11 +481,42 @@
     const sel = document.createElement("select");
     sel.className = "wf-input";
     stopDragInWidget(sel);
-    for (const optDef of options) {
-      const opt = document.createElement("option");
-      opt.value = optDef.value;
-      opt.textContent = optDef.label;
-      sel.appendChild(opt);
+    const hasGroups = options.some((o) => o.group);
+    if (hasGroups) {
+      const groups = new Map();
+      const ungrouped = [];
+      for (const optDef of options) {
+        if (optDef.group) {
+          if (!groups.has(optDef.group)) groups.set(optDef.group, []);
+          groups.get(optDef.group).push(optDef);
+        } else {
+          ungrouped.push(optDef);
+        }
+      }
+      for (const optDef of ungrouped) {
+        const opt = document.createElement("option");
+        opt.value = optDef.value;
+        opt.textContent = optDef.label;
+        sel.appendChild(opt);
+      }
+      for (const [gName, list] of groups.entries()) {
+        const og = document.createElement("optgroup");
+        og.label = gName;
+        for (const optDef of list) {
+          const opt = document.createElement("option");
+          opt.value = optDef.value;
+          opt.textContent = optDef.label;
+          og.appendChild(opt);
+        }
+        sel.appendChild(og);
+      }
+    } else {
+      for (const optDef of options) {
+        const opt = document.createElement("option");
+        opt.value = optDef.value;
+        opt.textContent = optDef.label;
+        sel.appendChild(opt);
+      }
     }
     sel.value = value ?? "";
     sel.onchange = () => onChange(sel.value);
@@ -644,17 +682,12 @@
       const loginRow = document.createElement("div");
       loginRow.className = "wf-inline-actions";
       stopDragInWidget(loginRow);
-      const navBtn = document.createElement("button");
-      navBtn.type = "button";
-      navBtn.className = "btn btn-ghost btn-sm";
-      navBtn.textContent = "네이버 로그인";
-      navBtn.onclick = () => void triggerPlatformLoginForBusiness?.("naver", d.business_id || null);
-      const tisBtn = document.createElement("button");
-      tisBtn.type = "button";
-      tisBtn.className = "btn btn-ghost btn-sm";
-      tisBtn.textContent = "티스토리 로그인";
-      tisBtn.onclick = () => void triggerPlatformLoginForBusiness?.("tistory", d.business_id || null);
-      loginRow.append(navBtn, tisBtn);
+      const profMgrBtn = document.createElement("button");
+      profMgrBtn.type = "button";
+      profMgrBtn.className = "btn btn-secondary btn-sm wf-full-btn";
+      profMgrBtn.textContent = "🌐 브라우저 프로필 관리 · 로그인 ↗";
+      profMgrBtn.onclick = () => openBrowserProfileManager?.(d.business_id || null);
+      loginRow.append(profMgrBtn);
       body.appendChild(loginRow);
       return;
     }
@@ -1094,13 +1127,372 @@
       return;
     }
 
+    if (node.type === "confirmed_cardnews") {
+      const decks = window.CardNewsStudio?.getDecks?.() || [];
+      const confirmedCount = decks.filter((dk) => dk && dk.confirmed).length;
+      const hint = document.createElement("div");
+      hint.className = "wf-hint";
+      hint.textContent = `승인(Confirm)된 카드뉴스 ${confirmedCount}건 대기 중 (카드뉴스 스튜디오 미리보기에서 '발행 승인' 체크)`;
+      body.appendChild(hint);
+      return;
+    }
+
+    if (node.type === "confirmed_shorts") {
+      const projs = window.ShortsStudio?.getProjects?.() || [];
+      const confirmedCount = projs.filter((pr) => pr && pr.confirmed).length;
+      const hint = document.createElement("div");
+      hint.className = "wf-hint";
+      hint.textContent = `승인(Confirm)된 쇼츠 영상 ${confirmedCount}건 대기 중 (쇼츠 스튜디오에서 '발행 승인' 체크)`;
+      body.appendChild(hint);
+      return;
+    }
+
+    if (node.type === "gen_shorts") {
+      const hasKie = Boolean(String(bridge.getImageSettings?.()?.kie_api_key || "").trim());
+      if (!hasKie) {
+        const warn = document.createElement("div");
+        warn.className = "wf-kie-warn";
+        const span = document.createElement("span");
+        span.textContent = "Kie.ai API 키 미설정 (영상 전용)";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-primary btn-sm";
+        btn.textContent = "키 입력";
+        stopDragInWidget(btn);
+        btn.onclick = () => bridge.openSettingsModal?.({ focusKie: true });
+        warn.append(span, btn);
+        body.appendChild(warn);
+      }
+
+      const liveModels = window.ShortsStudio?.getModels?.() || [];
+      const presetModels =
+        liveModels.length > 0
+          ? liveModels.map((m) => ({
+              value: m.id,
+              label: m.name,
+              group: m.group || "",
+            }))
+          : [
+              { value: "veo3_fast", label: "Google Veo 3 Fast (추천)", group: "Google Veo" },
+              { value: "veo-3-1", label: "Google Veo 3.1 (고화질)", group: "Google Veo" },
+              { value: "muse/video-2-0", label: "Muse Video 2.0 (Meta)", group: "Muse Video" },
+              { value: "bytedance/seedance-2-5", label: "Seedance 2.5", group: "Seedance 시리즈" },
+              { value: "bytedance/seedance-2-5-flash", label: "Seedance 2.5 Flash", group: "Seedance 시리즈" },
+              { value: "bytedance/seedance-2-5-draft", label: "Seedance 2.5 Draft", group: "Seedance 시리즈" },
+              { value: "bytedance/seedance-2-0", label: "Seedance 2.0", group: "Seedance 시리즈" },
+              { value: "bytedance/seedance-2-0-fast", label: "Seedance 2.0 Fast", group: "Seedance 시리즈" },
+              { value: "bytedance/seedance-2-0-mini", label: "Seedance 2.0 Mini", group: "Seedance 시리즈" },
+              { value: "bytedance/seedance-1.5-pro", label: "Seedance 1.5 Pro", group: "Seedance 시리즈" },
+              { value: "bytedance/v1-pro-text-to-video", label: "Seedance V1 Pro", group: "Seedance 시리즈" },
+              { value: "bytedance/v1-lite-text-to-video", label: "Seedance V1 Lite", group: "Seedance 시리즈" },
+              { value: "kling-3.0-omni/text-to-video", label: "Kling 3.0 Omni", group: "Omni 시리즈" },
+              { value: "kling-3.0-omni/reference-to-video", label: "Kling 3.0 Omni Reference", group: "Omni 시리즈" },
+              { value: "gemini-omni-video", label: "Gemini Omni Video", group: "Omni 시리즈" },
+              { value: "kling-4.5-preview/text-to-video", label: "Kling 4.5 Preview", group: "Kling 시리즈" },
+              { value: "kling-3.0/video", label: "Kling 3.0", group: "Kling 시리즈" },
+              { value: "kling-2.6/text-to-video", label: "Kling 2.6", group: "Kling 시리즈" },
+              { value: "kling/v2-5-turbo-text-to-video-pro", label: "Kling 2.5 Turbo Pro", group: "Kling 시리즈" },
+              { value: "kling/v2-1-pro", label: "Kling 2.1 Pro", group: "Kling 시리즈" },
+              { value: "kling/v2-1-standard", label: "Kling 2.1 Standard", group: "Kling 시리즈" },
+              { value: "wan/2-7-text-to-video", label: "Alibaba Wan 2.7", group: "Wan 시리즈" },
+              { value: "wan/2-6-text-to-video", label: "Alibaba Wan 2.6", group: "Wan 시리즈" },
+              { value: "wan/2-5-text-to-video", label: "Alibaba Wan 2.5", group: "Wan 시리즈" },
+              { value: "wan/2-2-a14b-text-to-video-turbo", label: "Alibaba Wan 2.2 Turbo", group: "Wan 시리즈" },
+              { value: "ltx/2-5-pro-text-to-video", label: "LTX 2.5 Pro", group: "LTX 시리즈" },
+              { value: "ltx/2-5-fast-text-to-video", label: "LTX 2.5 Fast", group: "LTX 시리즈" },
+              { value: "sora-2/text-to-video", label: "OpenAI Sora 2", group: "기타 (Sora · Hailuo)" },
+              { value: "hailuo/02-text-to-video-standard", label: "MiniMax Hailuo 02", group: "기타 (Sora · Hailuo)" },
+            ];
+      if (d.model && !presetModels.some((m) => m.value === d.model)) {
+        presetModels.push({ value: d.model, label: d.model, group: "커스텀" });
+      }
+      body.appendChild(
+        makeField(
+          "Kie.ai 모델",
+          makeCompactSelect(presetModels, d.model || "veo3_fast", (val) => {
+            d.model = val;
+          })
+        )
+      );
+
+      const twoCol = document.createElement("div");
+      twoCol.className = "wf-2col";
+      twoCol.append(
+        makeCompactSelect(
+          [
+            { value: "9:16", label: "9:16 세로" },
+            { value: "16:9", label: "16:9 가로" },
+            { value: "1:1", label: "1:1 정사각" },
+          ],
+          d.aspect_ratio || "9:16",
+          (val) => {
+            d.aspect_ratio = val;
+          }
+        ),
+        makeCompactSelect(
+          [
+            { value: "5", label: "5초" },
+            { value: "6", label: "6초" },
+            { value: "8", label: "8초" },
+            { value: "10", label: "10초" },
+            { value: "12", label: "12초" },
+            { value: "15", label: "15초" },
+          ],
+          String(d.duration_sec || 8),
+          (val) => {
+            d.duration_sec = parseInt(val, 10) || 8;
+          }
+        )
+      );
+      body.appendChild(makeField("비율 · 길이", twoCol));
+
+      body.appendChild(
+        makeField(
+          "씬 개수",
+          makeCompactSelect(
+            [1, 2, 3, 4].map((n) => ({ value: String(n), label: `${n}씬` })),
+            String(d.scene_count || 1),
+            (val) => {
+              d.scene_count = parseInt(val, 10) || 1;
+            }
+          )
+        )
+      );
+
+      const audioLbl = document.createElement("label");
+      audioLbl.className = "check-option check-option-sm";
+      stopDragInWidget(audioLbl);
+      const audioCb = document.createElement("input");
+      audioCb.type = "checkbox";
+      audioCb.checked = d.with_audio !== false;
+      audioCb.onchange = () => {
+        d.with_audio = audioCb.checked;
+      };
+      audioLbl.append(audioCb, document.createTextNode("오디오 포함 (지원 모델)"));
+      body.appendChild(audioLbl);
+      return;
+    }
+
+    const buildProfileOptions = (activeBizId, platform, currentProfileId) => {
+      const list =
+        getSelectableBrowserProfiles?.(activeBizId, platform) || [
+          { id: "", label: "기본 브라우저 프로필" },
+          ...(getExtraProfilesForBusiness?.(activeBizId, platform) || []).map((p) => ({
+            id: p.id,
+            label: p.account ? `${p.label} (${p.account})` : p.label,
+          })),
+        ];
+      const opts = list.map((p) => ({ value: p.id || "", label: p.label }));
+      if (currentProfileId && !opts.some((o) => o.value === currentProfileId)) {
+        opts.push({ value: currentProfileId, label: `알 수 없는 프로필 (${currentProfileId})` });
+      }
+      return opts;
+    };
+
+    const renderWorkflowTargetRows = ({
+      targets,
+      platformOptions,
+      activeBizId,
+      showFbUrl = false,
+      showYtVis = false,
+      onSync,
+    }) => {
+      const listWrap = document.createElement("div");
+      listWrap.className = "wf-target-list";
+      stopDragInWidget(listWrap);
+
+      targets.forEach((t, idx) => {
+        const row = document.createElement("div");
+        row.className = "wf-target-row";
+
+        const top = document.createElement("div");
+        top.className = "wf-inline-actions";
+        const platSel = makeCompactSelect(platformOptions, t.platform || platformOptions[0].value, (val) => {
+          t.platform = val;
+          if (val === "youtube" && !t.visibility) t.visibility = "public";
+          onSync();
+          renderGraph();
+        });
+        platSel.style.flex = "1";
+
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "btn btn-ghost btn-sm";
+        rmBtn.textContent = "×";
+        rmBtn.title = "업로드 대상 제거";
+        rmBtn.disabled = targets.length <= 1;
+        stopDragInWidget(rmBtn);
+        rmBtn.onclick = () => {
+          if (targets.length <= 1) return;
+          targets.splice(idx, 1);
+          onSync();
+          renderGraph();
+        };
+        top.append(platSel, rmBtn);
+        row.appendChild(top);
+
+        const profRow = document.createElement("div");
+        profRow.className = "wf-inline-actions";
+        const profSel = makeCompactSelect(
+          buildProfileOptions(activeBizId, t.platform, t.profile_id || ""),
+          t.profile_id || "",
+          (val) => {
+            t.profile_id = val;
+            onSync();
+            updateValidationStatus();
+          }
+        );
+        profSel.style.flex = "1";
+        profSel.title = "이 업로드에 사용할 Chrome 브라우저 프로필";
+
+        const loginBtn = document.createElement("button");
+        loginBtn.type = "button";
+        loginBtn.className = "btn btn-ghost btn-sm";
+        loginBtn.textContent = "로그인";
+        loginBtn.title = "선택한 브라우저 프로필로 로그인 창 열기";
+        stopDragInWidget(loginBtn);
+        loginBtn.onclick = () =>
+          void triggerPlatformLoginForBusiness?.(t.platform, activeBizId, t.profile_id || null);
+
+        profRow.append(profSel, loginBtn);
+        row.appendChild(profRow);
+
+        if (showFbUrl && t.platform === "facebook") {
+          const fbIn = document.createElement("input");
+          fbIn.type = "text";
+          fbIn.className = "wf-input";
+          fbIn.placeholder = "페이스북 페이지 URL (비우면 개인 피드)";
+          fbIn.value = t.target_url || "";
+          stopDragInWidget(fbIn);
+          fbIn.oninput = () => {
+            t.target_url = fbIn.value;
+            onSync();
+          };
+          row.appendChild(fbIn);
+        }
+
+        if (showYtVis && t.platform === "youtube") {
+          const visSel = makeCompactSelect(
+            [
+              { value: "public", label: "유튜브 공개" },
+              { value: "unlisted", label: "일부 공개" },
+              { value: "private", label: "비공개" },
+            ],
+            t.visibility || "public",
+            (val) => {
+              t.visibility = val;
+              onSync();
+            }
+          );
+          row.appendChild(visSel);
+        }
+
+        listWrap.appendChild(row);
+      });
+
+      body.appendChild(makeField("업로드 대상 · 브라우저 프로필", listWrap));
+
+      const footerRow = document.createElement("div");
+      footerRow.className = "wf-inline-actions";
+      stopDragInWidget(footerRow);
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "btn btn-secondary btn-sm";
+      addBtn.style.flex = "1";
+      addBtn.textContent = "+ 대상 추가 (멀티 프로필)";
+      addBtn.onclick = () => {
+        const nextPlat =
+          platformOptions.find((o) => !targets.some((t) => t.platform === o.value))?.value ||
+          platformOptions[0].value;
+        targets.push({
+          platform: nextPlat,
+          profile_id: "",
+          target_url: "",
+          visibility: nextPlat === "youtube" ? "public" : "",
+        });
+        onSync();
+        renderGraph();
+      };
+
+      const mgrBtn = document.createElement("button");
+      mgrBtn.type = "button";
+      mgrBtn.className = "btn btn-ghost btn-sm";
+      mgrBtn.textContent = "프로필 관리 ↗";
+      mgrBtn.onclick = () => openBrowserProfileManager?.(activeBizId);
+
+      footerRow.append(addBtn, mgrBtn);
+      body.appendChild(footerRow);
+    };
+
+    if (node.type === "upload_sns") {
+      if (!Array.isArray(d.targets) || d.targets.length === 0) {
+        const legacyPlats =
+          Array.isArray(d.platforms) && d.platforms.length > 0 ? d.platforms : ["instagram"];
+        d.targets = legacyPlats.map((p) => ({
+          platform: p,
+          profile_id: d.profile_id || "",
+          target_url: p === "facebook" ? d.facebook_page_url || "" : "",
+          visibility: "",
+        }));
+      }
+      const syncSnsLegacy = () => {
+        d.platforms = Array.from(new Set(d.targets.map((t) => t.platform).filter(Boolean)));
+        const fbTarget = d.targets.find((t) => t.platform === "facebook" && t.target_url);
+        d.facebook_page_url = fbTarget ? fbTarget.target_url : "";
+      };
+      const bizNode =
+        sg.findInputSourceNode(wfState.graph, node.id, "business") ||
+        (wfState.graph?.nodes || []).find((n) => n.type === "business");
+      const activeBizId = (bizNode?.data?.business_id || "").trim() || null;
+
+      renderWorkflowTargetRows({
+        targets: d.targets,
+        platformOptions: [
+          { value: "instagram", label: "인스타그램" },
+          { value: "facebook", label: "페이스북" },
+          { value: "threads", label: "쓰레드" },
+        ],
+        activeBizId,
+        showFbUrl: true,
+        showYtVis: false,
+        onSync: syncSnsLegacy,
+      });
+      return;
+    }
+
+    if (node.type === "upload_shorts") {
+      if (!Array.isArray(d.targets) || d.targets.length === 0) {
+        d.targets = [{ platform: "youtube", profile_id: "", target_url: "", visibility: "public" }];
+      }
+      const bizNode =
+        sg.findInputSourceNode(wfState.graph, node.id, "business") ||
+        (wfState.graph?.nodes || []).find((n) => n.type === "business");
+      const activeBizId = (bizNode?.data?.business_id || "").trim() || null;
+
+      renderWorkflowTargetRows({
+        targets: d.targets,
+        platformOptions: [
+          { value: "youtube", label: "유튜브 쇼츠" },
+          { value: "tiktok", label: "틱톡" },
+          { value: "instagram", label: "인스타그램 릴스" },
+          { value: "threads", label: "쓰레드" },
+          { value: "naver_tv", label: "네이버TV" },
+        ],
+        activeBizId,
+        showFbUrl: false,
+        showYtVis: true,
+        onSync: () => updateValidationStatus(),
+      });
+      return;
+    }
+
     if (node.type === "upload_blog") {
       const platform = d.platform || "naver";
       const bizNode =
         sg.findInputSourceNode(wfState.graph, node.id, "business") ||
         (wfState.graph?.nodes || []).find((n) => n.type === "business");
       const activeBizId = (bizNode?.data?.business_id || "").trim() || null;
-      const extraProfiles = getExtraProfilesForBusiness?.(activeBizId, platform) || [];
 
       body.appendChild(
         makeField(
@@ -1113,42 +1505,38 @@
             platform,
             (val) => {
               d.platform = val;
-              d.profile_id = "";
               renderGraph();
             }
           )
         )
       );
 
-      if (extraProfiles.length > 0 || d.profile_id) {
-        const profOpts = [
-          { value: "", label: "기본 프로필" },
-          ...extraProfiles.map((p) => ({
-            value: p.id,
-            label: p.account ? `${p.label} (${p.account})` : p.label,
-          })),
-        ];
-        if (d.profile_id && !profOpts.some((o) => o.value === d.profile_id)) {
-          profOpts.push({ value: d.profile_id, label: `알 수 없는 프로필 (${d.profile_id})` });
-        }
-        const profRow = document.createElement("div");
-        profRow.className = "wf-inline-actions";
-        const profSel = makeCompactSelect(profOpts, d.profile_id || "", (val) => {
-          d.profile_id = val;
-          refreshConfirmedSourceNodes();
-        });
-        profSel.style.flex = "1";
-        const loginBtn = document.createElement("button");
-        loginBtn.type = "button";
-        loginBtn.className = "btn btn-ghost btn-sm";
-        loginBtn.textContent = "로그인";
-        loginBtn.title = "선택한 계정 프로필의 Chrome 로그인 창 열기";
-        stopDragInWidget(loginBtn);
-        loginBtn.onclick = () =>
-          void triggerPlatformLoginForBusiness?.(platform, activeBizId, d.profile_id || null);
-        profRow.append(profSel, loginBtn);
-        body.appendChild(makeField("계정 프로필", profRow));
-      }
+      // Always explicitly show browser profile selector (never hidden)
+      const profOpts = buildProfileOptions(activeBizId, platform, d.profile_id || "");
+      const profRow = document.createElement("div");
+      profRow.className = "wf-inline-actions";
+      const profSel = makeCompactSelect(profOpts, d.profile_id || "", (val) => {
+        d.profile_id = val;
+        refreshConfirmedSourceNodes();
+      });
+      profSel.style.flex = "1";
+      const loginBtn = document.createElement("button");
+      loginBtn.type = "button";
+      loginBtn.className = "btn btn-ghost btn-sm";
+      loginBtn.textContent = "로그인";
+      loginBtn.title = "선택한 브라우저 프로필의 Chrome 로그인 창 열기";
+      stopDragInWidget(loginBtn);
+      loginBtn.onclick = () =>
+        void triggerPlatformLoginForBusiness?.(platform, activeBizId, d.profile_id || null);
+      const mgrBtn = document.createElement("button");
+      mgrBtn.type = "button";
+      mgrBtn.className = "btn btn-ghost btn-sm";
+      mgrBtn.textContent = "관리";
+      mgrBtn.title = "업체 브라우저 프로필 관리로 이동";
+      stopDragInWidget(mgrBtn);
+      mgrBtn.onclick = () => openBrowserProfileManager?.(activeBizId);
+      profRow.append(profSel, loginBtn, mgrBtn);
+      body.appendChild(makeField("브라우저 프로필", profRow));
 
       if (platform === "tistory") {
         const urlIn = document.createElement("input");

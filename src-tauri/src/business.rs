@@ -1,5 +1,6 @@
 use crate::image_fetch::save_normalized_image;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,10 +15,34 @@ pub struct BusinessImage {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExtraBrowserProfile {
     pub id: String,
+    #[serde(default = "default_profile_platform")]
     pub platform: String,
     pub label: String,
     #[serde(default)]
     pub account: Option<String>,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub accounts: HashMap<String, String>,
+}
+
+fn default_profile_platform() -> String {
+    "all".to_string()
+}
+
+pub fn is_valid_browser_profile_platform(plat: &str) -> bool {
+    matches!(
+        plat,
+        "all"
+            | "naver"
+            | "tistory"
+            | "instagram"
+            | "facebook"
+            | "threads"
+            | "youtube"
+            | "tiktok"
+            | "naver_tv"
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -123,15 +148,28 @@ pub fn upsert_business_in(
     for mut prof in incoming.extra_profiles {
         prof.id = prof.id.trim().to_string();
         prof.platform = prof.platform.trim().to_ascii_lowercase();
+        if prof.platform.is_empty() {
+            prof.platform = "all".to_string();
+        }
         prof.label = prof.label.trim().to_string();
         if prof.label.is_empty() {
-            prof.label = "추가 계정".to_string();
+            prof.label = "추가 브라우저 프로필".to_string();
         }
         prof.account = prof
             .account
             .map(|a| a.trim().to_string())
             .filter(|a| !a.is_empty());
-        if prof.id.is_empty() || (prof.platform != "naver" && prof.platform != "tistory") {
+        prof.note = prof.note.trim().to_string();
+        let mut clean_accounts = HashMap::new();
+        for (k, v) in prof.accounts {
+            let ck = k.trim().to_ascii_lowercase();
+            let cv = v.trim().to_string();
+            if !ck.is_empty() && !cv.is_empty() {
+                clean_accounts.insert(ck, cv);
+            }
+        }
+        prof.accounts = clean_accounts;
+        if prof.id.is_empty() || !is_valid_browser_profile_platform(&prof.platform) {
             continue;
         }
         if seen_prof_ids.insert(prof.id.clone()) {
@@ -275,18 +313,32 @@ mod tests {
                         platform: " NAVER ".to_string(),
                         label: "  서브계정 1  ".to_string(),
                         account: Some(" sub_id ".to_string()),
+                        note: " 서브 블로그용 ".to_string(),
+                        accounts: HashMap::new(),
                     },
                     ExtraBrowserProfile {
                         id: "acc_1".to_string(),
                         platform: "naver".to_string(),
                         label: "중복 무시".to_string(),
                         account: None,
+                        note: String::new(),
+                        accounts: HashMap::new(),
+                    },
+                    ExtraBrowserProfile {
+                        id: "acc_all".to_string(),
+                        platform: "all".to_string(),
+                        label: "마케팅 공용 프로필".to_string(),
+                        account: None,
+                        note: "인스타+유튜브".to_string(),
+                        accounts: HashMap::new(),
                     },
                     ExtraBrowserProfile {
                         id: "acc_bad".to_string(),
-                        platform: "instagram".to_string(),
+                        platform: "unknown_plat".to_string(),
                         label: "미지원".to_string(),
                         account: None,
+                        note: String::new(),
+                        accounts: HashMap::new(),
                     },
                 ],
                 created_at: 1000,
@@ -297,11 +349,13 @@ mod tests {
         assert_eq!(created.name, "연남동 로스터리 카페");
         assert_eq!(created.images[0].label, "매장 외관");
         assert_eq!(created.default_preset_id.as_deref(), Some("preset_cafe"));
-        assert_eq!(created.extra_profiles.len(), 1);
+        assert_eq!(created.extra_profiles.len(), 2);
         assert_eq!(created.extra_profiles[0].id, "acc_1");
         assert_eq!(created.extra_profiles[0].platform, "naver");
         assert_eq!(created.extra_profiles[0].label, "서브계정 1");
         assert_eq!(created.extra_profiles[0].account.as_deref(), Some("sub_id"));
+        assert_eq!(created.extra_profiles[1].id, "acc_all");
+        assert_eq!(created.extra_profiles[1].platform, "all");
 
         let updated = upsert_business_in(
             &file,
