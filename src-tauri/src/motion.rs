@@ -1,7 +1,7 @@
 use crate::gemini::BusinessContext;
 use crate::image_gen::{self, ImagePromptInput, ImageSettings};
 use crate::env_check;
-use crate::shorts::{find_node_bin, locate_remotion_render_script};
+use crate::shorts::{ensure_remotion_runtime, find_node_bin};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -1299,10 +1299,7 @@ pub async fn render_motion_project(
     let mut updated = sanitize_motion_project(project.clone());
     let node_bin = find_node_bin()
         .ok_or_else(|| "NODE_NOT_FOUND|Node.js를 찾을 수 없습니다. Node.js를 설치해 주세요.".to_string())?;
-    let render_script = locate_remotion_render_script()?;
-    let remotion_dir = render_script
-        .parent()
-        .ok_or_else(|| "remotion 폴더 경로를 확인할 수 없습니다.".to_string())?;
+    let (render_script, work_root) = ensure_remotion_runtime(&node_bin, on_progress).await?;
 
     let project_dir = env_check::motion_videos_dir()
         .join(crate::business::sanitize_business_id(&updated.id));
@@ -1439,9 +1436,12 @@ pub async fn render_motion_project(
         .arg(&out_file)
         .arg("--cache-dir")
         .arg(&cache_dir)
-        .current_dir(remotion_dir.parent().unwrap_or(remotion_dir))
+        .current_dir(&work_root)
+        .env("PATH", env_check::augmented_path_for_bin(Some(&node_bin)))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
     if let Some(cp) = chrome_path.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.arg("--browser").arg(cp);
     }

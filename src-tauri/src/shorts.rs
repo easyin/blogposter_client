@@ -2418,14 +2418,58 @@ fn find_bin_with_fallbacks(name: &str, fallbacks: &[&str]) -> Option<PathBuf> {
 }
 
 pub(crate) fn find_node_bin() -> Option<PathBuf> {
-    find_bin_with_fallbacks(
-        if cfg!(windows) { "node.exe" } else { "node" },
-        &[
-            "/opt/homebrew/bin/node",
-            "/usr/local/bin/node",
-            "/usr/bin/node",
-        ],
-    )
+    let mut fallbacks: Vec<String> = vec![
+        "/opt/homebrew/bin/node".to_string(),
+        "/usr/local/bin/node".to_string(),
+        "/usr/bin/node".to_string(),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        let h = PathBuf::from(home);
+        fallbacks.push(h.join(".volta/bin/node").to_string_lossy().to_string());
+    }
+    #[cfg(windows)]
+    {
+        fallbacks.push(r"C:\Program Files\nodejs\node.exe".to_string());
+        fallbacks.push(r"C:\Program Files (x86)\nodejs\node.exe".to_string());
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            fallbacks.push(
+                PathBuf::from(local)
+                    .join("Programs")
+                    .join("nodejs")
+                    .join("node.exe")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+    }
+    let fb_refs: Vec<&str> = fallbacks.iter().map(String::as_str).collect();
+    find_bin_with_fallbacks(if cfg!(windows) { "node.exe" } else { "node" }, &fb_refs)
+}
+
+fn find_npm_command(node_bin: &Path) -> Option<(PathBuf, Vec<String>)> {
+    if let Some(dir) = node_bin.parent() {
+        let cli_js = dir.join("node_modules").join("npm").join("bin").join("npm-cli.js");
+        if cli_js.is_file() {
+            return Some((
+                node_bin.to_path_buf(),
+                vec![cli_js.to_string_lossy().to_string()],
+            ));
+        }
+        let sibling = dir.join(if cfg!(windows) { "npm.cmd" } else { "npm" });
+        if sibling.is_file() {
+            return Some((sibling, Vec::new()));
+        }
+    }
+    #[allow(unused_mut)]
+    let mut fallbacks: Vec<&str> = vec![
+        "/opt/homebrew/bin/npm",
+        "/usr/local/bin/npm",
+        "/usr/bin/npm",
+    ];
+    #[cfg(windows)]
+    fallbacks.push(r"C:\Program Files\nodejs\npm.cmd");
+    find_bin_with_fallbacks(if cfg!(windows) { "npm.cmd" } else { "npm" }, &fallbacks)
+        .map(|p| (p, Vec::new()))
 }
 
 pub(crate) fn find_ffmpeg_bin() -> Option<PathBuf> {
@@ -2577,6 +2621,76 @@ pub(crate) fn probe_video_duration_sec(path: &Path) -> Option<f64> {
         .filter(|d| *d > 0.5 && *d < 600.0)
 }
 
+const REMOTION_RUNTIME_VERSION: &str = "4.0.551";
+
+const EMBEDDED_REMOTION_PACKAGE_JSON: &str = r#"{
+  "name": "blogposter-remotion-runtime",
+  "private": true,
+  "dependencies": {
+    "@remotion/bundler": "4.0.551",
+    "@remotion/renderer": "4.0.551",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.551"
+  }
+}
+"#;
+
+const EMBEDDED_REMOTION_FILES: &[(&str, &str)] = &[
+    ("remotion/render.mjs", include_str!("../../remotion/render.mjs")),
+    ("remotion/tsconfig.json", include_str!("../../remotion/tsconfig.json")),
+    ("remotion/src/index.ts", include_str!("../../remotion/src/index.ts")),
+    ("remotion/src/Root.tsx", include_str!("../../remotion/src/Root.tsx")),
+    ("remotion/src/types.ts", include_str!("../../remotion/src/types.ts")),
+    (
+        "remotion/src/ShortsComposition.tsx",
+        include_str!("../../remotion/src/ShortsComposition.tsx"),
+    ),
+    (
+        "remotion/src/MotionComposition.tsx",
+        include_str!("../../remotion/src/MotionComposition.tsx"),
+    ),
+    ("remotion/src/motionTypes.ts", include_str!("../../remotion/src/motionTypes.ts")),
+    ("remotion/src/motionLayers.tsx", include_str!("../../remotion/src/motionLayers.tsx")),
+    (
+        "remotion/src/motionTransitions.tsx",
+        include_str!("../../remotion/src/motionTransitions.tsx"),
+    ),
+];
+
+fn has_installed_remotion_modules(root: &Path) -> bool {
+    root.join("node_modules/@remotion/bundler/package.json").is_file()
+        && root.join("node_modules/@remotion/renderer/package.json").is_file()
+        && root.join("node_modules/remotion/package.json").is_file()
+}
+
+/// Writes embedded Remotion sources and runtime `package.json` into `runtime_root`
+/// only when a file is missing or outdated so bundle caches remain warm.
+pub(crate) fn sync_embedded_remotion_files(runtime_root: &Path) -> Result<PathBuf, String> {
+    let write_if_changed = |rel: &str, content: &str| -> Result<(), String> {
+        let dest = runtime_root.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("리모션 런타임 폴더 생성 실패 ({}): {}", rel, e))?;
+        }
+        if dest.is_file() {
+            if let Ok(existing) = std::fs::read_to_string(&dest) {
+                if existing == content {
+                    return Ok(());
+                }
+            }
+        }
+        std::fs::write(&dest, content)
+            .map_err(|e| format!("리모션 런타임 파일 저장 실패 ({}): {}", rel, e))
+    };
+
+    write_if_changed("package.json", EMBEDDED_REMOTION_PACKAGE_JSON)?;
+    for (rel, content) in EMBEDDED_REMOTION_FILES {
+        write_if_changed(rel, content)?;
+    }
+    Ok(runtime_root.join("remotion/render.mjs"))
+}
+
 pub(crate) fn locate_remotion_render_script() -> Result<PathBuf, String> {
     let mut candidates = vec![
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../remotion/render.mjs"),
@@ -2591,10 +2705,76 @@ pub(crate) fn locate_remotion_render_script() -> Result<PathBuf, String> {
     }
     for c in candidates {
         if c.is_file() {
-            return Ok(c.canonicalize().unwrap_or(c));
+            let canon = c.canonicalize().unwrap_or(c);
+            if let Some(root) = canon.parent().and_then(|p| p.parent()) {
+                if has_installed_remotion_modules(root) {
+                    return Ok(canon);
+                }
+            }
         }
     }
     Err("REMOTION_NOT_FOUND|remotion/render.mjs 스크립트를 찾을 수 없습니다.".to_string())
+}
+
+/// Resolves `(render_script, work_root)` using the local workspace in dev builds,
+/// or extracting the embedded Remotion source into `app_data_dir()/remotion-runtime`
+/// and running a one-time `npm install` on installed/portable PCs.
+pub(crate) async fn ensure_remotion_runtime(
+    node_bin: &Path,
+    on_progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<(PathBuf, PathBuf), String> {
+    if let Ok(script) = locate_remotion_render_script() {
+        if let Some(root) = script.parent().and_then(|p| p.parent()).map(Path::to_path_buf) {
+            return Ok((script, root));
+        }
+    }
+
+    let runtime_root = env_check::app_data_dir().join("remotion-runtime");
+    let render_script = sync_embedded_remotion_files(&runtime_root)?;
+    let marker = runtime_root.join("node_modules/.blogposter-remotion-ver");
+    let marker_ok = std::fs::read_to_string(&marker)
+        .map(|s| s.trim() == REMOTION_RUNTIME_VERSION)
+        .unwrap_or(false);
+
+    if has_installed_remotion_modules(&runtime_root) && marker_ok {
+        return Ok((render_script, runtime_root));
+    }
+
+    on_progress("리모션 렌더링 엔진 최초 1회 설치 중... (약 1~2분 소요)");
+    let (npm_bin, mut npm_prefix_args) = find_npm_command(node_bin).ok_or_else(|| {
+        "NPM_NOT_FOUND|npm을 찾을 수 없습니다. Node.js(npm 포함)를 설치해 주세요.".to_string()
+    })?;
+    npm_prefix_args.extend(
+        ["install", "--omit=dev", "--no-audit", "--no-fund"]
+            .iter()
+            .map(|s| (*s).to_string()),
+    );
+
+    let mut cmd = tokio::process::Command::new(&npm_bin);
+    cmd.args(&npm_prefix_args)
+        .current_dir(&runtime_root)
+        .env("PATH", env_check::augmented_path_for_bin(Some(node_bin)))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| format!("REMOTION_INSTALL_ERROR|리모션 런타임 설치 프로세스 실행 실패.|{}", e))?;
+
+    if !output.status.success() || !has_installed_remotion_modules(&runtime_root) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let snippet: String = stderr.trim().chars().take(600).collect();
+        return Err(format!(
+            "REMOTION_INSTALL_ERROR|리모션 렌더링 엔진 자동 설치에 실패했습니다. 인터넷 연결과 Node.js 설치를 확인해 주세요.|{}",
+            snippet
+        ));
+    }
+
+    let _ = std::fs::write(&marker, REMOTION_RUNTIME_VERSION);
+    Ok((render_script, runtime_root))
 }
 
 /// Renders either a single scene (`Some(idx)`) or all scenes stitched together (`None`)
@@ -2609,10 +2789,7 @@ pub async fn render_shorts_remotion(
         "NODE_NOT_FOUND|Node.js를 찾을 수 없습니다. 리모션 렌더링을 위해 Node.js를 설치해 주세요."
             .to_string()
     })?;
-    let render_script = locate_remotion_render_script()?;
-    let remotion_dir = render_script
-        .parent()
-        .ok_or_else(|| "리모션 폴더 경로 오류".to_string())?;
+    let (render_script, work_root) = ensure_remotion_runtime(&node_bin, on_progress).await?;
     let mut updated = sanitize_shorts_project(project.clone());
     let cfg = updated.remotion_config.clone().unwrap_or_default();
 
@@ -2718,9 +2895,12 @@ pub async fn render_shorts_remotion(
         .arg(&out_file)
         .arg("--cache-dir")
         .arg(&cache_dir)
-        .current_dir(remotion_dir.parent().unwrap_or(remotion_dir))
+        .current_dir(&work_root)
+        .env("PATH", env_check::augmented_path_for_bin(Some(&node_bin)))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
     if let Some(cp) = chrome_path.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.arg("--browser").arg(cp);
     }
@@ -3820,6 +4000,30 @@ mod tests {
         assert!(fit_short.is_some());
         let new_short = probe_video_duration_sec(&short_mp3).unwrap();
         assert!(new_short >= 2.0, "expected >= 2.0s, got {}", new_short);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_embedded_remotion_files_extracts_all_sources_and_manifest() {
+        let dir = std::env::temp_dir().join(format!("bp_remotion_embed_test_{}", now_epoch_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let script = sync_embedded_remotion_files(&dir).unwrap();
+        assert!(script.is_file());
+        assert_eq!(script, dir.join("remotion/render.mjs"));
+
+        let pkg = std::fs::read_to_string(dir.join("package.json")).unwrap();
+        assert!(pkg.contains("@remotion/bundler"));
+        assert!(pkg.contains("@remotion/renderer"));
+        assert!(dir.join("remotion/tsconfig.json").is_file());
+        assert!(dir.join("remotion/src/index.ts").is_file());
+        assert!(dir.join("remotion/src/MotionComposition.tsx").is_file());
+        assert!(dir.join("remotion/src/ShortsComposition.tsx").is_file());
+
+        // Second sync is idempotent
+        let script2 = sync_embedded_remotion_files(&dir).unwrap();
+        assert_eq!(script2, script);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
