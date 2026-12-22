@@ -116,7 +116,7 @@
         enable_blog: opts.enableBlog !== false,
         enable_cardnews: opts.enableCardnews !== false,
         enable_shorts: Boolean(opts.enableShorts),
-        shorts_model: opts.shortsModel || "veo3_fast",
+        shorts_model: opts.shortsModel || "bytedance/seedance-2-fast",
         shorts_aspect_ratio: opts.shortsAspectRatio || "9:16",
         shorts_duration_sec: Number.isFinite(opts.shortsDurationSec) ? opts.shortsDurationSec : 8,
         shorts_scene_count: Number.isFinite(opts.shortsSceneCount) ? opts.shortsSceneCount : 1,
@@ -1301,7 +1301,7 @@
       { showYtVis: true }
     );
     if (els.cfgShortsModel) {
-      const targetModel = c.shorts_model || "veo3_fast";
+      const targetModel = c.shorts_model || "bytedance/seedance-2-fast";
       if (targetModel && !Array.from(els.cfgShortsModel.options).some((o) => o.value === targetModel)) {
         const opt = document.createElement("option");
         opt.value = targetModel;
@@ -1772,7 +1772,7 @@
         enable_blog: enableBlog,
         enable_cardnews: enableCardnews,
         enable_shorts: enableShorts,
-        shorts_model: els.cfgShortsModel?.value || "veo3_fast",
+        shorts_model: els.cfgShortsModel?.value || "bytedance/seedance-2-fast",
         shorts_duration_sec: Math.min(15, Math.max(4, parseInt(els.cfgShortsDuration?.value ?? "8", 10) || 8)),
         cardnews_publish_platforms: snsPlatforms,
         facebook_page_url: firstFbUrl,

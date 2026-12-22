@@ -1733,7 +1733,7 @@ pub fn extract_urls_from_text(text: &str) -> Vec<String> {
 
 const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한 턴에 최대 6개까지 순서대로 실행)]
 1. create_or_update_business: {"name": "업체명", "category": "업종", "description": "상세소개"} — 업체 신규 등록/수정 및 에이전트 연결 (첨부 사진 자동 포함)
-2. update_agent_config: {"autonomy_mode": "approval|draft_auto|full_auto", "enable_blog": true, "enable_cardnews": true, "enable_shorts": false, "shorts_model": "veo3_fast|veo-3-1|muse/video-2-0|bytedance/seedance-2-5|kling-3.0-omni/text-to-video|kling-4.5-preview/text-to-video|wan/2-7-text-to-video|ltx/2-5-pro-text-to-video|...", "shorts_duration_sec": 8, "shorts_scene_count": 1, "cardnews_publish_platforms": ["instagram","facebook","threads"], "facebook_page_url": "선택: 페이스북 페이지 URL", "blog_platform": "naver|tistory", "blog_url": "주소", "blog_image_count": "auto", "cardnews_mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "cardnews_slide_count": 6, "min_interval_hours": 24, "max_interval_hours": 168, "preferred_time": "10:00", "active_weekdays": [1,2,3,4,5], "goal": "목표", "brand_voice": "말투", "enabled": true} (변경할 키만 포함; blog_image_count는 "auto"(2000자 기준 5~8장) 또는 0~12)
+2. update_agent_config: {"autonomy_mode": "approval|draft_auto|full_auto", "enable_blog": true, "enable_cardnews": true, "enable_shorts": false, "shorts_model": "bytedance/seedance-2-fast|bytedance/seedance-2-mini|bytedance/seedance-2|bytedance/seedance-2-5-flash|bytedance/seedance-2-5|bytedance/seedance-2-6|muse/video-2-0|happywan/video|happywan/video-prime|pixverse-v7/reference-to-video|kling-4.0/reference-to-video|wan/2-7-r2v|ltx/2-5-fast-audio-to-video", "shorts_duration_sec": 5, "shorts_scene_count": 1, "cardnews_publish_platforms": ["instagram","facebook","threads"], "facebook_page_url": "선택: 페이스북 페이지 URL", "blog_platform": "naver|tistory", "blog_url": "주소", "blog_image_count": "auto", "cardnews_mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "cardnews_slide_count": 6, "min_interval_hours": 24, "max_interval_hours": 168, "preferred_time": "10:00", "active_weekdays": [1,2,3,4,5], "goal": "목표", "brand_voice": "말투", "enabled": true} (변경할 키만 포함; blog_image_count는 "auto"(2000자 기준 5~8장) 또는 0~12)
 3. analyze_trend: {"prompt": "트렌드 분석 주제", "manual_keywords": ["키워드1"], "range": "3m"}
 4. generate_blog_post: {"topic": "블로그 글 주제", "instructions": "추가 작성 지침", "auto_publish": false}
 5. generate_cardnews: {"topic": "카드뉴스 주제/스토리", "instructions": "추가 지침", "mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "slide_count": 6}
@@ -1747,7 +1747,7 @@ const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한
 13. generate_images: {"prompts": ["이미지 프롬프트1", "프롬프트2"], "aspect_ratio": "1:1|4:5|16:9|3:4|4:3|9:16", "provider": "deapi|kie(생략 시 설정값)", "attach_to_post_id": "선택: 생성 후 블로그 글에 첨부"} — AI 단일/배치 이미지 생성
 14. manage_posts: {"action": "list|get|update|confirm|delete", "post_id": "대상 ID", "title": "제목", "html": "본문HTML", "tags": ["태그"], "confirmed": true, "limit": 10} — 저장된 블로그 글 조회·수정·확정·삭제
 15. manage_cardnews: {"action": "list|get|confirm|delete|review_consistency|regenerate_slides|export", "deck_id": "덱 ID", "confirmed": true, "slide_indices": [0, 2], "fix_hints": {"0": "수정지침"}, "export_dir": "생략 시 ~/Downloads"} — 카드뉴스 목록/상세/발행승인/삭제/일관성 검수/슬라이드 재생성/파일 내보내기
-16. manage_scheduler: {"action": "list|create|update|toggle|delete|run_now|toggle_global", "job_id": "작업 ID", "name": "작업명", "job_action": "generate_blog|generate_cardnews|generate_and_upload_blog|upload_confirmed_blog|generate_shorts|generate_and_upload_shorts|upload_confirmed_shorts|generate_and_upload_cardnews|upload_confirmed_cardnews|analyze_trend|run_content_agent", "topic": "주제", "custom_prompt": "추가 프롬프트", "sns_platforms": ["instagram","facebook","threads"], "sns_targets": [{"platform":"instagram","profile_id":"선택"}], "video_targets": [{"platform":"youtube|tiktok|instagram|threads|naver_tv","profile_id":"선택","visibility":"public"}], "facebook_page_url": "선택", "shorts_model": "veo3_fast", "shorts_duration_sec": 8, "fixed_time": "09:00", "weekdays": [1,2,3,4,5], "interval_days": 1, "enabled": true} — 예약 스케줄 작업 전체 제어 (쇼츠 생성·업로드 및 SNS 카드뉴스 멀티프로필 업로드 포함)
+16. manage_scheduler: {"action": "list|create|update|toggle|delete|run_now|toggle_global", "job_id": "작업 ID", "name": "작업명", "job_action": "generate_blog|generate_cardnews|generate_and_upload_blog|upload_confirmed_blog|generate_shorts|generate_and_upload_shorts|upload_confirmed_shorts|generate_and_upload_cardnews|upload_confirmed_cardnews|analyze_trend|run_content_agent", "topic": "주제", "custom_prompt": "추가 프롬프트", "sns_platforms": ["instagram","facebook","threads"], "sns_targets": [{"platform":"instagram","profile_id":"선택"}], "video_targets": [{"platform":"youtube|tiktok|instagram|threads|naver_tv","profile_id":"선택","visibility":"public"}], "facebook_page_url": "선택", "shorts_model": "bytedance/seedance-2-fast", "shorts_duration_sec": 5, "fixed_time": "09:00", "weekdays": [1,2,3,4,5], "interval_days": 1, "enabled": true} — 예약 스케줄 작업 전체 제어 (쇼츠 생성·업로드 및 SNS 카드뉴스 멀티프로필 업로드 포함)
 17. manage_businesses: {"action": "list|switch|update|delete", "business_id": "업체 ID", "name": "업체명", "category": "업종", "description": "소개"} — 등록된 업체 조회·전환·수정·삭제
 18. manage_presets: {"action": "list|create|update|delete", "preset_id": "프리셋 ID", "name": "이름", "text": "지침 본문", "business_id": "생략 시 공용"} — 작성 지침 프리셋 조회·생성·수정·삭제
 19. manage_trends: {"action": "list|get|delete|queue_to_scheduler", "report_id": "리포트 ID", "job_id": "생략 시 새 큐 작업 생성", "limit": 5} — 트렌드 리포트 조회·삭제 및 추천 주제를 스케줄러 큐로 연결
@@ -1755,7 +1755,7 @@ const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한
 21. manage_app_settings: {"action": "get_status|update_image_settings|update_agent_model|check_login", "image_provider": "deapi|kie", "deapi_model": "모델ID", "kie_model": "모델ID", "text_model": "텍스트모델ID", "platform": "naver|tistory|instagram|facebook|threads|youtube|tiktok|naver_tv", "profile_id": "선택: 특정 브라우저 프로필 ID"} — API 연동 상태 확인(Kie.ai 쇼츠 키 포함·비밀키 비노출), 모델 변경, 블로그·SNS·영상 플랫폼 브라우저 프로필별 로그인 점검
 22. navigate_app: {"tab": "blog|trend|quality|cardnews|shorts|single-image|business|scheduler|agent|settings", "post_id": "선택", "deck_id": "선택", "report_id": "선택", "audit_id": "선택"} — 앱 화면 탭 전환 또는 설정 창 열기
 23. browse_url: {"url": "https://..."} — 내장 브라우저로 웹페이지를 열어 제목·본문·접근 가능 여부를 확인 (사용자가 URL을 주고 질문/요약/참고/분석을 요청하면 반드시 먼저 호출, "done": false)
-24. generate_shorts: {"topic": "쇼츠 영상 주제", "instructions": "추가 연출 지침", "model": "veo3_fast|veo-3-1|muse/video-2-0|bytedance/seedance-2-5|bytedance/seedance-2-0|bytedance/seedance-1.5-pro|kling-3.0-omni/text-to-video|gemini-omni-video|kling-4.5-preview/text-to-video|kling-3.0/video|kling-2.6/text-to-video|wan/2-7-text-to-video|wan/2-6-text-to-video|ltx/2-5-pro-text-to-video|ltx/2-5-fast-text-to-video 등 (생략 시 설정값)", "duration_sec": 8, "scene_count": 1, "aspect_ratio": "9:16|16:9|1:1", "with_audio": true, "ref_image_path": "선택: 시작 이미지 경로"} — AI 쇼츠 기획 + Kie.ai 전용 영상 생성 (Kie.ai API 키 미설정 시 설정 안내 반환)
+24. generate_shorts: {"topic": "쇼츠 영상 주제", "instructions": "추가 연출 지침", "model": "bytedance/seedance-2-fast|bytedance/seedance-2-mini|bytedance/seedance-2|bytedance/seedance-2-5-flash|bytedance/seedance-2-5|bytedance/seedance-2-6|muse/video-2-0|happywan/video|happywan/video-prime|pixverse-v7/reference-to-video|kling-4.0/reference-to-video|wan/2-7-r2v|ltx/2-5-fast-audio-to-video (생략 시 설정값)", "duration_sec": 5, "scene_count": 1, "aspect_ratio": "9:16|16:9|1:1", "with_audio": true, "ref_image_path": "선택: 시작 이미지 경로"} — AI 쇼츠 기획(첫 프레임 이미지 포함) + Seed Audio 1.5 음성 생성 + Kie.ai 이미지·음성 레퍼런스 영상 생성 (Kie.ai API 키 미설정 시 설정 안내 반환)
 25. manage_shorts: {"action": "list|get|confirm|delete|export", "project_id": "쇼츠 프로젝트 ID", "confirmed": true, "export_dir": "생략 시 ~/Downloads"} — 생성된 쇼츠 영상 보관함 조회·발행승인·삭제·MP4 내보내기
 26. publish_cardnews: {"deck_id": "생략 시 최근 카드뉴스", "platforms": ["instagram","facebook","threads"], "targets": [{"platform":"instagram","profile_id":"선택(다른 계정 프로필)","target_url":"선택"}], "facebook_page_url": "선택: 페이스북 페이지 URL", "profile_id": "선택: 기본 프로필 ID"} — 전용 Chrome 프로필(멀티계정 지원)로 인스타그램·페이스북·쓰레드에 카드뉴스 업로드
 27. publish_shorts: {"project_id": "생략 시 최근 쇼츠", "targets": [{"platform":"youtube|tiktok|instagram|threads|naver_tv","profile_id":"선택(다른 계정 프로필)","visibility":"public|unlisted|private"}], "scene_index": 0} — 전용 Chrome 프로필(멀티계정 지원)로 유튜브·틱톡·인스타그램·쓰레드·네이버TV에 쇼츠 MP4 업로드
@@ -3630,6 +3630,9 @@ pub(crate) async fn execute_agent_cycle_inner(
                     business_context: scheduler::build_business_context(Some(&biz), "auto"),
                     quality_directives: sns_directives.clone(),
                     ref_image_path: biz.images.first().map(|img| img.path.clone()),
+                    image_provider: None,
+                    image_model: None,
+                    generate_first_frames: false,
                     text_model: eff_model.clone(),
                 };
                 match crate::shorts::plan_shorts_project(&agy_path, &req).await {
@@ -6681,6 +6684,9 @@ async fn tool_generate_shorts(
         business_context: scheduler::build_business_context(biz.as_ref(), "auto"),
         quality_directives: directives,
         ref_image_path: ref_img,
+        image_provider: None,
+        image_model: None,
+        generate_first_frames: false,
         text_model: text_model.map(str::to_string),
     };
 

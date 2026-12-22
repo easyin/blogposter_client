@@ -363,6 +363,7 @@ const els = {
   businessView: document.getElementById("business-view"),
   cardnewsView: document.getElementById("cardnews-view"),
   shortsView: document.getElementById("shorts-view"),
+  motionView: document.getElementById("motion-view"),
   singleImageView: document.getElementById("single-image-view"),
   trendView: document.getElementById("trend-view"),
   qualityView: document.getElementById("quality-view"),
@@ -371,6 +372,7 @@ const els = {
   blogSidebarPane: document.getElementById("blog-sidebar-pane"),
   cardnewsSidebarPane: document.getElementById("cardnews-sidebar-pane"),
   shortsSidebarPane: document.getElementById("shorts-sidebar-pane"),
+  motionSidebarPane: document.getElementById("motion-sidebar-pane"),
   sidebarToggleBtn: document.getElementById("sidebar-toggle-btn"),
   navStudioAgent: document.getElementById("nav-studio-agent"),
   agentNavCount: document.getElementById("agent-nav-count"),
@@ -380,6 +382,7 @@ const els = {
   navStudioQuality: document.getElementById("nav-studio-quality"),
   navStudioCardnews: document.getElementById("nav-studio-cardnews"),
   navStudioShorts: document.getElementById("nav-studio-shorts"),
+  navStudioMotion: document.getElementById("nav-studio-motion"),
   blogQualityBar: document.getElementById("blog-quality-bar"),
   blogQualityApplyChk: document.getElementById("blog-quality-apply-chk"),
   blogQualityBarText: document.getElementById("blog-quality-bar-text"),
@@ -639,10 +642,14 @@ function applySidebarState({ animate = false } = {}) {
     localStorage.setItem(STORAGE_KEYS.sidebarCollapsed, String(state.sidebarCollapsed));
   };
   if (animate) {
-    getMotion().flipGroup(() => [els.postsSidebar, els.workspaceMain, els.cardnewsView], mutate, {
-      preset: "snappy",
-      enterOffsetY: 0,
-    });
+    getMotion().flipGroup(
+      () => [els.postsSidebar, els.workspaceMain, els.cardnewsView, els.shortsView, els.motionView].filter(Boolean),
+      mutate,
+      {
+        preset: "snappy",
+        enterOffsetY: 0,
+      }
+    );
   } else {
     mutate();
   }
@@ -721,7 +728,7 @@ function syncTopbarModelLabel() {
 function syncTopbarChips() {
   syncTopbarModelLabel();
   const tab = state.stageTab;
-  const showModel = tab === "blog" || tab === "cardnews" || tab === "trend";
+  const showModel = tab === "blog" || tab === "cardnews" || tab === "shorts" || tab === "trend";
   const showImage = tab === "blog" || tab === "cardnews" || tab === "single-image";
 
   els.topbarModelPill?.classList.toggle("hidden", !showModel);
@@ -1744,6 +1751,7 @@ async function addExtraProfile(businessId, platformId, rawLabel = "", rawNote = 
   }
   window.CardNewsStudio?.onSharedStateChanged?.();
   window.ShortsStudio?.onSharedStateChanged?.();
+  window.MotionStudio?.onSharedStateChanged?.();
   window.SchedulerStudio?.onSharedStateChanged?.();
   window.AgentStudio?.onSharedStateChanged?.();
   showToast(`'${label}' 전용 브라우저 프로필을 만들었습니다. 원하는 플랫폼에서 로그인해 주세요.`);
@@ -4348,7 +4356,9 @@ function setStageTab(tab) {
               ? "cardnews"
               : tab === "shorts"
                 ? "shorts"
-                : tab === "single-image"
+                : tab === "motion"
+                  ? "motion"
+                  : tab === "single-image"
                   ? "single-image"
                   : tab === "scheduler"
                     ? "scheduler"
@@ -4365,6 +4375,7 @@ function setStageTab(tab) {
   const isBiz = normalized === "business";
   const isCard = normalized === "cardnews";
   const isShorts = normalized === "shorts";
+  const isMotion = normalized === "motion";
   const isSingleImage = normalized === "single-image";
   const isScheduler = normalized === "scheduler";
 
@@ -4375,11 +4386,13 @@ function setStageTab(tab) {
   els.businessView?.classList.toggle("hidden", !isBiz);
   els.cardnewsView?.classList.toggle("hidden", !isCard);
   els.shortsView?.classList.toggle("hidden", !isShorts);
+  els.motionView?.classList.toggle("hidden", !isMotion);
   els.singleImageView?.classList.toggle("hidden", !isSingleImage);
   els.schedulerView?.classList.toggle("hidden", !isScheduler);
-  els.blogSidebarPane?.classList.toggle("hidden", isCard || isShorts);
+  els.blogSidebarPane?.classList.toggle("hidden", isCard || isShorts || isMotion);
   els.cardnewsSidebarPane?.classList.toggle("hidden", !isCard);
   els.shortsSidebarPane?.classList.toggle("hidden", !isShorts);
+  els.motionSidebarPane?.classList.toggle("hidden", !isMotion);
 
   els.navStudioAgent?.classList.toggle("active", isAgent);
   els.navStudioBlog?.classList.toggle("active", isBlog);
@@ -4387,6 +4400,7 @@ function setStageTab(tab) {
   els.navStudioQuality?.classList.toggle("active", isQuality);
   els.navStudioCardnews?.classList.toggle("active", isCard);
   els.navStudioShorts?.classList.toggle("active", isShorts);
+  els.navStudioMotion?.classList.toggle("active", isMotion);
   els.navStudioSingleImage?.classList.toggle("active", isSingleImage);
   els.businessTabBtn?.classList.toggle("active", isBiz);
   els.navStudioScheduler?.classList.toggle("active", isScheduler);
@@ -4406,8 +4420,10 @@ function setStageTab(tab) {
             : isCard
               ? "카드뉴스 스튜디오"
               : isShorts
-                ? "쇼츠 영상 스튜디오 (Kie.ai)"
-                : isSingleImage
+                ? "쇼츠 영상 스튜디오"
+                : isMotion
+                  ? "모션그래픽 스튜디오"
+                  : isSingleImage
                   ? "단일 이미지 생성"
                   : isScheduler
                     ? "자동 스케줄러"
@@ -4433,6 +4449,9 @@ function setStageTab(tab) {
   }
   if (isShorts) {
     window.ShortsStudio?.onActivate?.();
+  }
+  if (isMotion) {
+    window.MotionStudio?.onActivate?.();
   }
   if (isSingleImage) {
     window.SingleImageStudio?.onActivate();
@@ -4813,6 +4832,7 @@ async function renderBusinessProfileSection() {
           await removeExtraProfile(bizId, prof.profile_id);
           window.CardNewsStudio?.onSharedStateChanged?.();
           window.ShortsStudio?.onSharedStateChanged?.();
+  window.MotionStudio?.onSharedStateChanged?.();
         } catch (err) {
           presentParsedError(err, "브라우저 프로필 삭제 실패");
         }
@@ -5404,6 +5424,7 @@ async function saveSettingsFromModal() {
 
     syncImageProviderUi({ reloadModels: true });
     window.ShortsStudio?.onSharedStateChanged?.();
+  window.MotionStudio?.onSharedStateChanged?.();
     closeSettingsModal();
     setInlineStatus(els.publishStatus, "이미지 API 설정을 저장했습니다.");
     appendLog(`이미지 API 설정 저장 완료 (활성 플랫폼: ${state.imageProvider})`);
@@ -7439,6 +7460,7 @@ els.blogQualityManageBtn?.addEventListener("click", () => {
 });
 els.navStudioCardnews?.addEventListener("click", () => setStageTab("cardnews"));
 els.navStudioShorts?.addEventListener("click", () => setStageTab("shorts"));
+els.navStudioMotion?.addEventListener("click", () => setStageTab("motion"));
 els.navStudioSingleImage?.addEventListener("click", () => setStageTab("single-image"));
 els.businessTabBtn?.addEventListener("click", () => setStageTab("business"));
 els.navStudioScheduler?.addEventListener("click", () => setStageTab("scheduler"));
@@ -7580,6 +7602,7 @@ listen("open-settings", (event) => {
 
 listen("scheduler-shorts-updated", () => {
   window.ShortsStudio?.onSharedStateChanged?.();
+  window.MotionStudio?.onSharedStateChanged?.();
   window.SchedulerStudio?.onSharedStateChanged?.();
 });
 
@@ -7805,6 +7828,7 @@ window.BlogPosterBridge = {
     state.imageSettings = saved;
     syncImageProviderUi({ reloadModels: false });
     window.ShortsStudio?.onSharedStateChanged?.();
+  window.MotionStudio?.onSharedStateChanged?.();
     window.SchedulerStudio?.onSharedStateChanged?.();
     void refreshProviderBalance("kie", { apiKeyOverride: clean, silent: true });
     showToast("Kie.ai API 키를 저장했습니다.");

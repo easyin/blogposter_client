@@ -2601,6 +2601,9 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
                     ref_image_path: biz
                         .and_then(|b| b.images.first())
                         .map(|img| img.path.clone()),
+                    image_provider: None,
+                    image_model: None,
+                    generate_first_frames: false,
                     text_model: resolve_scheduler_text_model(
                         job.shorts_config.text_model.as_deref(),
                     ),
@@ -3018,6 +3021,9 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
                     business_context: build_business_context(biz, "auto"),
                     quality_directives,
                     ref_image_path: biz.and_then(|b| b.images.first()).map(|img| img.path.clone()),
+                    image_provider: None,
+                    image_model: None,
+                    generate_first_frames: false,
                     text_model: resolve_scheduler_text_model(
                         job.shorts_config.text_model.as_deref(),
                     ),

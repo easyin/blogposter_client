@@ -130,7 +130,7 @@
       <!-- Minimalist Studio Rail over Aero Vibrancy -->
       <nav class="icon-rail" aria-label="스튜디오 메뉴" data-tauri-drag-region>
         <div class="rail-top" data-tauri-drag-region>
-          <button id="nav-studio-agent" type="button" class="rail-btn rail-nav-btn" title="AI 콘텐츠 총괄 에이전트" aria-label="AI 에이전트">
+          <button id="nav-studio-agent" type="button" class="rail-btn rail-nav-btn rail-btn-agent" title="AI 콘텐츠 총괄 에이전트" aria-label="AI 에이전트">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="9"/>
               <path d="M12 7l1.4 3.6L17 12l-3.6 1.4L12 17l-1.4-3.6L7 12l3.6-1.4L12 7z"/>
@@ -139,6 +139,9 @@
             <span id="agent-nav-count" class="rail-count-pill hidden">0</span>
             <span id="agent-running-dot" class="rail-dot-live rail-dot-running hidden" aria-hidden="true"></span>
           </button>
+
+          <div class="rail-divider" role="separator" aria-hidden="true"></div>
+
           <button id="nav-studio-blog" type="button" class="rail-btn rail-nav-btn active" title="블로그 자동 포스팅" aria-label="블로그">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 20h9"/>
@@ -146,6 +149,47 @@
             </svg>
             <span class="rail-label">블로그</span>
           </button>
+          <button id="nav-studio-cardnews" type="button" class="rail-btn rail-nav-btn" title="카드뉴스 스튜디오" aria-label="카드뉴스 스튜디오">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="14" height="14" rx="2.5"/>
+              <path d="M8 20h10a2.5 2.5 0 0 0 2.5-2.5V8"/>
+            </svg>
+            <span class="rail-label">카드뉴스</span>
+          </button>
+          <button id="nav-studio-shorts" type="button" class="rail-btn rail-nav-btn" title="쇼츠 영상 스튜디오 (Kie.ai 전용)" aria-label="쇼츠 영상">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="6" y="2.5" width="12" height="19" rx="3"/>
+              <polygon points="10.5 9 15.5 12 10.5 15 10.5 9"/>
+            </svg>
+            <span class="rail-label">쇼츠 영상</span>
+          </button>
+          <button id="nav-studio-motion" type="button" class="rail-btn rail-nav-btn" title="리모션 모션그래픽 스튜디오 (렌더링 비용 0원)" aria-label="모션그래픽">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12 2 15 8.5 22 9.5 17 14 18.2 21 12 17.6 5.8 21 7 14 2 9.5 9 8.5 12 2"/>
+            </svg>
+            <span class="rail-label">모션그래픽</span>
+          </button>
+          <button id="nav-studio-single-image" type="button" class="rail-btn rail-nav-btn" title="단일 이미지 생성" aria-label="단일 이미지 생성">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2.5"/>
+              <circle cx="8.5" cy="8.5" r="1.5"/>
+              <polyline points="21 15 16 10 5 21"/>
+            </svg>
+            <span class="rail-label">이미지 생성</span>
+          </button>
+
+          <div class="rail-divider" role="separator" aria-hidden="true"></div>
+
+          <button id="nav-studio-scheduler" type="button" class="rail-btn rail-nav-btn" title="백그라운드 자동 스케줄러" aria-label="자동 스케줄러">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/>
+              <polyline points="12 7 12 12 15.5 14"/>
+            </svg>
+            <span class="rail-label">스케줄러</span>
+            <span id="scheduler-nav-count" class="rail-count-pill">0</span>
+            <span id="scheduler-running-dot" class="rail-dot-live rail-dot-running hidden" aria-hidden="true"></span>
+          </button>
+
           <button id="nav-studio-trend" type="button" class="rail-btn rail-nav-btn" title="구글·네이버 트렌드 분석 및 주제 추천" aria-label="트렌드 분석">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/>
@@ -162,28 +206,6 @@
             <span class="rail-label">품질·성과</span>
             <span id="quality-nav-count" class="rail-count-pill hidden">0</span>
           </button>
-          <button id="nav-studio-cardnews" type="button" class="rail-btn rail-nav-btn" title="카드뉴스 스튜디오" aria-label="카드뉴스 스튜디오">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="4" width="14" height="14" rx="2.5"/>
-              <path d="M8 20h10a2.5 2.5 0 0 0 2.5-2.5V8"/>
-            </svg>
-            <span class="rail-label">카드뉴스</span>
-          </button>
-          <button id="nav-studio-shorts" type="button" class="rail-btn rail-nav-btn" title="쇼츠 영상 스튜디오 (Kie.ai 전용)" aria-label="쇼츠 영상">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="6" y="2.5" width="12" height="19" rx="3"/>
-              <polygon points="10.5 9 15.5 12 10.5 15 10.5 9"/>
-            </svg>
-            <span class="rail-label">쇼츠 영상</span>
-          </button>
-          <button id="nav-studio-single-image" type="button" class="rail-btn rail-nav-btn" title="단일 이미지 생성" aria-label="단일 이미지 생성">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="3" y="3" width="18" height="18" rx="2.5"/>
-              <circle cx="8.5" cy="8.5" r="1.5"/>
-              <polyline points="21 15 16 10 5 21"/>
-            </svg>
-            <span class="rail-label">이미지 생성</span>
-          </button>
           <button id="business-tab-btn" type="button" class="rail-btn rail-nav-btn" title="내 업체정보 관리" aria-label="내 업체정보 관리">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M3 9l2-5h14l2 5"/>
@@ -193,15 +215,6 @@
             </svg>
             <span class="rail-label">업체정보</span>
             <span id="business-nav-count" class="rail-count-pill">0</span>
-          </button>
-          <button id="nav-studio-scheduler" type="button" class="rail-btn rail-nav-btn" title="백그라운드 자동 스케줄러" aria-label="자동 스케줄러">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="9"/>
-              <polyline points="12 7 12 12 15.5 14"/>
-            </svg>
-            <span class="rail-label">스케줄러</span>
-            <span id="scheduler-nav-count" class="rail-count-pill">0</span>
-            <span id="scheduler-running-dot" class="rail-dot-live rail-dot-running hidden" aria-hidden="true"></span>
           </button>
         </div>
 
@@ -316,6 +329,33 @@
           </div>
 
           <div id="shorts-projects-list" class="posts-list"></div>
+        </div>
+
+        <div id="motion-sidebar-pane" class="sidebar-pane hidden">
+          <div class="sidebar-head" data-tauri-drag-region>
+            <div class="sidebar-title-wrap" data-tauri-drag-region>
+              <h2 data-tauri-drag-region>모션그래픽</h2>
+              <span id="motion-projects-count" class="count-badge">0</span>
+            </div>
+          </div>
+
+          <button id="motion-new-project-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 모션그래픽 만들기" aria-label="새 모션 만들기">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+            <span>새 모션 만들기</span>
+          </button>
+
+          <div class="sidebar-search">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input id="motion-search-input" type="text" placeholder="제목·주제·템플릿·업체 검색..." aria-label="저장된 모션그래픽 검색" />
+          </div>
+
+          <div id="motion-projects-list" class="posts-list"></div>
         </div>
       </aside>
 
@@ -1192,30 +1232,88 @@
               </div>
             </div>
 
-            <!-- 1. Shorts Planning & Video Settings Card -->
-            <div class="cn-card">
+            <!-- 4-Step Shorts Tab Bar + Unified Engine Bar + Shared Status/Progress Strip -->
+            <div id="shorts-step-nav" class="cn-step-nav" role="tablist" aria-label="쇼츠 제작 단계">
+              <button id="shorts-step-tab-setup" type="button" class="cn-step-tab active" data-shorts-step="setup" role="tab" aria-selected="true">
+                <span class="cn-step-num">1</span>
+                <span>기획 · 작성 설정</span>
+              </button>
+              <button id="shorts-step-tab-storyboard" type="button" class="cn-step-tab" data-shorts-step="storyboard" role="tab" aria-selected="false" disabled>
+                <span class="cn-step-num">2</span>
+                <span>스토리보드 · 영상 생성</span>
+                <span id="shorts-step-storyboard-badge" class="pill pill-neutral hidden">0씬</span>
+              </button>
+              <button id="shorts-step-tab-editor" type="button" class="cn-step-tab" data-shorts-step="editor" role="tab" aria-selected="false" disabled>
+                <span class="cn-step-num">3</span>
+                <span>리모션 편집</span>
+                <span id="shorts-step-editor-badge" class="pill pill-neutral hidden">편집</span>
+              </button>
+              <button id="shorts-step-tab-publish" type="button" class="cn-step-tab" data-shorts-step="publish" role="tab" aria-selected="false" disabled>
+                <span class="cn-step-num">4</span>
+                <span>캡션 · 업로드</span>
+                <span id="shorts-step-publish-badge" class="pill pill-neutral hidden">0/0</span>
+              </button>
+            </div>
+
+            <div id="shorts-engine-bar" class="cn-engine-bar" aria-label="쇼츠 영상 엔진 및 모델">
+              <label for="shorts-model-select" class="cn-engine-label">영상 엔진 (Kie.ai)</label>
+              <select id="shorts-model-select" class="cn-engine-model-select" aria-label="Kie.ai 영상 모델 선택"></select>
+              <div id="shorts-custom-model-wrap" class="shorts-custom-model-inline hidden">
+                <input id="shorts-custom-model-input" type="text" placeholder="직접 모델 ID 입력 (예: bytedance/seedance-2-fast)" aria-label="커스텀 모델 ID 입력" />
+              </div>
+              <span class="cn-engine-sep" aria-hidden="true">|</span>
+              <label for="shorts-img-provider-select" class="cn-engine-label">이미지 모델</label>
+              <select id="shorts-img-provider-select" class="cn-engine-provider-select" aria-label="첫 프레임 이미지 생성 공급자">
+                <option value="gemini" selected>Gemini</option>
+                <option value="kie">Kie.ai</option>
+                <option value="deapi">deAPI</option>
+              </select>
+              <select id="shorts-img-model-select" class="cn-engine-model-select" aria-label="첫 프레임 이미지 생성 모델"></select>
+              <span id="shorts-price-badge" class="image-price-badge">예상 크레딧</span>
+              <div class="shorts-engine-right">
+                <span id="shorts-kie-status-pill" class="pill pill-neutral">Kie.ai 미설정</span>
+                <button id="shorts-manage-key-btn" type="button" class="btn btn-ghost btn-sm">API 키 설정</button>
+              </div>
+            </div>
+
+            <div id="shorts-action-status-strip" class="cn-status-strip is-empty">
+              <div class="cn-action-row">
+                <button id="shorts-cancel-btn" type="button" class="btn btn-danger-soft btn-sm hidden">중단</button>
+                <span id="shorts-status-text" class="status-inline"></span>
+              </div>
+              <div id="shorts-progress-wrap" class="cn-progress-wrap hidden">
+                <div class="progress-track">
+                  <div id="shorts-progress-fill" class="progress-fill"></div>
+                </div>
+                <div id="shorts-progress-stage" class="hint"></div>
+              </div>
+            </div>
+
+            <!-- STEP 1: Shorts Planning & Settings Card -->
+            <section id="shorts-step-setup" class="cn-card">
               <div class="cn-card-head">
                 <div>
-                  <h2 class="cn-card-title">쇼츠 영상 기획 · 생성 <span class="pill pill-accent">Kie.ai 전용</span></h2>
-                  <p class="hint">AI로 쇼츠 대본·장면 프롬프트·캡션을 기획하고, Kie.ai 영상 모델(Veo 3.1, Kling, Seedance, Sora 2 등)로 9:16 세로 영상을 생성합니다.</p>
+                  <h2 class="cn-card-title">쇼츠 영상 기획 및 작성</h2>
+                  <p class="hint">주제와 업체정보를 고르면 AI가 대본·장면 프롬프트·캡션을 기획하고, Kie.ai 모델로 세로 영상을 생성합니다.</p>
                 </div>
-                <div class="row-actions">
-                  <span id="shorts-kie-status-pill" class="pill pill-neutral">Kie.ai 미설정</span>
-                  <button id="shorts-manage-key-btn" type="button" class="btn btn-ghost btn-sm">API 키 설정</button>
+              </div>
+
+              <div class="field">
+                <label for="shorts-topic-input">쇼츠 주제 또는 영상 프롬프트</label>
+                <textarea id="shorts-topic-input" rows="3" placeholder="예: 성수동 신메뉴 말차라떼를 얼음 위로 부드럽게 붓는 감성 숏폼 홍보 영상"></textarea>
+                <div class="composer-chips">
+                  <button type="button" class="chip-pill shorts-quick-topic-chip" data-topic="대표 신메뉴와 매장 분위기를 담은 숏폼 홍보 영상">☕ 신메뉴·매장 홍보</button>
+                  <button type="button" class="chip-pill shorts-quick-topic-chip" data-topic="우리 제품/서비스의 핵심 장점 3가지를 빠르게 보여주는 쇼츠">✨ 제품 핵심 장점 3가지</button>
+                  <button type="button" class="chip-pill shorts-quick-topic-chip" data-topic="처음 방문한 고객 시점으로 촬영한 생생한 브이로그 스타일 쇼츠">📍 방문 후기·브이로그</button>
                 </div>
               </div>
 
               <div class="cn-controls-grid">
                 <div class="field">
-                  <label for="shorts-model-select">Kie.ai 영상 모델</label>
-                  <div class="cn-model-row">
-                    <select id="shorts-model-select" aria-label="Kie.ai 영상 모델 선택"></select>
-                    <span id="shorts-price-badge" class="image-price-badge">약 60 credits</span>
-                  </div>
-                </div>
-                <div class="field" id="shorts-custom-model-wrap">
-                  <label for="shorts-custom-model-input">커스텀 모델 ID (직접 입력 선택 시)</label>
-                  <input id="shorts-custom-model-input" type="text" placeholder="예: veo3_lite 또는 bytedance/seedance-2.5-pro" />
+                  <label for="shorts-business-select">기초자료 업체</label>
+                  <select id="shorts-business-select" aria-label="쇼츠 업체정보 연동">
+                    <option value="">업체 미선택 (일반 주제)</option>
+                  </select>
                 </div>
                 <div class="field">
                   <label for="shorts-aspect-select">화면 비율</label>
@@ -1228,12 +1326,12 @@
                 <div class="field">
                   <label for="shorts-duration-select">클립 길이</label>
                   <select id="shorts-duration-select" aria-label="클립 길이">
-                    <option value="5">5초</option>
+                    <option value="5" selected>5초 (기본)</option>
                     <option value="6">6초</option>
-                    <option value="8" selected>8초 (Veo 기본)</option>
+                    <option value="8">8초</option>
                     <option value="10">10초</option>
                     <option value="12">12초 (LTX 등)</option>
-                    <option value="15">15초 (Seedance·LTX)</option>
+                    <option value="15">15초 (Seedance 등)</option>
                   </select>
                 </div>
                 <div class="field">
@@ -1245,18 +1343,21 @@
                     <option value="4">4씬 (기승전결 멀티클립)</option>
                   </select>
                 </div>
-                <div class="field">
-                  <label for="shorts-business-select">업체정보 연동 (선택)</label>
-                  <select id="shorts-business-select" aria-label="쇼츠 업체정보 연동">
-                    <option value="">업체 미선택 (일반 주제)</option>
-                  </select>
-                </div>
+              </div>
+
+              <div id="shorts-biz-summary" class="shorts-biz-summary hidden">
+                <span id="shorts-biz-summary-text" class="hint"></span>
+                <button id="shorts-use-biz-ref-btn" type="button" class="btn btn-secondary btn-sm hidden">업체 대표사진 시작 이미지로 적용</button>
               </div>
 
               <div class="shorts-option-bar">
                 <label class="check-option check-option-sm">
                   <input id="shorts-audio-chk" type="checkbox" checked />
-                  <span>오디오(배경음·효과음) 함께 생성 (지원 모델)</span>
+                  <span>내레이션 시 Seed Audio 1.5 음성 생성 후 레퍼런스 반영</span>
+                </label>
+                <label class="check-option check-option-sm">
+                  <input id="shorts-gen-first-frames-chk" type="checkbox" checked />
+                  <span>스토리보드 기획 시 첫 프레임 이미지 자동 생성</span>
                 </label>
                 <div class="si-ref-row">
                   <button id="shorts-pick-ref-btn" type="button" class="btn btn-secondary btn-sm">+ 시작 이미지 첨부 (Image-to-Video)</button>
@@ -1269,30 +1370,17 @@
               </div>
 
               <div class="field">
-                <label for="shorts-topic-input">쇼츠 주제 또는 영상 프롬프트</label>
-                <textarea id="shorts-topic-input" rows="3" placeholder="예: 성수동 신메뉴 말차라떼를 얼음 위로 부드럽게 붓는 감성 숏폼 홍보 영상"></textarea>
-              </div>
-              <div class="field">
                 <label for="shorts-instructions-input">추가 연출 지시사항 (선택)</label>
                 <input id="shorts-instructions-input" type="text" placeholder="예: 첫 2초 시선 집중, 따뜻한 오전 햇살, 클로즈업 슬로우모션 느낌" />
               </div>
 
               <div class="cn-action-row">
-                <button id="shorts-plan-btn" type="button" class="btn btn-primary">✦ AI 쇼츠 기획하기</button>
-                <button id="shorts-quick-gen-btn" type="button" class="btn btn-secondary">▶ 프롬프트로 바로 영상 생성 (Kie.ai)</button>
-                <button id="shorts-cancel-btn" type="button" class="btn btn-danger-soft hidden">중단</button>
-                <span id="shorts-status-text" class="status-inline"></span>
+                <button id="shorts-plan-btn" type="button" class="btn btn-primary btn-lg">✦ AI 쇼츠 기획하기</button>
+                <button id="shorts-quick-gen-btn" type="button" class="btn btn-secondary btn-lg">▶ 프롬프트로 바로 영상 생성 (Kie.ai)</button>
               </div>
+            </section>
 
-              <div id="shorts-progress-wrap" class="cn-progress-wrap hidden">
-                <div class="progress-track">
-                  <div id="shorts-progress-fill" class="progress-fill"></div>
-                </div>
-                <div id="shorts-progress-stage" class="hint"></div>
-              </div>
-            </div>
-
-            <!-- 2. Storyboard, Video Preview & Export Card -->
+            <!-- STEP 2: Storyboard & Video Generation Card -->
             <section id="shorts-project-section" class="cn-card hidden" aria-label="쇼츠 스토리보드 및 영상 미리보기">
               <div class="cn-card-head">
                 <div>
@@ -1300,9 +1388,9 @@
                   <p id="shorts-project-meta" class="hint"></p>
                 </div>
                 <div class="row-actions">
-                  <button id="shorts-confirm-toggle-btn" type="button" class="btn btn-secondary btn-sm" title="자동 스케줄러 쇼츠 순차 업로드 대상 승인">발행 승인</button>
                   <button id="shorts-gen-all-btn" type="button" class="btn btn-primary btn-sm">▶ 전체 씬 영상 생성 (Kie.ai)</button>
                   <button id="shorts-export-btn" type="button" class="btn btn-secondary btn-sm">MP4 일괄 내보내기</button>
+                  <button id="shorts-go-editor-btn" type="button" class="btn btn-ghost btn-sm">다음: 리모션 편집 →</button>
                 </div>
               </div>
 
@@ -1318,6 +1406,505 @@
               </div>
 
               <div id="shorts-scenes-list" class="shorts-scenes-list"></div>
+            </section>
+
+            <!-- STEP 3: Interactive Remotion Shorts Editor (Simple + Premiere Pro NLE Mode) -->
+            <section id="shorts-step-editor" class="cn-card hidden" aria-label="리모션 쇼츠 에디터">
+              <div class="cn-card-head shorts-ed-head">
+                <div class="shorts-ed-head-left">
+                  <h2 class="cn-card-title">리모션 쇼츠 에디터</h2>
+                  <div class="seg-group shorts-ed-mode-switch" role="group" aria-label="편집기 모드">
+                    <button id="shorts-ed-mode-simple" type="button" class="seg-pill shorts-ed-workspace-btn active">간편 편집</button>
+                    <button id="shorts-ed-mode-pro" type="button" class="seg-pill shorts-ed-workspace-btn">고급 편집 (Pro)</button>
+                  </div>
+                  <span id="shorts-ed-pro-tc" class="shorts-ed-pro-only shorts-ed-tc-badge" aria-label="타임코드">00:00:00:00</span>
+                </div>
+                <div class="row-actions shorts-ed-head-actions">
+                  <button id="shorts-ed-wide-btn" type="button" class="btn btn-ghost btn-sm shorts-ed-pro-only" title="사이드바 숨기고 넓게 보기">⤢ 넓은 화면</button>
+                  <button id="shorts-ed-reset-btn" type="button" class="btn btn-ghost btn-sm shorts-ed-pro-only" title="편집 설정 초기화">초기화</button>
+                  <button id="shorts-ed-render-scene-btn" type="button" class="btn btn-primary btn-sm">✦ 현재 씬 리모션 렌더링</button>
+                  <button id="shorts-ed-render-all-btn" type="button" class="btn btn-secondary btn-sm hidden">🎬 전체 씬 이어붙여 렌더</button>
+                  <button id="shorts-ed-go-publish-btn" type="button" class="btn btn-ghost btn-sm">다음: 캡션 · 업로드 →</button>
+                </div>
+              </div>
+
+              <div id="shorts-ed-scene-pills" class="shorts-ed-scene-pills hidden"></div>
+
+              <div class="shorts-editor-layout">
+                <!-- Pro Left Dock: Project (Scenes) & Effects Library Bin -->
+                <aside id="shorts-ed-pro-bin" class="shorts-ed-pro-only shorts-pro-panel shorts-pro-bin" aria-label="프로젝트 및 이펙트 패널">
+                  <div class="shorts-pro-panel-head shorts-pro-bin-tabs" role="tablist">
+                    <button type="button" class="shorts-pro-bin-tab active" data-bin-tab="scenes" role="tab" aria-selected="true">프로젝트 (씬)</button>
+                    <button type="button" class="shorts-pro-bin-tab" data-bin-tab="effects" role="tab" aria-selected="false">이펙트</button>
+                  </div>
+                  <div id="shorts-pro-bin-scenes" class="shorts-pro-bin-body">
+                    <div id="shorts-pro-scenes-list" class="shorts-pro-scenes-list"></div>
+                    <div class="shorts-pro-bin-actions">
+                      <button id="shorts-pro-bin-add-cue" type="button" class="btn btn-secondary btn-sm">+ 자막 클립</button>
+                      <button id="shorts-pro-bin-reset-trim" type="button" class="btn btn-ghost btn-sm">트림 초기화</button>
+                    </div>
+                  </div>
+                  <div id="shorts-pro-bin-effects" class="shorts-pro-bin-body hidden">
+                    <div class="shorts-fx-group">
+                      <span class="shorts-fx-group-title">자막 프리셋</span>
+                      <div class="shorts-fx-chips">
+                        <button type="button" class="shorts-fx-chip" data-fx-type="preset" data-fx-val="modern_pill">모던 필</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="preset" data-fx-val="impact_bold">임팩트 볼드</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="preset" data-fx-val="minimal_cinema">미니멀 시네마</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="preset" data-fx-val="warm_editorial">웜 에디토리얼</button>
+                      </div>
+                    </div>
+                    <div class="shorts-fx-group">
+                      <span class="shorts-fx-group-title">상단 제목 스타일</span>
+                      <div class="shorts-fx-chips">
+                        <button type="button" class="shorts-fx-chip" data-fx-type="hook_style" data-fx-val="pill">알약 배지</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="hook_style" data-fx-val="banner">상단 풀 배너</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="hook_style" data-fx-val="clean">깔끔한 타이틀</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="hook_style" data-fx-val="accent_bar">컬러 강조 바</button>
+                      </div>
+                    </div>
+                    <div class="shorts-fx-group">
+                      <span class="shorts-fx-group-title">컬러 룩 (Lumetri)</span>
+                      <div class="shorts-fx-chips">
+                        <button type="button" class="shorts-fx-chip" data-fx-type="color_look" data-fx-val="normal">원본</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="color_look" data-fx-val="cinema">시네마</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="color_look" data-fx-val="vivid">비비드</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="color_look" data-fx-val="bright">화사하게</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="color_look" data-fx-val="mono">흑백</button>
+                      </div>
+                    </div>
+                    <div class="shorts-fx-group">
+                      <span class="shorts-fx-group-title">등장 모션 효과</span>
+                      <div class="shorts-fx-chips">
+                        <button type="button" class="shorts-fx-chip" data-fx-type="in_effect" data-fx-val="spring_pop">스프링 팝</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="in_effect" data-fx-val="slide_up">슬라이드 업</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="in_effect" data-fx-val="zoom_in">줌 인</button>
+                        <button type="button" class="shorts-fx-chip" data-fx-type="in_effect" data-fx-val="fade">페이드</button>
+                      </div>
+                    </div>
+                  </div>
+                </aside>
+
+                <!-- Center: Live Program Monitor Stage -->
+                <div class="shorts-editor-stage-col shorts-pro-panel">
+                  <div class="shorts-ed-pro-only shorts-pro-panel-head shorts-pro-monitor-head">
+                    <span>프로그램 모니터</span>
+                    <select id="shorts-ed-zoom-select" class="shorts-pro-mini-select" aria-label="모니터 확대 비율">
+                      <option value="fit" selected>화면 맞춤</option>
+                      <option value="75">75%</option>
+                      <option value="100">100%</option>
+                    </select>
+                  </div>
+                  <div class="shorts-ed-stage-bar">
+                    <div class="seg-group" role="group" aria-label="미리보기 모드">
+                      <button id="shorts-ed-mode-live" type="button" class="seg-pill shorts-ed-mode-btn active">편집 미리보기</button>
+                      <button id="shorts-ed-mode-rendered" type="button" class="seg-pill shorts-ed-mode-btn">렌더된 MP4</button>
+                    </div>
+                    <label class="check-option check-option-sm">
+                      <input id="shorts-ed-safe-guide-chk" type="checkbox" />
+                      <span>안전영역 가이드</span>
+                    </label>
+                  </div>
+
+                  <div class="shorts-ed-monitor-well">
+                    <div id="shorts-ed-canvas" class="shorts-editor-canvas" data-aspect="9:16" data-zoom="fit">
+                      <video id="shorts-ed-video" class="shorts-ed-video" playsinline preload="metadata" loop></video>
+                      <div id="shorts-ed-empty" class="shorts-ed-empty">
+                        <strong>아직 생성된 영상이 없습니다</strong>
+                        <span class="hint">2단계에서 Kie.ai 영상을 생성하면 여기에서 실시간으로 자막·효과를 편집할 수 있습니다.</span>
+                      </div>
+                      <div id="shorts-ed-gradient" class="shorts-ed-gradient"></div>
+                      <div id="shorts-ed-progress-track" class="shorts-ed-progress-track">
+                        <div id="shorts-ed-progress-bar" class="shorts-ed-progress-bar"></div>
+                      </div>
+                      <div id="shorts-ed-hook-wrap" class="shorts-ed-hook-wrap hidden">
+                        <div id="shorts-ed-hook-badge" class="shorts-ed-hook-badge" title="클릭하여 편집 · 드래그하여 세로 위치 이동"></div>
+                      </div>
+                      <div id="shorts-ed-subtitle-layer" class="shorts-ed-subtitle-layer">
+                        <div id="shorts-ed-subtitle-box" class="shorts-ed-subtitle-box" title="클릭하여 편집 · 드래그하여 세로 위치 이동"></div>
+                      </div>
+                      <div id="shorts-ed-safe-guide" class="shorts-ed-safe-guide hidden" aria-hidden="true">
+                        <div class="safe-zone-right">UI 영역</div>
+                        <div class="safe-zone-bottom">하단 자막/캡션 주의 영역</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="shorts-ed-transport">
+                    <button id="shorts-ed-start-btn" type="button" class="btn btn-ghost btn-sm shorts-ed-pro-only shorts-ed-tr-btn" title="처음으로">⏮</button>
+                    <button id="shorts-ed-prev-frame-btn" type="button" class="btn btn-ghost btn-sm shorts-ed-pro-only shorts-ed-tr-btn" title="1프레임 뒤로">‹1f</button>
+                    <button id="shorts-ed-play-btn" type="button" class="btn btn-secondary btn-sm">▶ 재생</button>
+                    <button id="shorts-ed-next-frame-btn" type="button" class="btn btn-ghost btn-sm shorts-ed-pro-only shorts-ed-tr-btn" title="1프레임 앞으로">1f›</button>
+                    <button id="shorts-ed-end-btn" type="button" class="btn btn-ghost btn-sm shorts-ed-pro-only shorts-ed-tr-btn" title="끝으로">⏭</button>
+                    <input id="shorts-ed-scrubber" type="range" min="0" max="100" step="0.1" value="0" aria-label="재생 위치" />
+                    <span id="shorts-ed-time-label" class="hint shorts-ed-time">0.0 / 0.0s</span>
+                    <button id="shorts-ed-mute-quick-btn" type="button" class="btn btn-ghost btn-sm shorts-ed-pro-only shorts-ed-tr-btn" title="음소거 토글">🔊</button>
+                    <button id="shorts-ed-open-folder-btn" type="button" class="btn btn-ghost btn-sm" title="영상 폴더 열기">폴더</button>
+                  </div>
+                </div>
+
+                <!-- Right: Tabbed Simple Controls / Collapsible Premiere Inspector -->
+                <div class="shorts-editor-controls-col shorts-pro-panel">
+                  <div class="shorts-ed-pro-only shorts-pro-panel-head">
+                    <span>이펙트 컨트롤 · 그래픽</span>
+                  </div>
+                  <div class="shorts-ed-tabs" role="tablist" aria-label="리모션 편집 도구">
+                    <button type="button" class="shorts-ed-tab" data-ed-tab="title" role="tab" aria-selected="false">상단 제목</button>
+                    <button type="button" class="shorts-ed-tab active" data-ed-tab="style" role="tab" aria-selected="true">스타일</button>
+                    <button type="button" class="shorts-ed-tab" data-ed-tab="effects" role="tab" aria-selected="false">인·아웃</button>
+                    <button type="button" class="shorts-ed-tab" data-ed-tab="subtitle" role="tab" aria-selected="false">자막</button>
+                    <button type="button" class="shorts-ed-tab" data-ed-tab="layout" role="tab" aria-selected="false">배치</button>
+                  </div>
+
+                  <!-- Top Title (Hook Badge) Panel -->
+                  <div class="shorts-ed-pane hidden" data-ed-pane="title">
+                    <div class="shorts-ed-pane-title shorts-ed-pro-only">
+                      <span>T1 상단 제목 (후킹)</span>
+                      <span class="shorts-ed-chev">▾</span>
+                    </div>
+                    <div class="shorts-ed-pane-body">
+                      <div class="shorts-ed-checks">
+                        <label class="check-option check-option-sm"><input id="shorts-ed-hook-chk" type="checkbox" checked /><span>상단 제목 표시</span></label>
+                        <label class="check-option check-option-sm"><input id="shorts-ed-hook-all-chk" type="checkbox" /><span>모든 씬에 표시</span></label>
+                      </div>
+                      <div class="field">
+                        <label for="shorts-ed-hook-text">상단 제목 문구</label>
+                        <div class="shorts-ed-input-clear">
+                          <input id="shorts-ed-hook-text" type="text" placeholder="예: 부산 1위 신점이 다른 이유" />
+                          <button id="shorts-ed-hook-clear-btn" type="button" class="btn btn-ghost btn-sm" title="제목 지우기">×</button>
+                        </div>
+                      </div>
+                      <div class="field">
+                        <label for="shorts-ed-hook-style">제목 스타일</label>
+                        <select id="shorts-ed-hook-style">
+                          <option value="pill" selected>알약 배지 (기본)</option>
+                          <option value="banner">풀 상단 배너</option>
+                          <option value="clean">깔끔한 타이틀 (배경 없음)</option>
+                          <option value="accent_bar">컬러 강조 바</option>
+                        </select>
+                      </div>
+                      <div class="shorts-ed-row-2">
+                        <div class="field">
+                          <label for="shorts-ed-hook-size">크기 (<span id="shorts-ed-hook-size-val">36</span>px)</label>
+                          <input id="shorts-ed-hook-size" type="range" min="22" max="72" step="1" value="36" />
+                        </div>
+                        <div class="field">
+                          <label for="shorts-ed-hook-y">세로 위치 (<span id="shorts-ed-hook-y-val">8</span>%)</label>
+                          <input id="shorts-ed-hook-y" type="range" min="3" max="45" step="1" value="8" />
+                        </div>
+                      </div>
+                      <div class="shorts-ed-row-2">
+                        <div class="field">
+                          <label for="shorts-ed-hook-text-color">글자 색</label>
+                          <input id="shorts-ed-hook-text-color" type="color" value="#11131A" />
+                        </div>
+                        <div class="field">
+                          <label for="shorts-ed-hook-bg-color">배경 · 강조 색</label>
+                          <input id="shorts-ed-hook-bg-color" type="color" value="#FFD43B" />
+                        </div>
+                      </div>
+                      <div class="shorts-ed-row-2">
+                        <div class="field">
+                          <label for="shorts-ed-hook-start">등장 시간 (초)</label>
+                          <input id="shorts-ed-hook-start" type="number" min="0" max="60" step="0.1" value="0" />
+                        </div>
+                        <div class="field">
+                          <label for="shorts-ed-hook-end">종료 시간 (0=끝까지)</label>
+                          <input id="shorts-ed-hook-end" type="number" min="0" max="60" step="0.1" value="0" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Style Panel -->
+                  <div class="shorts-ed-pane" data-ed-pane="style">
+                    <div class="shorts-ed-pane-title shorts-ed-pro-only">
+                      <span>자막 스타일</span>
+                      <span class="shorts-ed-chev">▾</span>
+                    </div>
+                    <div class="shorts-ed-pane-body">
+                      <div class="field">
+                        <label>자막 스타일 프리셋</label>
+                        <div class="shorts-ed-preset-grid">
+                          <button type="button" class="shorts-ed-preset-card active" data-preset="modern_pill">
+                            <strong>모던 필</strong>
+                            <span class="hint">둥근 다크 글래스 카드</span>
+                          </button>
+                          <button type="button" class="shorts-ed-preset-card" data-preset="impact_bold">
+                            <strong>임팩트 볼드</strong>
+                            <span class="hint">강조 테두리 · 굵은 쇼츠형</span>
+                          </button>
+                          <button type="button" class="shorts-ed-preset-card" data-preset="minimal_cinema">
+                            <strong>미니멀 시네마</strong>
+                            <span class="hint">은은한 투명 자막</span>
+                          </button>
+                          <button type="button" class="shorts-ed-preset-card" data-preset="warm_editorial">
+                            <strong>웜 에디토리얼</strong>
+                            <span class="hint">컬러 바 + 따뜻한 다크 톤</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="shorts-ed-row-2">
+                        <div class="field">
+                          <label for="shorts-ed-font-size">글자 크기 (<span id="shorts-ed-font-size-val">54</span>px)</label>
+                          <input id="shorts-ed-font-size" type="range" min="36" max="80" step="1" value="54" />
+                        </div>
+                        <div class="field">
+                          <label for="shorts-ed-bg-opacity">배경 투명도 (<span id="shorts-ed-bg-opacity-val">58</span>%)</label>
+                          <input id="shorts-ed-bg-opacity" type="range" min="0" max="90" step="2" value="58" />
+                        </div>
+                      </div>
+
+                      <div class="shorts-ed-row-2">
+                        <div class="field">
+                          <label for="shorts-ed-text-color">글자 색상</label>
+                          <input id="shorts-ed-text-color" type="color" value="#FFFFFF" />
+                        </div>
+                        <div class="field">
+                          <label for="shorts-ed-accent-color">강조 색상 (테두리·바)</label>
+                          <input id="shorts-ed-accent-color" type="color" value="#FFD43B" />
+                        </div>
+                      </div>
+
+                      <div class="shorts-ed-checks">
+                        <label class="check-option check-option-sm"><input id="shorts-ed-shadow-chk" type="checkbox" checked /><span>그림자 · 외곽선</span></label>
+                        <label class="check-option check-option-sm"><input id="shorts-ed-gradient-chk" type="checkbox" checked /><span>하단 그라데이션</span></label>
+                        <label class="check-option check-option-sm"><input id="shorts-ed-progress-chk" type="checkbox" checked /><span>상단 진행률 바</span></label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- In/Out Effects Panel -->
+                  <div class="shorts-ed-pane hidden" data-ed-pane="effects">
+                    <div class="shorts-ed-pane-title shorts-ed-pro-only">
+                      <span>인·아웃 전환 효과</span>
+                      <span class="shorts-ed-chev">▾</span>
+                    </div>
+                    <div class="shorts-ed-pane-body">
+                      <div class="shorts-ed-row-2">
+                        <div class="field">
+                          <label for="shorts-ed-in-effect">자막 등장 효과 (In)</label>
+                          <select id="shorts-ed-in-effect">
+                            <option value="spring_pop" selected>스프링 팝인 (추천)</option>
+                            <option value="slide_up">아래에서 슬라이드</option>
+                            <option value="fade">부드러운 페이드</option>
+                            <option value="zoom_in">줌 인</option>
+                            <option value="none">없음</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="shorts-ed-out-effect">자막 퇴장 효과 (Out)</label>
+                          <select id="shorts-ed-out-effect">
+                            <option value="fade" selected>부드러운 페이드</option>
+                            <option value="slide_down">아래로 슬라이드</option>
+                            <option value="scale_out">축소 페이드</option>
+                            <option value="none">없음</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div class="shorts-ed-checks">
+                        <label class="check-option check-option-sm"><input id="shorts-ed-vid-fadein-chk" type="checkbox" checked /><span>영상 시작 페이드 인</span></label>
+                        <label class="check-option check-option-sm"><input id="shorts-ed-vid-fadeout-chk" type="checkbox" checked /><span>영상 끝 페이드 아웃</span></label>
+                        <label class="check-option check-option-sm"><input id="shorts-ed-vid-zoom-chk" type="checkbox" /><span>은은한 줌 효과 (Ken Burns)</span></label>
+                      </div>
+
+                      <button id="shorts-ed-preview-fx-btn" type="button" class="btn btn-secondary btn-sm">▶ 효과 미리보기 재생</button>
+                    </div>
+                  </div>
+
+                  <!-- Subtitle Panel -->
+                  <div class="shorts-ed-pane hidden" data-ed-pane="subtitle">
+                    <div class="shorts-ed-pane-title shorts-ed-pro-only">
+                      <span>S1 자막 트랙</span>
+                      <span class="shorts-ed-chev">▾</span>
+                    </div>
+                    <div class="shorts-ed-pane-body">
+                      <div class="field">
+                        <label for="shorts-ed-sub-text">현재 씬 화면 자막 (줄바꿈으로 분할)</label>
+                        <textarea id="shorts-ed-sub-text" rows="3" placeholder="예:&#10;첫 줄 자막 문구&#10;둘째 줄 강조 문구"></textarea>
+                      </div>
+                      <div class="field">
+                        <label for="shorts-ed-line-mode">자막 표시 방식</label>
+                        <select id="shorts-ed-line-mode">
+                          <option value="sequential" selected>줄별 순차 등장 (쇼츠 추천)</option>
+                          <option value="all">모든 줄 한꺼번에 표시</option>
+                        </select>
+                      </div>
+                      <div class="shorts-ed-row-2">
+                        <div class="field">
+                          <label for="shorts-ed-sub-start">시작 시간 (초)</label>
+                          <input id="shorts-ed-sub-start" type="number" min="0" max="60" step="0.1" value="0.2" />
+                        </div>
+                        <div class="field">
+                          <label for="shorts-ed-sub-end">종료 시간 (초, 0=끝까지)</label>
+                          <input id="shorts-ed-sub-end" type="number" min="0" max="60" step="0.1" value="0" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Layout / Placement Panel -->
+                  <div class="shorts-ed-pane hidden" data-ed-pane="layout">
+                    <div class="shorts-ed-pane-title shorts-ed-pro-only">
+                      <span>자막 배치 · 정렬</span>
+                      <span class="shorts-ed-chev">▾</span>
+                    </div>
+                    <div class="shorts-ed-pane-body">
+                      <div class="field">
+                        <label>자막 위치 프리셋</label>
+                        <div class="seg-group" role="group" aria-label="자막 위치 프리셋">
+                          <button type="button" class="seg-pill shorts-ed-pos-btn" data-pos="top" data-y="22">상단</button>
+                          <button type="button" class="seg-pill shorts-ed-pos-btn" data-pos="center" data-y="50">중앙</button>
+                          <button type="button" class="seg-pill shorts-ed-pos-btn active" data-pos="lower" data-y="76">하단 안전영역</button>
+                        </div>
+                      </div>
+                      <div class="field">
+                        <label for="shorts-ed-offset-y">세로 위치 (위에서 <span id="shorts-ed-offset-y-val">76</span>%)</label>
+                        <input id="shorts-ed-offset-y" type="range" min="12" max="86" step="1" value="76" />
+                      </div>
+                      <div class="field">
+                        <label>가로 정렬</label>
+                        <div class="seg-group" role="group" aria-label="자막 가로 정렬">
+                          <button type="button" class="seg-pill shorts-ed-align-btn" data-align="left">왼쪽</button>
+                          <button type="button" class="seg-pill shorts-ed-align-btn active" data-align="center">가운데</button>
+                          <button type="button" class="seg-pill shorts-ed-align-btn" data-align="right">오른쪽</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Pro-Only: Video Motion / Lumetri Color / Audio / Trim Inspector -->
+                  <div class="shorts-ed-pane shorts-ed-pro-only" data-ed-pane="video">
+                    <div class="shorts-ed-pane-title">
+                      <span>V1 모션 · 컬러 · 오디오 · 트림</span>
+                      <span class="shorts-ed-chev">▾</span>
+                    </div>
+                    <div class="shorts-ed-pane-body">
+                      <div class="field">
+                        <label for="shorts-ed-vid-scale">비율 확대 (<span id="shorts-ed-vid-scale-val">100</span>%)</label>
+                        <input id="shorts-ed-vid-scale" type="range" min="100" max="180" step="1" value="100" />
+                      </div>
+                      <div class="shorts-ed-row-2">
+                        <div class="field">
+                          <label for="shorts-ed-vid-pos-x">위치 X (<span id="shorts-ed-vid-pos-x-val">0</span>%)</label>
+                          <input id="shorts-ed-vid-pos-x" type="range" min="-30" max="30" step="1" value="0" />
+                        </div>
+                        <div class="field">
+                          <label for="shorts-ed-vid-pos-y">위치 Y (<span id="shorts-ed-vid-pos-y-val">0</span>%)</label>
+                          <input id="shorts-ed-vid-pos-y" type="range" min="-30" max="30" step="1" value="0" />
+                        </div>
+                      </div>
+                      <div class="shorts-ed-row-3">
+                        <div class="field">
+                          <label for="shorts-ed-color-bright">밝기</label>
+                          <input id="shorts-ed-color-bright" type="range" min="50" max="150" step="2" value="100" />
+                        </div>
+                        <div class="field">
+                          <label for="shorts-ed-color-contrast">대비</label>
+                          <input id="shorts-ed-color-contrast" type="range" min="50" max="160" step="2" value="100" />
+                        </div>
+                        <div class="field">
+                          <label for="shorts-ed-color-sat">채도</label>
+                          <input id="shorts-ed-color-sat" type="range" min="0" max="200" step="5" value="100" />
+                        </div>
+                      </div>
+                      <div class="shorts-ed-row-2">
+                        <div class="field">
+                          <label for="shorts-ed-audio-vol">볼륨 (<span id="shorts-ed-audio-vol-val">100</span>%)</label>
+                          <input id="shorts-ed-audio-vol" type="range" min="0" max="150" step="5" value="100" />
+                        </div>
+                        <div class="field shorts-ed-inline-chk">
+                          <label class="check-option check-option-sm"><input id="shorts-ed-audio-mute" type="checkbox" /><span>오디오 음소거</span></label>
+                        </div>
+                      </div>
+                      <div class="shorts-ed-row-2">
+                        <div class="field">
+                          <label for="shorts-ed-trim-start">트림 In (초)</label>
+                          <input id="shorts-ed-trim-start" type="number" min="0" max="60" step="0.1" value="0" />
+                        </div>
+                        <div class="field">
+                          <label for="shorts-ed-trim-end">트림 Out (0=끝까지)</label>
+                          <input id="shorts-ed-trim-end" type="number" min="0" max="60" step="0.1" value="0" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Pro Bottom Multi-Track Timeline -->
+              <div id="shorts-ed-pro-timeline" class="shorts-ed-pro-only shorts-pro-panel shorts-pro-timeline" aria-label="멀티트랙 타임라인">
+                <div class="shorts-tl-toolbar">
+                  <div class="shorts-tl-tools-left">
+                    <button id="shorts-tl-mark-in-btn" type="button" class="btn btn-ghost btn-sm" title="현재 위치로 시작점 트림 (I)">In [I]</button>
+                    <button id="shorts-tl-mark-out-btn" type="button" class="btn btn-ghost btn-sm" title="현재 위치로 종료점 트림 (O)">Out [O]</button>
+                    <button id="shorts-tl-reset-trim-btn" type="button" class="btn btn-ghost btn-sm" title="트림 해제">트림 해제</button>
+                    <span class="shorts-tl-sep" aria-hidden="true"></span>
+                    <button id="shorts-tl-add-cue-btn" type="button" class="btn btn-secondary btn-sm">+ 자막 구간</button>
+                    <button id="shorts-tl-split-cues-btn" type="button" class="btn btn-secondary btn-sm">줄별 분할</button>
+                    <button id="shorts-tl-del-cue-btn" type="button" class="btn btn-danger-soft btn-sm hidden">클립 삭제</button>
+                    <span id="shorts-tl-sel-info" class="shorts-tl-sel-info">클립을 드래그해 시간·구간을 조정하세요</span>
+                  </div>
+                  <div class="shorts-tl-tools-right">
+                    <span class="shorts-tl-zoom-lbl">확대</span>
+                    <input id="shorts-tl-zoom" type="range" min="100" max="400" step="25" value="100" aria-label="타임라인 확대" />
+                  </div>
+                </div>
+
+                <div id="shorts-tl-cue-bar" class="shorts-tl-cue-bar hidden">
+                  <span class="shorts-tl-cue-tag">S1 선택 클립</span>
+                  <input id="shorts-tl-cue-text" type="text" placeholder="자막 문구" />
+                  <label>시작 <input id="shorts-tl-cue-start" type="number" min="0" max="60" step="0.1" /></label>
+                  <label>종료 <input id="shorts-tl-cue-end" type="number" min="0" max="60" step="0.1" /></label>
+                  <button id="shorts-tl-cue-clear-all-btn" type="button" class="btn btn-ghost btn-sm">단일 자막으로 복귀</button>
+                </div>
+
+                <div class="shorts-tl-body">
+                  <div class="shorts-tl-headers">
+                    <div class="shorts-tl-corner">30fps</div>
+                    <div class="shorts-tl-hdr shorts-tl-hdr-title">
+                      <span>T1 제목</span>
+                      <button id="shorts-tl-eye-title" type="button" class="shorts-tl-hdr-btn" title="상단 제목 표시 토글">👁</button>
+                    </div>
+                    <div class="shorts-tl-hdr shorts-tl-hdr-sub">
+                      <span>S1 자막</span>
+                      <span id="shorts-tl-sub-badge" class="shorts-tl-hdr-badge">1</span>
+                    </div>
+                    <div class="shorts-tl-hdr shorts-tl-hdr-video">
+                      <span>V1 비디오</span>
+                    </div>
+                    <div class="shorts-tl-hdr shorts-tl-hdr-audio">
+                      <span>A1 오디오</span>
+                      <button id="shorts-tl-mute-audio" type="button" class="shorts-tl-hdr-btn" title="오디오 음소거 토글">🔊</button>
+                    </div>
+                  </div>
+                  <div id="shorts-tl-scroll" class="shorts-tl-scroll">
+                    <div id="shorts-tl-canvas" class="shorts-tl-canvas">
+                      <div id="shorts-tl-ruler" class="shorts-tl-ruler"></div>
+                      <div id="shorts-tl-track-title" class="shorts-tl-lane"></div>
+                      <div id="shorts-tl-track-sub" class="shorts-tl-lane"></div>
+                      <div id="shorts-tl-track-video" class="shorts-tl-lane"></div>
+                      <div id="shorts-tl-track-audio" class="shorts-tl-lane"></div>
+                      <div id="shorts-tl-playhead" class="shorts-tl-playhead">
+                        <div class="shorts-tl-playhead-head"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- STEP 4: Caption, Hashtags & Multi-Platform Video Upload Card -->
+            <section id="shorts-step-publish" class="cn-card hidden" aria-label="쇼츠 캡션 및 업로드">
+              <div class="cn-card-head">
+                <div>
+                  <h2 class="cn-card-title">캡션 · 해시태그 및 멀티플랫폼 업로드</h2>
+                  <p class="hint">업로드 문구를 확인하고 연결된 브라우저 프로필로 여러 영상 플랫폼에 한 번에 발행할 수 있습니다.</p>
+                </div>
+                <button id="shorts-confirm-toggle-btn" type="button" class="btn btn-secondary btn-sm" title="자동 스케줄러 쇼츠 순차 업로드 대상 승인">발행 승인</button>
+              </div>
 
               <div class="cn-caption-box">
                 <div class="label-row">
@@ -1358,6 +1945,359 @@
                   <span id="shorts-upload-status-text" class="hint"></span>
                 </div>
                 <div id="shorts-upload-results-list" class="cn-sns-results-list hidden"></div>
+              </div>
+            </section>
+          </section>
+
+          <!-- Remotion Motion Graphics Studio (Pure Code, Zero Render Cost) -->
+          <section id="motion-view" class="motion-view cardnews-view hidden" aria-label="리모션 모션그래픽 스튜디오">
+            <div class="cn-engine-bar motion-top-bar">
+              <div class="motion-top-left">
+                <span class="pill pill-ok">렌더링 비용 0원</span>
+                <span class="hint">Remotion 멀티씬 모션그래픽 조합</span>
+                <span class="cn-engine-sep" aria-hidden="true">|</span>
+                <label for="motion-img-provider-select" class="cn-engine-label">이미지 모델</label>
+                <select id="motion-img-provider-select" class="cn-engine-provider-select" aria-label="모션그래픽 이미지 생성 공급자">
+                  <option value="gemini" selected>Gemini</option>
+                  <option value="kie">Kie.ai</option>
+                  <option value="deapi">deAPI</option>
+                </select>
+                <select id="motion-img-model-select" class="cn-engine-model-select" aria-label="모션그래픽 이미지 생성 모델"></select>
+              </div>
+              <button id="motion-open-guide-btn" type="button" class="btn btn-secondary btn-sm">📖 리모션 가이드 (44예제)</button>
+            </div>
+
+            <div id="motion-step-nav" class="cn-step-nav" role="tablist" aria-label="모션그래픽 제작 단계">
+              <button id="motion-step-tab-setup" type="button" class="cn-step-tab active" role="tab" aria-selected="true">
+                <span class="cn-step-num">1</span>
+                <span>프롬프트 · 소재 입력</span>
+              </button>
+              <button id="motion-step-tab-studio" type="button" class="cn-step-tab" role="tab" aria-selected="false" disabled>
+                <span class="cn-step-num">2</span>
+                <span>AI 조합 편집 · 렌더링</span>
+                <span id="motion-step-studio-badge" class="pill pill-neutral hidden">편집</span>
+              </button>
+            </div>
+
+            <div id="motion-action-status-strip" class="cn-status-strip is-empty">
+              <div class="cn-action-row">
+                <button id="motion-cancel-btn" type="button" class="btn btn-danger-soft btn-sm hidden">중단</button>
+                <span id="motion-status-text" class="status-inline"></span>
+              </div>
+              <div id="motion-progress-wrap" class="cn-progress-wrap hidden">
+                <div class="progress-track">
+                  <div id="motion-progress-fill" class="progress-fill"></div>
+                </div>
+                <div id="motion-progress-stage" class="hint"></div>
+              </div>
+            </div>
+
+            <!-- STEP 1: AI Multi-Effect Combo Setup -->
+            <section id="motion-step-setup" class="cn-card">
+              <div class="cn-card-head">
+                <div>
+                  <h2 class="cn-card-title">AI 모션그래픽 효과 조합 기획</h2>
+                  <p class="hint">프롬프트·이미지·오디오·원하는 길이를 넣으면 AI가 여러 리모션 효과를 분석·조합해 멀티씬 구성과 필요한 이미지 목록을 자동으로 설계합니다.</p>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="motion-topic-input">영상 프롬프트 · 주제 · 핵심 메시지</label>
+                <textarea id="motion-topic-input" rows="3" placeholder="예: 성수동 신메뉴 말차라떼 런칭 홍보 영상. 빠른 비트 오프닝 후 제품 비주얼 등장, 3가지 원재료 콜아웃 설명, 마지막에 주말 30% 할인 배지로 마무리해줘."></textarea>
+                <div class="composer-chips">
+                  <button type="button" class="chip-pill motion-quick-chip" data-topic="스플릿 쇼케이스와 매거진 에디토리얼 컷을 대각선 와이프·빛 번짐으로 연결하고 숫자 카운터로 성과를 강조하는 브랜드 티저" data-dur="10">✨ 에디토리얼·성과 (10초)</button>
+                  <button type="button" class="chip-pill motion-quick-chip" data-topic="폴라로이드 콜라주와 키네틱 마키 타이포 월, 스포트라이트 후기 카드를 글리치·아이리스 전환으로 겹쳐 구성한 감성 홍보 영상" data-dur="12">📸 콜라주·후기 콤보 (12초)</button>
+                  <button type="button" class="chip-pill motion-quick-chip" data-topic="주말 한정 30% 오픈 할인 프로모션 — 히어로 등장과 할인 배지, 핵심 혜택 카드 조합" data-dur="10">🏷️ 할인 프로모션 (10초)</button>
+                  <button type="button" class="chip-pill motion-quick-chip" data-topic="대표 메뉴 3종 라인업 캐러셀과 특징 콜아웃을 리본 전환과 오로라 배경으로 엮은 소개 영상" data-dur="12">🎴 라인업 소개 (12초)</button>
+                </div>
+              </div>
+
+              <div class="motion-assets-grid">
+                <div class="motion-asset-box">
+                  <div class="motion-asset-head">
+                    <strong>이미지 소재 (선택 · 여러 장 가능)</strong>
+                    <div class="row-actions">
+                      <button id="motion-pick-src-images-btn" type="button" class="btn btn-secondary btn-sm">+ 이미지 첨부</button>
+                      <button id="motion-use-biz-images-btn" type="button" class="btn btn-ghost btn-sm hidden">업체 사진 불러오기</button>
+                    </div>
+                  </div>
+                  <p class="hint">미리 첨부하지 않아도 AI가 필요한 이미지 종류를 안내하며, 다음 단계에서 업로드하거나 클릭 한 번으로 생성할 수 있습니다.</p>
+                  <div id="motion-src-images-list" class="motion-src-images-list"></div>
+                </div>
+
+                <div class="motion-asset-box">
+                  <div class="motion-asset-head">
+                    <strong>오디오 · 배경음 (선택)</strong>
+                    <div class="row-actions">
+                      <button id="motion-pick-audio-btn" type="button" class="btn btn-secondary btn-sm">+ 오디오 첨부</button>
+                      <button id="motion-match-audio-btn" type="button" class="btn btn-ghost btn-sm hidden">길이에 맞추기</button>
+                      <button id="motion-clear-audio-btn" type="button" class="btn btn-ghost btn-sm hidden">제거</button>
+                    </div>
+                  </div>
+                  <p id="motion-audio-info" class="hint">mp3 / wav / m4a / ogg 파일을 넣으면 미리보기와 최종 MP4 렌더링에 함께 포함됩니다.</p>
+                </div>
+              </div>
+
+              <div class="cn-controls-grid">
+                <div class="field">
+                  <label for="motion-business-select">기초자료 업체 (선택)</label>
+                  <select id="motion-business-select" aria-label="모션그래픽 업체정보 연동">
+                    <option value="">업체 미선택 (일반)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="motion-aspect-select">화면 비율</label>
+                  <select id="motion-aspect-select" aria-label="화면 비율">
+                    <option value="9:16" selected>9:16 세로 (쇼츠 · 릴스)</option>
+                    <option value="16:9">16:9 가로 (유튜브 · 배너)</option>
+                    <option value="1:1">1:1 정사각 (피드)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="motion-duration-select">원하는 총 영상 길이 (초)</label>
+                  <select id="motion-duration-select" aria-label="영상 길이">
+                    <option value="6">6초</option>
+                    <option value="8">8초</option>
+                    <option value="10" selected>10초 (추천)</option>
+                    <option value="12">12초</option>
+                    <option value="15">15초</option>
+                    <option value="20">20초</option>
+                    <option value="30">30초</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="cn-action-row">
+                <button id="motion-plan-btn" type="button" class="btn btn-primary btn-lg">✦ AI 모션그래픽 효과 조합 · 구성 생성</button>
+                <button id="motion-blank-btn" type="button" class="btn btn-secondary btn-lg">▶ 빈 프로젝트로 시작</button>
+              </div>
+            </section>
+
+            <!-- STEP 2: Motion Graphics Editor & Local Render -->
+            <section id="motion-step-studio" class="cn-card hidden" aria-label="모션그래픽 편집 및 렌더링">
+              <div class="cn-card-head">
+                <div>
+                  <h2 id="motion-studio-heading" class="cn-card-title">모션그래픽 편집</h2>
+                  <p id="motion-studio-meta" class="hint"></p>
+                </div>
+                <div class="row-actions">
+                  <button id="motion-render-btn" type="button" class="btn btn-primary btn-sm">✦ 리모션 MP4 렌더링 (0원)</button>
+                  <button id="motion-export-btn" type="button" class="btn btn-secondary btn-sm">MP4 내보내기</button>
+                  <button id="motion-open-folder-btn" type="button" class="btn btn-ghost btn-sm">폴더 열기</button>
+                </div>
+              </div>
+
+              <div id="motion-ai-rationale-bar" class="motion-rationale-bar hidden">
+                <div class="motion-rationale-head">
+                  <strong>✦ AI 효과 조합 설계</strong>
+                  <div id="motion-combo-badges" class="motion-combo-badges"></div>
+                </div>
+                <p id="motion-rationale-text" class="hint"></p>
+              </div>
+
+              <div id="motion-needed-images-box" class="motion-needed-images-box hidden">
+                <div class="motion-needed-head">
+                  <div>
+                    <strong>필요한 이미지 가이드</strong>
+                    <span class="hint">직접 업로드하거나 선택한 이미지 모델로 바로 생성하세요.</span>
+                  </div>
+                  <button id="motion-gen-missing-images-btn" type="button" class="btn btn-primary btn-sm">✦ 미등록 이미지 일괄 생성</button>
+                </div>
+                <div id="motion-needed-images-list" class="motion-needed-images-list"></div>
+              </div>
+
+              <div id="motion-scenes-strip" class="motion-scenes-strip hidden" aria-label="씬 구성 선택"></div>
+
+              <div class="motion-studio-layout">
+                <!-- Left: Live Animated Preview / Rendered MP4 -->
+                <div class="motion-stage-col">
+                  <div class="shorts-ed-stage-bar">
+                    <div class="seg-group" role="group" aria-label="미리보기 모드">
+                      <button id="motion-mode-live" type="button" class="seg-pill shorts-ed-mode-btn active">편집 미리보기</button>
+                      <button id="motion-mode-rendered" type="button" class="seg-pill shorts-ed-mode-btn">렌더된 MP4</button>
+                    </div>
+                    <span id="motion-ref-pill" class="pill pill-neutral">#51</span>
+                  </div>
+
+                  <div id="motion-preview-frame" class="motion-preview-frame" data-aspect="9:16">
+                    <div id="motion-preview-canvas" class="motion-preview-canvas"></div>
+                    <video id="motion-rendered-video" class="shorts-ed-video hidden" playsinline controls loop></video>
+                    <audio id="motion-preview-audio" class="hidden" preload="auto"></audio>
+                  </div>
+
+                  <div class="shorts-ed-transport">
+                    <button id="motion-play-btn" type="button" class="btn btn-secondary btn-sm">▶ 재생</button>
+                    <input id="motion-scrubber" type="range" min="0" max="100" step="0.2" value="0" aria-label="미리보기 위치" />
+                    <span id="motion-time-label" class="hint shorts-ed-time">0.0 / 10.0s</span>
+                  </div>
+                </div>
+
+                <!-- Right: Properties Inspector -->
+                <div class="motion-controls-col">
+                  <div class="shorts-ed-row-2">
+                    <div class="field">
+                      <label for="motion-ed-template">템플릿</label>
+                      <select id="motion-ed-template"></select>
+                    </div>
+                    <div class="field">
+                      <label for="motion-ed-aspect">비율 / 길이</label>
+                      <div class="motion-inline-pair">
+                        <select id="motion-ed-aspect">
+                          <option value="9:16">9:16</option>
+                          <option value="16:9">16:9</option>
+                          <option value="1:1">1:1</option>
+                        </select>
+                        <input id="motion-ed-duration" type="number" min="3" max="30" step="1" value="6" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label>대표 이미지 (선택)</label>
+                    <div class="motion-hero-row">
+                      <button id="motion-pick-hero-btn" type="button" class="btn btn-secondary btn-sm">+ 이미지 첨부</button>
+                      <button id="motion-use-biz-hero-btn" type="button" class="btn btn-ghost btn-sm hidden">업체 대표사진 적용</button>
+                      <button id="motion-clear-hero-btn" type="button" class="btn btn-ghost btn-sm hidden">제거</button>
+                      <img id="motion-hero-thumb" class="motion-hero-thumb hidden" alt="대표 이미지" />
+                    </div>
+                  </div>
+
+                  <div class="shorts-ed-row-2">
+                    <div class="field">
+                      <label for="motion-ed-eyebrow">상단 배지</label>
+                      <input id="motion-ed-eyebrow" type="text" placeholder="NEW RELEASE" />
+                    </div>
+                    <div class="field">
+                      <label for="motion-ed-brand">브랜드명</label>
+                      <input id="motion-ed-brand" type="text" placeholder="MY BRAND" />
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label for="motion-ed-headline">메인 헤드라인</label>
+                    <input id="motion-ed-headline" type="text" placeholder="강렬한 한 줄 제목" />
+                  </div>
+                  <div class="field">
+                    <label for="motion-ed-subheadline">서브 카피</label>
+                    <input id="motion-ed-subheadline" type="text" placeholder="간결한 보조 설명" />
+                  </div>
+
+                  <div class="shorts-ed-row-2">
+                    <div class="field">
+                      <label for="motion-ed-cta">하단 CTA</label>
+                      <input id="motion-ed-cta" type="text" placeholder="지금 만나보세요" />
+                    </div>
+                    <div class="field">
+                      <label for="motion-ed-disclaimer">하단 고지 (선택)</label>
+                      <input id="motion-ed-disclaimer" type="text" placeholder="예: 이미지 연출 컷" />
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <div class="label-row">
+                      <label>컬러 팔레트</label>
+                      <div class="motion-palette-chips">
+                        <button type="button" class="chip-pill motion-pal-btn" data-p="#1E293B" data-s="#0F172A" data-a="#F59E0B" data-t="#FFFFFF">네온 다크</button>
+                        <button type="button" class="chip-pill motion-pal-btn" data-p="#F5F0E6" data-s="#E7DEC8" data-a="#D95D39" data-t="#1C1917">에디토리얼 크림</button>
+                        <button type="button" class="chip-pill motion-pal-btn" data-p="#120A2E" data-s="#070312" data-a="#00F5D4" data-t="#FFFFFF">사이버 네온</button>
+                        <button type="button" class="chip-pill motion-pal-btn" data-p="#7C2D12" data-s="#431407" data-a="#FB7185" data-t="#FFFFFF">코랄 팝</button>
+                        <button type="button" class="chip-pill motion-pal-btn" data-p="#14532D" data-s="#052E16" data-a="#4ADE80" data-t="#FFFFFF">포레스트</button>
+                      </div>
+                    </div>
+                    <div class="motion-color-grid">
+                      <label>배경 메인 <input id="motion-ed-primary" type="color" value="#1E293B" /></label>
+                      <label>배경 딥 <input id="motion-ed-secondary" type="color" value="#0F172A" /></label>
+                      <label>강조색 <input id="motion-ed-accent" type="color" value="#F59E0B" /></label>
+                      <label>글자색 <input id="motion-ed-text-color" type="color" value="#FFFFFF" /></label>
+                    </div>
+                  </div>
+
+                  <!-- Multi-layer FX & Inter-cut Transition Inspector -->
+                  <div class="motion-layers-box">
+                    <div class="motion-layers-title">멀티 이펙트 레이어 · 컷 전환</div>
+                    <div class="shorts-ed-row-2">
+                      <div class="field">
+                        <label for="motion-ed-transition">컷 전환 (진입)</label>
+                        <select id="motion-ed-transition"></select>
+                      </div>
+                      <div class="field">
+                        <label for="motion-ed-bg-fx">배경 모션</label>
+                        <select id="motion-ed-bg-fx"></select>
+                      </div>
+                    </div>
+                    <div class="shorts-ed-row-2">
+                      <div class="field">
+                        <label for="motion-ed-text-anim">텍스트 모션</label>
+                        <select id="motion-ed-text-anim"></select>
+                      </div>
+                      <div class="field">
+                        <label for="motion-ed-camera">카메라 모션</label>
+                        <select id="motion-ed-camera"></select>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <label>겹침 오버레이 FX (최대 3개 중첩)</label>
+                      <div id="motion-ed-overlay-chips" class="motion-overlay-chips"></div>
+                    </div>
+                  </div>
+
+                  <!-- Template-specific: Stat Counter -->
+                  <div id="motion-group-stat" class="shorts-ed-row-2 hidden">
+                    <div class="field">
+                      <label for="motion-ed-stat-value">강조 숫자</label>
+                      <input id="motion-ed-stat-value" type="text" placeholder="예: 98% / 1,200+" />
+                    </div>
+                    <div class="field">
+                      <label for="motion-ed-stat-label">지표 라벨</label>
+                      <input id="motion-ed-stat-label" type="text" placeholder="예: 재구매율" />
+                    </div>
+                  </div>
+
+                  <!-- Template-specific: Beat words -->
+                  <div id="motion-group-beats" class="field hidden">
+                    <label for="motion-ed-beats">비트 키워드 / 포인트 태그 (줄바꿈 또는 쉼표 구분)</label>
+                    <textarea id="motion-ed-beats" rows="2" placeholder="오늘&#10;기분&#10;리프레시"></textarea>
+                  </div>
+
+                  <!-- Template-specific: Feature Callouts -->
+                  <div id="motion-group-callouts" class="field hidden">
+                    <label>콜아웃 포인트 (최대 3개 · 위치 %)</label>
+                    <div id="motion-callouts-list" class="motion-callouts-list"></div>
+                  </div>
+
+                  <!-- Template-specific: Discount Promo -->
+                  <div id="motion-group-discount" class="motion-discount-group hidden">
+                    <div class="shorts-ed-row-2">
+                      <div class="field">
+                        <label for="motion-ed-orig-price">기존가</label>
+                        <input id="motion-ed-orig-price" type="text" placeholder="29,000원" />
+                      </div>
+                      <div class="field">
+                        <label for="motion-ed-sale-price">할인가</label>
+                        <input id="motion-ed-sale-price" type="text" placeholder="19,900원" />
+                      </div>
+                    </div>
+                    <div class="shorts-ed-row-2">
+                      <div class="field">
+                        <label for="motion-ed-discount-badge">할인 배지</label>
+                        <input id="motion-ed-discount-badge" type="text" placeholder="30% OFF" />
+                      </div>
+                      <div class="field">
+                        <label for="motion-ed-marquee">상단 스크롤 띠 문구</label>
+                        <input id="motion-ed-marquee" type="text" placeholder="SPECIAL PROMOTION" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Template-specific: Product Carousel -->
+                  <div id="motion-group-carousel" class="field hidden">
+                    <div class="label-row">
+                      <label>캐러셀 슬라이드 (2~4개)</label>
+                      <button id="motion-add-slide-btn" type="button" class="btn btn-secondary btn-sm">+ 슬라이드 추가</button>
+                    </div>
+                    <div id="motion-carousel-list" class="motion-carousel-list"></div>
+                  </div>
+                </div>
               </div>
             </section>
           </section>
@@ -2256,50 +3196,22 @@
                         <div class="field">
                           <label for="agent-cfg-shorts-model">쇼츠 영상 모델 (Kie.ai 전용)</label>
                           <select id="agent-cfg-shorts-model">
-                            <optgroup label="Google Veo">
-                              <option value="veo3_fast">Google Veo 3 Fast (추천)</option>
-                              <option value="veo-3-1">Google Veo 3.1</option>
-                            </optgroup>
-                            <optgroup label="Muse Video">
-                              <option value="muse/video-2-0">Muse Video 2.0 (Meta)</option>
-                            </optgroup>
-                            <optgroup label="Seedance 시리즈">
-                              <option value="bytedance/seedance-2-5">Seedance 2.5</option>
+                            <optgroup label="Seedance 2.x (이미지+오디오 레퍼런스)">
+                              <option value="bytedance/seedance-2-fast" selected>Seedance 2.0 Fast (추천)</option>
+                              <option value="bytedance/seedance-2-mini">Seedance 2.0 Mini (가성비)</option>
+                              <option value="bytedance/seedance-2">Seedance 2.0</option>
                               <option value="bytedance/seedance-2-5-flash">Seedance 2.5 Flash</option>
-                              <option value="bytedance/seedance-2-5-draft">Seedance 2.5 Draft</option>
-                              <option value="bytedance/seedance-2-0">Seedance 2.0</option>
-                              <option value="bytedance/seedance-2-0-fast">Seedance 2.0 Fast</option>
-                              <option value="bytedance/seedance-2-0-mini">Seedance 2.0 Mini</option>
-                              <option value="bytedance/seedance-1.5-pro">Seedance 1.5 Pro</option>
-                              <option value="bytedance/v1-pro-text-to-video">Seedance V1 Pro</option>
-                              <option value="bytedance/v1-lite-text-to-video">Seedance V1 Lite</option>
+                              <option value="bytedance/seedance-2-5">Seedance 2.5</option>
+                              <option value="bytedance/seedance-2-6">Seedance 2.6</option>
                             </optgroup>
-                            <optgroup label="Omni 시리즈">
-                              <option value="kling-3.0-omni/text-to-video">Kling 3.0 Omni</option>
-                              <option value="kling-3.0-omni/reference-to-video">Kling 3.0 Omni Reference</option>
-                              <option value="gemini-omni-video">Gemini Omni Video</option>
-                            </optgroup>
-                            <optgroup label="Kling 시리즈">
-                              <option value="kling-4.5-preview/text-to-video">Kling 4.5 Preview</option>
-                              <option value="kling-3.0/video">Kling 3.0</option>
-                              <option value="kling-2.6/text-to-video">Kling 2.6</option>
-                              <option value="kling/v2-5-turbo-text-to-video-pro">Kling 2.5 Turbo Pro</option>
-                              <option value="kling/v2-1-pro">Kling 2.1 Pro</option>
-                              <option value="kling/v2-1-standard">Kling 2.1 Standard</option>
-                            </optgroup>
-                            <optgroup label="Wan 시리즈">
-                              <option value="wan/2-7-text-to-video">Alibaba Wan 2.7</option>
-                              <option value="wan/2-6-text-to-video">Alibaba Wan 2.6</option>
-                              <option value="wan/2-5-text-to-video">Alibaba Wan 2.5</option>
-                              <option value="wan/2-2-a14b-text-to-video-turbo">Alibaba Wan 2.2 Turbo</option>
-                            </optgroup>
-                            <optgroup label="LTX 시리즈">
-                              <option value="ltx/2-5-pro-text-to-video">LTX 2.5 Pro</option>
-                              <option value="ltx/2-5-fast-text-to-video">LTX 2.5 Fast</option>
-                            </optgroup>
-                            <optgroup label="기타 (Sora · Hailuo)">
-                              <option value="sora-2/text-to-video">OpenAI Sora 2</option>
-                              <option value="hailuo/02-text-to-video-standard">MiniMax Hailuo 02</option>
+                            <optgroup label="레퍼런스 지원 기타 모델">
+                              <option value="muse/video-2-0">Muse Video 2.0 (Meta)</option>
+                              <option value="happywan/video">HappyWan Video</option>
+                              <option value="happywan/video-prime">HappyWan Video Prime</option>
+                              <option value="pixverse-v7/reference-to-video">PixVerse V7 R2V</option>
+                              <option value="kling-4.0/reference-to-video">Kling 4.0 R2V</option>
+                              <option value="wan/2-7-r2v">Alibaba Wan 2.7 R2V</option>
+                              <option value="ltx/2-5-fast-audio-to-video">LTX 2.5 Fast Audio-to-Video</option>
                             </optgroup>
                           </select>
                         </div>
@@ -2888,10 +3800,29 @@
     </div>
   </div>
 
+  <div id="motion-guide-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="motion-guide-title">
+    <div class="modal-card modal-card-lg motion-guide-modal-card">
+      <div class="modal-head">
+        <h2 id="motion-guide-title">리모션(Remotion) 모션그래픽 총정리 가이드</h2>
+        <button id="motion-guide-close" type="button" class="btn btn-ghost btn-sm" aria-label="닫기">×</button>
+      </div>
+      <div class="motion-guide-toolbar">
+        <input id="motion-guide-search" type="text" placeholder="키워드 검색 (예: spring, #54, transition, 한글 폰트)..." />
+        <button id="motion-guide-copy-path" type="button" class="btn btn-secondary btn-sm">MD 경로 복사</button>
+      </div>
+      <div id="motion-guide-body" class="motion-guide-body"></div>
+      <div class="modal-footer-row">
+        <span id="motion-guide-path" class="hint"></span>
+        <button id="motion-guide-done" type="button" class="btn btn-primary">닫기</button>
+      </div>
+    </div>
+  </div>
+
   <script src="motion.js"></script>
   <script src="app.js"></script>
   <script src="cardnews.js"></script>
   <script src="shorts.js"></script>
+  <script src="motion-studio.js"></script>
   <script src="single-image.js"></script>
   <script src="trend.js"></script>
   <script src="quality.js"></script>

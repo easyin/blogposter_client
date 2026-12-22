@@ -1173,35 +1173,19 @@
               group: m.group || "",
             }))
           : [
-              { value: "veo3_fast", label: "Google Veo 3 Fast (추천)", group: "Google Veo" },
-              { value: "veo-3-1", label: "Google Veo 3.1 (고화질)", group: "Google Veo" },
-              { value: "muse/video-2-0", label: "Muse Video 2.0 (Meta)", group: "Muse Video" },
-              { value: "bytedance/seedance-2-5", label: "Seedance 2.5", group: "Seedance 시리즈" },
-              { value: "bytedance/seedance-2-5-flash", label: "Seedance 2.5 Flash", group: "Seedance 시리즈" },
-              { value: "bytedance/seedance-2-5-draft", label: "Seedance 2.5 Draft", group: "Seedance 시리즈" },
-              { value: "bytedance/seedance-2-0", label: "Seedance 2.0", group: "Seedance 시리즈" },
-              { value: "bytedance/seedance-2-0-fast", label: "Seedance 2.0 Fast", group: "Seedance 시리즈" },
-              { value: "bytedance/seedance-2-0-mini", label: "Seedance 2.0 Mini", group: "Seedance 시리즈" },
-              { value: "bytedance/seedance-1.5-pro", label: "Seedance 1.5 Pro", group: "Seedance 시리즈" },
-              { value: "bytedance/v1-pro-text-to-video", label: "Seedance V1 Pro", group: "Seedance 시리즈" },
-              { value: "bytedance/v1-lite-text-to-video", label: "Seedance V1 Lite", group: "Seedance 시리즈" },
-              { value: "kling-3.0-omni/text-to-video", label: "Kling 3.0 Omni", group: "Omni 시리즈" },
-              { value: "kling-3.0-omni/reference-to-video", label: "Kling 3.0 Omni Reference", group: "Omni 시리즈" },
-              { value: "gemini-omni-video", label: "Gemini Omni Video", group: "Omni 시리즈" },
-              { value: "kling-4.5-preview/text-to-video", label: "Kling 4.5 Preview", group: "Kling 시리즈" },
-              { value: "kling-3.0/video", label: "Kling 3.0", group: "Kling 시리즈" },
-              { value: "kling-2.6/text-to-video", label: "Kling 2.6", group: "Kling 시리즈" },
-              { value: "kling/v2-5-turbo-text-to-video-pro", label: "Kling 2.5 Turbo Pro", group: "Kling 시리즈" },
-              { value: "kling/v2-1-pro", label: "Kling 2.1 Pro", group: "Kling 시리즈" },
-              { value: "kling/v2-1-standard", label: "Kling 2.1 Standard", group: "Kling 시리즈" },
-              { value: "wan/2-7-text-to-video", label: "Alibaba Wan 2.7", group: "Wan 시리즈" },
-              { value: "wan/2-6-text-to-video", label: "Alibaba Wan 2.6", group: "Wan 시리즈" },
-              { value: "wan/2-5-text-to-video", label: "Alibaba Wan 2.5", group: "Wan 시리즈" },
-              { value: "wan/2-2-a14b-text-to-video-turbo", label: "Alibaba Wan 2.2 Turbo", group: "Wan 시리즈" },
-              { value: "ltx/2-5-pro-text-to-video", label: "LTX 2.5 Pro", group: "LTX 시리즈" },
-              { value: "ltx/2-5-fast-text-to-video", label: "LTX 2.5 Fast", group: "LTX 시리즈" },
-              { value: "sora-2/text-to-video", label: "OpenAI Sora 2", group: "기타 (Sora · Hailuo)" },
-              { value: "hailuo/02-text-to-video-standard", label: "MiniMax Hailuo 02", group: "기타 (Sora · Hailuo)" },
+              { value: "bytedance/seedance-2-fast", label: "Seedance 2.0 Fast (추천)", group: "Seedance 2.x" },
+              { value: "bytedance/seedance-2-mini", label: "Seedance 2.0 Mini (가성비)", group: "Seedance 2.x" },
+              { value: "bytedance/seedance-2", label: "Seedance 2.0", group: "Seedance 2.x" },
+              { value: "bytedance/seedance-2-5-flash", label: "Seedance 2.5 Flash", group: "Seedance 2.x" },
+              { value: "bytedance/seedance-2-5", label: "Seedance 2.5", group: "Seedance 2.x" },
+              { value: "bytedance/seedance-2-6", label: "Seedance 2.6", group: "Seedance 2.x" },
+              { value: "muse/video-2-0", label: "Muse Video 2.0 (Meta)", group: "레퍼런스 지원" },
+              { value: "happywan/video", label: "HappyWan Video", group: "레퍼런스 지원" },
+              { value: "happywan/video-prime", label: "HappyWan Video Prime", group: "레퍼런스 지원" },
+              { value: "pixverse-v7/reference-to-video", label: "PixVerse V7 R2V", group: "레퍼런스 지원" },
+              { value: "kling-4.0/reference-to-video", label: "Kling 4.0 R2V", group: "레퍼런스 지원" },
+              { value: "wan/2-7-r2v", label: "Alibaba Wan 2.7 R2V", group: "레퍼런스 지원" },
+              { value: "ltx/2-5-fast-audio-to-video", label: "LTX 2.5 Fast Audio-to-Video", group: "레퍼런스 지원" },
             ];
       if (d.model && !presetModels.some((m) => m.value === d.model)) {
         presetModels.push({ value: d.model, label: d.model, group: "커스텀" });
@@ -1209,7 +1193,7 @@
       body.appendChild(
         makeField(
           "Kie.ai 모델",
-          makeCompactSelect(presetModels, d.model || "veo3_fast", (val) => {
+          makeCompactSelect(presetModels, d.model || "bytedance/seedance-2-fast", (val) => {
             d.model = val;
           })
         )

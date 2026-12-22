@@ -172,6 +172,16 @@ pub fn shorts_videos_dir() -> PathBuf {
     app_data_dir().join("shorts-videos")
 }
 
+/// Returns the path where saved Remotion motion-graphics projects are persisted.
+pub fn motion_projects_file_path() -> PathBuf {
+    app_data_dir().join("motion_projects.json")
+}
+
+/// Returns the directory where rendered Remotion motion-graphics MP4 videos are stored locally.
+pub fn motion_videos_dir() -> PathBuf {
+    app_data_dir().join("motion-videos")
+}
+
 /// Returns the path where trend analysis API settings are persisted.
 pub fn trend_settings_file_path() -> PathBuf {
     app_data_dir().join("trend_settings.json")

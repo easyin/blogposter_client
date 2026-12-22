@@ -298,7 +298,7 @@
       ],
       outputs: [{ id: "shorts", label: "생성된 쇼츠", type: "shorts" }],
       defaultData: () => ({
-        model: "veo3_fast",
+        model: "bytedance/seedance-2-fast",
         aspect_ratio: "9:16",
         duration_sec: 8,
         scene_count: 1,
@@ -1004,7 +1004,7 @@
 
     if (job.action === "generate_shorts" || job.action === "generate_and_upload_shorts") {
       const nSh = createNode("gen_shorts", 390, 170, {
-        model: job.shorts_config?.model || "veo3_fast",
+        model: job.shorts_config?.model || "bytedance/seedance-2-fast",
         aspect_ratio: job.shorts_config?.aspect_ratio || "9:16",
         duration_sec: job.shorts_config?.duration_sec || 8,
         scene_count: job.shorts_config?.scene_count || 1,
@@ -1588,7 +1588,7 @@
         model: String(atData.model || "").trim() || fallbackModel,
       },
       shorts_config: {
-        model: String(gsData.model || "").trim() || "veo3_fast",
+        model: String(gsData.model || "").trim() || "bytedance/seedance-2-fast",
         aspect_ratio: gsData.aspect_ratio || "9:16",
         duration_sec: Math.min(15, Math.max(4, parseInt(gsData.duration_sec ?? 8, 10) || 8)),
         scene_count: Math.min(4, Math.max(1, parseInt(gsData.scene_count ?? 1, 10) || 1)),

@@ -7,6 +7,7 @@ pub mod env_check;
 pub mod gemini;
 pub mod image_fetch;
 pub mod image_gen;
+pub mod motion;
 pub mod platforms;
 pub mod quality;
 pub mod scheduler;
@@ -2035,24 +2036,141 @@ async fn delete_shorts_project(id: String) -> Result<Vec<shorts::ShortsProject>,
 
 #[tauri::command]
 async fn plan_shorts_project(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
-    req: shorts::PlanShortsRequest,
+    mut req: shorts::PlanShortsRequest,
 ) -> Result<shorts::ShortsProject, String> {
+    if req.business_context.is_none() {
+        if let Some(bid) = req
+            .business_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        {
+            if let Ok(Ok(businesses)) = tokio::task::spawn_blocking(move || {
+                business::load_businesses_from(&env_check::businesses_file_path())
+            })
+            .await
+            {
+                if let Some(found) = businesses.iter().find(|b| b.id == bid) {
+                    req.business_context = scheduler::build_business_context(Some(found), "auto");
+                }
+            }
+        }
+    }
     let env = check_env_async().await?;
     let agy_path = env.ai_cli.path.ok_or_else(|| {
         "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 설치 가이드에 따라 설치해 주세요."
             .to_string()
     })?;
-    let planned = run_cancellable(
+    let mut planned = run_cancellable(
         &state.cancel_gen,
         shorts::plan_shorts_project(&agy_path, &req),
     )
     .await?;
+
+    if req.generate_first_frames {
+        let settings = tokio::task::spawn_blocking(|| {
+            image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_default();
+        let prov = req
+            .image_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| settings.provider.as_deref())
+            .unwrap_or("antigravity")
+            .to_string();
+        let model = req
+            .image_model
+            .clone()
+            .filter(|s| !s.trim().is_empty());
+        let app_handle = app.clone();
+        let on_progress = move |msg: &str| {
+            let _ = app_handle.emit("shorts-progress", msg);
+        };
+        on_progress("스토리보드 첫 프레임 이미지 생성 중...");
+        if let Ok(with_frames) = run_cancellable(
+            &state.cancel_gen,
+            shorts::generate_shorts_first_frames(
+                &planned,
+                None,
+                &prov,
+                model.as_deref(),
+                &settings,
+                Some(&agy_path),
+                &on_progress,
+            ),
+        )
+        .await
+        {
+            planned = with_frames;
+        }
+    }
+
     let saved = tokio::task::spawn_blocking(move || {
         shorts::upsert_shorts_project_in(&env_check::shorts_projects_file_path(), planned)
     })
     .await
     .map_err(|e| format!("쇼츠 기획 저장 실패: {}", e))??;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn generate_shorts_first_frame(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project: shorts::ShortsProject,
+    scene_index: Option<usize>,
+    image_provider: Option<String>,
+    image_model: Option<String>,
+) -> Result<shorts::ShortsProject, String> {
+    let settings = tokio::task::spawn_blocking(|| {
+        image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("API 설정 불러오기 실패: {}", e))??;
+    let env = check_env_async().await.ok();
+    let agy_path = env.and_then(|e| e.ai_cli.path);
+    let prov = image_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| project.image_provider.as_deref())
+        .or_else(|| settings.provider.as_deref())
+        .unwrap_or("antigravity")
+        .to_string();
+    let model = image_model
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| project.image_model.clone());
+    let indices = scene_index.map(|i| vec![i]);
+    let app_handle = app.clone();
+    let on_progress = move |msg: &str| {
+        let _ = app_handle.emit("shorts-progress", msg);
+    };
+    let updated = run_cancellable(
+        &state.cancel_gen,
+        shorts::generate_shorts_first_frames(
+            &project,
+            indices.as_deref(),
+            &prov,
+            model.as_deref(),
+            &settings,
+            agy_path.as_deref(),
+            &on_progress,
+        ),
+    )
+    .await?;
+    let saved = tokio::task::spawn_blocking(move || {
+        shorts::upsert_shorts_project_in(&env_check::shorts_projects_file_path(), updated)
+    })
+    .await
+    .map_err(|e| format!("첫 프레임 이미지 저장 실패: {}", e))??;
     Ok(saved)
 }
 
@@ -2094,6 +2212,276 @@ async fn generate_shorts_videos(
     .await
     .map_err(|e| format!("생성된 쇼츠 저장 실패: {}", e))??;
     Ok(saved)
+}
+
+#[tauri::command]
+async fn render_shorts_remotion(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project: shorts::ShortsProject,
+    scene_index: Option<usize>,
+) -> Result<shorts::ShortsProject, String> {
+    let chrome_path = env_check::find_chrome().path;
+    let app_handle = app.clone();
+    let on_progress = move |msg: &str| {
+        let _ = app_handle.emit("shorts-progress", msg);
+    };
+
+    let rendered = run_cancellable(
+        &state.cancel_gen,
+        shorts::render_shorts_remotion(&project, scene_index, chrome_path.as_deref(), &on_progress),
+    )
+    .await?;
+
+    let saved = tokio::task::spawn_blocking(move || {
+        shorts::upsert_shorts_project_in(&env_check::shorts_projects_file_path(), rendered)
+    })
+    .await
+    .map_err(|e| format!("리모션 렌더링 결과 저장 실패: {}", e))??;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn list_motion_templates() -> Result<Vec<motion::MotionTemplateInfo>, String> {
+    Ok(motion::list_motion_templates())
+}
+
+#[tauri::command]
+async fn load_motion_projects() -> Result<Vec<motion::MotionProject>, String> {
+    tokio::task::spawn_blocking(|| {
+        motion::load_motion_projects_from(&env_check::motion_projects_file_path())
+    })
+    .await
+    .map_err(|e| format!("모션그래픽 보관함 불러오기 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn save_motion_project(
+    project: motion::MotionProject,
+) -> Result<motion::MotionProject, String> {
+    tokio::task::spawn_blocking(move || {
+        motion::upsert_motion_project_in(&env_check::motion_projects_file_path(), project)
+    })
+    .await
+    .map_err(|e| format!("모션그래픽 프로젝트 저장 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn delete_motion_project(id: String) -> Result<Vec<motion::MotionProject>, String> {
+    tokio::task::spawn_blocking(move || {
+        motion::delete_motion_project_in(
+            &env_check::motion_projects_file_path(),
+            &env_check::motion_videos_dir(),
+            &id,
+        )
+    })
+    .await
+    .map_err(|e| format!("모션그래픽 프로젝트 삭제 실패: {}", e))?
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PickedAudioResult {
+    pub path: String,
+    pub duration_sec: Option<f64>,
+}
+
+#[tauri::command]
+async fn pick_audio(app: tauri::AppHandle) -> Result<Option<PickedAudioResult>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Audio", &["mp3", "wav", "m4a", "aac", "ogg"])
+        .blocking_pick_file();
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let path_str = fp.to_string();
+    let dur = tokio::task::spawn_blocking({
+        let p = path_str.clone();
+        move || shorts::probe_video_duration_sec(Path::new(&p))
+    })
+    .await
+    .ok()
+    .flatten();
+    Ok(Some(PickedAudioResult {
+        path: path_str,
+        duration_sec: dur,
+    }))
+}
+
+#[tauri::command]
+async fn generate_motion_slot_image(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project: motion::MotionProject,
+    slot_id: Option<String>,
+    image_provider: Option<String>,
+    image_model: Option<String>,
+) -> Result<motion::MotionProject, String> {
+    let settings = tokio::task::spawn_blocking(|| {
+        image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("API 설정 불러오기 실패: {}", e))??;
+    let env = check_env_async().await.ok();
+    let agy_path = env.and_then(|e| e.ai_cli.path);
+    let prov = image_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| project.image_provider.as_deref())
+        .or_else(|| settings.provider.as_deref())
+        .unwrap_or("antigravity")
+        .to_string();
+    let model = image_model
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| project.image_model.clone());
+    let app_handle = app.clone();
+    let on_progress = move |msg: &str| {
+        let _ = app_handle.emit("motion-progress", msg);
+    };
+    let updated = run_cancellable(
+        &state.cancel_gen,
+        motion::generate_motion_slot_image(
+            &project,
+            slot_id.as_deref(),
+            &prov,
+            model.as_deref(),
+            &settings,
+            agy_path.as_deref(),
+            &on_progress,
+        ),
+    )
+    .await?;
+    let saved = tokio::task::spawn_blocking(move || {
+        motion::upsert_motion_project_in(&env_check::motion_projects_file_path(), updated)
+    })
+    .await
+    .map_err(|e| format!("모션 이미지 저장 실패: {}", e))??;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn plan_motion_project(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    mut req: motion::PlanMotionRequest,
+) -> Result<motion::MotionProject, String> {
+    if req.business_context.is_none() {
+        if let Some(bid) = req
+            .business_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        {
+            if let Ok(Ok(businesses)) = tokio::task::spawn_blocking(move || {
+                business::load_businesses_from(&env_check::businesses_file_path())
+            })
+            .await
+            {
+                if let Some(found) = businesses.iter().find(|b| b.id == bid) {
+                    req.business_context = scheduler::build_business_context(Some(found), "auto");
+                }
+            }
+        }
+    }
+    if req.recent_effect_history.is_empty() {
+        if let Ok(Ok(recent)) = tokio::task::spawn_blocking(|| {
+            motion::load_motion_projects_from(&env_check::motion_projects_file_path())
+        })
+        .await
+        {
+            let mut history: Vec<String> = Vec::new();
+            for p in recent.iter().take(3) {
+                for item in std::iter::once(p.template_id.as_str())
+                    .chain(p.scenes.iter().map(|s| s.effect_type.as_str()))
+                    .chain(std::iter::once(p.primary_color.as_str()))
+                {
+                    let trimmed = item.trim();
+                    if !trimmed.is_empty() && !history.iter().any(|h| h == trimmed) {
+                        history.push(trimmed.to_string());
+                        if history.len() >= 12 {
+                            break;
+                        }
+                    }
+                }
+                if history.len() >= 12 {
+                    break;
+                }
+            }
+            req.recent_effect_history = history;
+        }
+    }
+    let env = check_env_async().await?;
+    let agy_path = env.ai_cli.path.ok_or_else(|| {
+        "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 설치 가이드에 따라 설치해 주세요."
+            .to_string()
+    })?;
+    let app_handle = app.clone();
+    let on_progress = move |msg: &str| {
+        let _ = app_handle.emit("motion-progress", msg);
+    };
+    let planned = run_cancellable(
+        &state.cancel_gen,
+        motion::plan_motion_project(&agy_path, &req, &on_progress),
+    )
+    .await?;
+    let saved = tokio::task::spawn_blocking(move || {
+        motion::upsert_motion_project_in(&env_check::motion_projects_file_path(), planned)
+    })
+    .await
+    .map_err(|e| format!("모션그래픽 기획 저장 실패: {}", e))??;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn render_motion_project(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project: motion::MotionProject,
+) -> Result<motion::MotionProject, String> {
+    let chrome_path = env_check::find_chrome().path;
+    let app_handle = app.clone();
+    let on_progress = move |msg: &str| {
+        let _ = app_handle.emit("motion-progress", msg);
+    };
+    let rendered = run_cancellable(
+        &state.cancel_gen,
+        motion::render_motion_project(&project, chrome_path.as_deref(), &on_progress),
+    )
+    .await?;
+    let saved = tokio::task::spawn_blocking(move || {
+        motion::upsert_motion_project_in(&env_check::motion_projects_file_path(), rendered)
+    })
+    .await
+    .map_err(|e| format!("모션그래픽 렌더링 결과 저장 실패: {}", e))??;
+    Ok(saved)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RemotionGuidePayload {
+    pub path: String,
+    pub content: String,
+}
+
+#[tauri::command]
+async fn read_remotion_guide() -> Result<RemotionGuidePayload, String> {
+    let (path, content) = tokio::task::spawn_blocking(motion::read_remotion_guide)
+        .await
+        .map_err(|e| format!("가이드 읽기 실패: {}", e))??;
+    Ok(RemotionGuidePayload { path, content })
+}
+
+#[tauri::command]
+async fn export_motion_video(
+    project: motion::MotionProject,
+    export_dir: String,
+) -> Result<String, String> {
+    let dir = export_dir.trim().to_string();
+    tokio::task::spawn_blocking(move || motion::export_motion_video_to(&project, Path::new(&dir)))
+        .await
+        .map_err(|e| format!("모션그래픽 내보내기 실패: {}", e))?
 }
 
 #[tauri::command]
@@ -3360,7 +3748,19 @@ pub fn run() {
             upsert_shorts_project,
             delete_shorts_project,
             plan_shorts_project,
+            generate_shorts_first_frame,
             generate_shorts_videos,
+            render_shorts_remotion,
+            list_motion_templates,
+            load_motion_projects,
+            save_motion_project,
+            delete_motion_project,
+            pick_audio,
+            generate_motion_slot_image,
+            plan_motion_project,
+            render_motion_project,
+            read_remotion_guide,
+            export_motion_video,
             export_shorts_project,
             set_shorts_confirmed,
             publish_shorts_video,

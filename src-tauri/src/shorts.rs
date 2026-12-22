@@ -1,9 +1,10 @@
 use crate::env_check;
 use crate::gemini::{
-    build_cli_args, extract_json_object, run_agy_print_command, strip_code_fences, BusinessContext,
+    build_cli_args, classify_cli_failure, extract_json_object, run_agy_print_command,
+    strip_code_fences, BusinessContext,
 };
 use crate::image_fetch::encode_base64;
-use crate::image_gen::{upload_kie_reference_image, ImageSettings};
+use crate::image_gen::{self, upload_kie_reference_image, ImagePromptInput, ImageSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -13,7 +14,8 @@ const KIE_BASE_URL: &str = "https://api.kie.ai";
 const KIE_USD_PER_CREDIT: f64 = 0.005;
 const MAX_VIDEO_DOWNLOAD_BYTES: usize = 150 * 1024 * 1024;
 const MAX_PREVIEW_VIDEO_BYTES: usize = 80 * 1024 * 1024;
-pub const DEFAULT_SHORTS_MODEL: &str = "veo3_fast";
+pub const DEFAULT_SHORTS_MODEL: &str = "bytedance/seedance-2-fast";
+pub const SEED_AUDIO_1_5_MODEL: &str = "bytedance/seed-audio-1-5-text-to-audio";
 
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
@@ -59,12 +61,209 @@ pub struct ShortsVideoModelInfo {
     pub default_duration: u32,
     pub durations: Vec<u32>,
     pub aspect_ratios: Vec<String>,
+    #[serde(default)]
+    pub billing_mode: String,
+    #[serde(default)]
+    pub credits_per_second: Option<f64>,
+    #[serde(default)]
+    pub credits_per_second_muted: Option<f64>,
+    #[serde(default)]
+    pub credits_per_video: Option<f64>,
     pub approx_credits: Option<f64>,
     pub approx_price_usd: Option<f64>,
     pub price_display: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+fn default_remotion_preset() -> String {
+    "modern_pill".to_string()
+}
+fn default_remotion_in_effect() -> String {
+    "spring_pop".to_string()
+}
+fn default_remotion_out_effect() -> String {
+    "fade".to_string()
+}
+fn default_remotion_line_mode() -> String {
+    "sequential".to_string()
+}
+fn default_remotion_position() -> String {
+    "lower".to_string()
+}
+fn default_remotion_offset_y() -> u32 {
+    76
+}
+fn default_remotion_align() -> String {
+    "center".to_string()
+}
+fn default_remotion_font_size() -> u32 {
+    54
+}
+fn default_remotion_text_color() -> String {
+    "#FFFFFF".to_string()
+}
+fn default_remotion_accent_color() -> String {
+    "#FFD43B".to_string()
+}
+fn default_remotion_bg_opacity() -> f64 {
+    0.58
+}
+fn default_subtitle_start_sec() -> f64 {
+    0.2
+}
+fn default_hook_style() -> String {
+    "pill".to_string()
+}
+fn default_hook_font_size() -> u32 {
+    36
+}
+fn default_hook_text_color() -> String {
+    "#11131A".to_string()
+}
+fn default_hook_bg_color() -> String {
+    "#FFD43B".to_string()
+}
+fn default_hook_offset_y() -> u32 {
+    8
+}
+fn default_one_f64() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ShortsSubtitleCue {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub start_sec: f64,
+    #[serde(default)]
+    pub end_sec: f64,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RemotionEditorConfig {
+    #[serde(default = "default_remotion_preset")]
+    pub preset: String,
+    #[serde(default = "default_remotion_in_effect")]
+    pub in_effect: String,
+    #[serde(default = "default_remotion_out_effect")]
+    pub out_effect: String,
+    #[serde(default = "default_remotion_line_mode")]
+    pub line_mode: String,
+    #[serde(default = "default_remotion_position")]
+    pub position: String,
+    #[serde(default = "default_remotion_offset_y")]
+    pub offset_y: u32,
+    #[serde(default = "default_remotion_align")]
+    pub align: String,
+    #[serde(default = "default_remotion_font_size")]
+    pub font_size: u32,
+    #[serde(default = "default_remotion_text_color")]
+    pub text_color: String,
+    #[serde(default = "default_remotion_accent_color")]
+    pub accent_color: String,
+    #[serde(default = "default_remotion_bg_opacity")]
+    pub bg_opacity: f64,
+    #[serde(default = "default_true")]
+    pub show_shadow: bool,
+    #[serde(default = "default_true")]
+    pub show_hook_badge: bool,
+    #[serde(default)]
+    pub hook_text: String,
+    #[serde(default = "default_hook_style")]
+    pub hook_style: String,
+    #[serde(default = "default_hook_font_size")]
+    pub hook_font_size: u32,
+    #[serde(default = "default_hook_text_color")]
+    pub hook_text_color: String,
+    #[serde(default = "default_hook_bg_color")]
+    pub hook_bg_color: String,
+    #[serde(default = "default_hook_offset_y")]
+    pub hook_offset_y: u32,
+    #[serde(default)]
+    pub hook_start_sec: f64,
+    #[serde(default)]
+    pub hook_end_sec: f64,
+    #[serde(default)]
+    pub hook_all_scenes: bool,
+    #[serde(default = "default_true")]
+    pub show_progress_bar: bool,
+    #[serde(default = "default_true")]
+    pub show_bottom_gradient: bool,
+    #[serde(default = "default_true")]
+    pub video_fade_in: bool,
+    #[serde(default = "default_true")]
+    pub video_fade_out: bool,
+    #[serde(default)]
+    pub video_zoom: bool,
+    #[serde(default = "default_one_f64")]
+    pub video_scale: f64,
+    #[serde(default)]
+    pub video_pos_x: f64,
+    #[serde(default)]
+    pub video_pos_y: f64,
+    #[serde(default = "default_one_f64")]
+    pub color_brightness: f64,
+    #[serde(default = "default_one_f64")]
+    pub color_contrast: f64,
+    #[serde(default = "default_one_f64")]
+    pub color_saturate: f64,
+    #[serde(default = "default_one_f64")]
+    pub audio_volume: f64,
+    #[serde(default)]
+    pub audio_muted: bool,
+    #[serde(default = "default_subtitle_start_sec")]
+    pub subtitle_start_sec: f64,
+    #[serde(default)]
+    pub subtitle_end_sec: f64,
+}
+
+impl Default for RemotionEditorConfig {
+    fn default() -> Self {
+        Self {
+            preset: default_remotion_preset(),
+            in_effect: default_remotion_in_effect(),
+            out_effect: default_remotion_out_effect(),
+            line_mode: default_remotion_line_mode(),
+            position: default_remotion_position(),
+            offset_y: default_remotion_offset_y(),
+            align: default_remotion_align(),
+            font_size: default_remotion_font_size(),
+            text_color: default_remotion_text_color(),
+            accent_color: default_remotion_accent_color(),
+            bg_opacity: default_remotion_bg_opacity(),
+            show_shadow: true,
+            show_hook_badge: true,
+            hook_text: String::new(),
+            hook_style: default_hook_style(),
+            hook_font_size: default_hook_font_size(),
+            hook_text_color: default_hook_text_color(),
+            hook_bg_color: default_hook_bg_color(),
+            hook_offset_y: default_hook_offset_y(),
+            hook_start_sec: 0.0,
+            hook_end_sec: 0.0,
+            hook_all_scenes: false,
+            show_progress_bar: true,
+            show_bottom_gradient: true,
+            video_fade_in: true,
+            video_fade_out: true,
+            video_zoom: false,
+            video_scale: 1.0,
+            video_pos_x: 0.0,
+            video_pos_y: 0.0,
+            color_brightness: 1.0,
+            color_contrast: 1.0,
+            color_saturate: 1.0,
+            audio_volume: 1.0,
+            audio_muted: false,
+            subtitle_start_sec: default_subtitle_start_sec(),
+            subtitle_end_sec: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct ShortsScene {
     #[serde(default)]
     pub index: usize,
@@ -83,6 +282,16 @@ pub struct ShortsScene {
     #[serde(default)]
     pub ref_image_path: Option<String>,
     #[serde(default)]
+    pub image_guidance: String,
+    #[serde(default)]
+    pub first_frame_prompt: String,
+    #[serde(default)]
+    pub audio_path: Option<String>,
+    #[serde(default)]
+    pub audio_url: Option<String>,
+    #[serde(default)]
+    pub raw_video_path: Option<String>,
+    #[serde(default)]
     pub video_path: Option<String>,
     #[serde(default)]
     pub video_url: Option<String>,
@@ -94,6 +303,12 @@ pub struct ShortsScene {
     pub status: String,
     #[serde(default)]
     pub error_message: Option<String>,
+    #[serde(default)]
+    pub trim_start_sec: f64,
+    #[serde(default)]
+    pub trim_end_sec: f64,
+    #[serde(default)]
+    pub subtitle_cues: Vec<ShortsSubtitleCue>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -108,7 +323,7 @@ pub struct ShortsUploadRecord {
     pub uploaded_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ShortsProject {
     pub id: String,
     pub title: String,
@@ -125,6 +340,10 @@ pub struct ShortsProject {
     #[serde(default)]
     pub business_id: Option<String>,
     #[serde(default)]
+    pub image_provider: Option<String>,
+    #[serde(default)]
+    pub image_model: Option<String>,
+    #[serde(default)]
     pub hook_line: String,
     #[serde(default)]
     pub caption: String,
@@ -134,6 +353,10 @@ pub struct ShortsProject {
     pub style_direction: String,
     #[serde(default)]
     pub scenes: Vec<ShortsScene>,
+    #[serde(default)]
+    pub remotion_config: Option<RemotionEditorConfig>,
+    #[serde(default)]
+    pub rendered_video_path: Option<String>,
     #[serde(default)]
     pub confirmed: bool,
     #[serde(default)]
@@ -165,6 +388,12 @@ pub struct PlanShortsRequest {
     pub quality_directives: Vec<String>,
     #[serde(default)]
     pub ref_image_path: Option<String>,
+    #[serde(default)]
+    pub image_provider: Option<String>,
+    #[serde(default)]
+    pub image_model: Option<String>,
+    #[serde(default = "default_true")]
+    pub generate_first_frames: bool,
     #[serde(default)]
     pub text_model: Option<String>,
 }
@@ -198,364 +427,167 @@ fn format_credits(credits: f64) -> String {
     }
 }
 
-/// Curated Kie.ai video generation models for Shorts (Kie.ai exclusive — no agy video).
+/// Curated Kie.ai video models verified against `https://docs.kie.ai` to support
+/// **both** image reference AND audio reference URL inputs.
 pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
     let specs: &[(&str, &str, &str, &str, bool, bool, u32, &[u32], &[&str], f64)] = &[
-        // Google Veo
+        // Seedance Series (ByteDance — reference_image_urls + reference_audio_urls)
         (
-            "veo3_fast",
-            "Google Veo 3 Fast (추천 · 오디오)",
-            "Google Veo",
-            "빠른 쇼츠 9:16 생성 · 자연스러운 움직임과 배경음/효과음 동시 생성",
-            true,
-            true,
-            8,
-            &[8],
-            &["9:16", "16:9"],
-            60.0,
-        ),
-        (
-            "veo-3-1",
-            "Google Veo 3.1 (최고화질 · 오디오)",
-            "Google Veo",
-            "시네마틱 화질 · 세로 9:16 및 고품질 사운드·립싱크 지원",
-            true,
-            true,
-            8,
-            &[8],
-            &["9:16", "16:9"],
-            120.0,
-        ),
-        // Muse Video
-        (
-            "muse/video-2-0",
-            "Muse Video 2.0 (Meta · 멀티모달 오디오)",
-            "Muse Video",
-            "Meta Muse Video 2.0 · 시네마틱 영상과 동기화된 오디오·효과음 생성",
-            true,
-            true,
-            5,
-            &[5, 8, 10],
-            &["9:16", "16:9", "1:1"],
-            65.0,
-        ),
-        // Seedance Series (ByteDance)
-        (
-            "bytedance/seedance-2-5",
-            "Seedance 2.5 (최신 · 멀티모달 오디오)",
+            "bytedance/seedance-2-fast",
+            "Seedance 2.0 Fast (추천 · 이미지+음성 참조)",
             "Seedance 시리즈",
-            "ByteDance 최신 플래그십 · 멀티모달 참조 및 네이티브 오디오 동기화",
+            "첫 프레임 이미지 + Seed Audio 1.5 음성 레퍼런스를 함께 반영하는 고속 숏폼 모델",
             true,
             true,
             5,
             &[5, 8, 10, 15],
             &["9:16", "16:9", "1:1"],
-            80.0,
+            15.0,
+        ),
+        (
+            "bytedance/seedance-2-mini",
+            "Seedance 2.0 Mini (가성비 · 이미지+음성 참조)",
+            "Seedance 시리즈",
+            "저비용·고속 이미지+음성 레퍼런스 지원 Seedance 2.0 경량 모델",
+            true,
+            true,
+            5,
+            &[5, 8, 10, 15],
+            &["9:16", "16:9", "1:1"],
+            8.2,
+        ),
+        (
+            "bytedance/seedance-2",
+            "Seedance 2.0 (안정형 · 이미지+음성 참조)",
+            "Seedance 시리즈",
+            "인물·제품 일관성과 음성 싱크가 뛰어난 Seedance 2.0 기본 모델",
+            true,
+            true,
+            5,
+            &[5, 8, 10, 15],
+            &["9:16", "16:9", "1:1"],
+            41.0,
         ),
         (
             "bytedance/seedance-2-5-flash",
-            "Seedance 2.5 Flash (고속 · 오디오)",
+            "Seedance 2.5 Flash (고속 · 이미지+음성 참조)",
             "Seedance 시리즈",
-            "Seedance 2.5 고속 렌더링 · 빠른 숏폼 대량 제작 최적화",
-            true,
-            true,
-            5,
-            &[5, 8, 10],
-            &["9:16", "16:9", "1:1"],
-            45.0,
-        ),
-        (
-            "bytedance/seedance-2-5-draft",
-            "Seedance 2.5 Draft (초저가 프리뷰)",
-            "Seedance 시리즈",
-            "구도·동작 테스트용 초고속 저비용 프리뷰 모델",
-            true,
-            true,
-            5,
-            &[5, 8, 10],
-            &["9:16", "16:9", "1:1"],
-            25.0,
-        ),
-        (
-            "bytedance/seedance-2-0",
-            "Seedance 2.0 (고품질 · 오디오)",
-            "Seedance 시리즈",
-            "안정적인 인물·제품 일관성과 자연스러운 카메라 무빙",
+            "Seedance 2.5 고속 렌더링 · 이미지+음성 멀티모달 참조",
             true,
             true,
             5,
             &[5, 8, 10, 15],
             &["9:16", "16:9", "1:1"],
-            65.0,
+            24.0,
         ),
         (
-            "bytedance/seedance-2-0-fast",
-            "Seedance 2.0 Fast (고속)",
+            "bytedance/seedance-2-5",
+            "Seedance 2.5 (고품질 · 이미지+음성 참조)",
             "Seedance 시리즈",
-            "Seedance 2.0 빠른 생성 버전 · 가성비 숏폼 추천",
+            "Seedance 2.5 고화질 · 이미지+음성 멀티모달 참조",
+            true,
+            true,
+            5,
+            &[5, 8, 10, 15],
+            &["9:16", "16:9", "1:1"],
+            63.0,
+        ),
+        (
+            "bytedance/seedance-2-6",
+            "Seedance 2.6 (최신 플래그십 · 이미지+음성 참조)",
+            "Seedance 시리즈",
+            "최신 ByteDance Seedance 2.6 · 최대 이미지/음성 멀티모달 참조",
+            true,
+            true,
+            5,
+            &[5, 8, 10, 15],
+            &["9:16", "16:9", "1:1"],
+            66.5,
+        ),
+        // Multimodal Reference Models (Image + Audio Reference verified on docs.kie.ai)
+        (
+            "muse/video-2-0",
+            "Muse Video 2.0 (Meta · 이미지+음성 참조)",
+            "멀티모달 레퍼런스",
+            "Meta Muse Video 2.0 · @Image1 + @Audio1 레퍼런스 동시 반영",
+            true,
+            true,
+            5,
+            &[5, 8, 10, 15],
+            &["9:16", "16:9", "1:1"],
+            12.0,
+        ),
+        (
+            "happywan/video",
+            "HappyWan Video (이미지+음성 참조)",
+            "멀티모달 레퍼런스",
+            "Image1 + Audio1 멀티 레퍼런스 지원 HappyWan 비디오",
+            true,
+            true,
+            5,
+            &[5, 8, 10, 15],
+            &["9:16", "16:9", "1:1"],
+            16.0,
+        ),
+        (
+            "happywan/video-prime",
+            "HappyWan Video Prime (고화질 · 이미지+음성 참조)",
+            "멀티모달 레퍼런스",
+            "고해상도 HappyWan Prime · Image1 + Audio1 동시 참조",
+            true,
+            true,
+            5,
+            &[5, 8, 10, 15],
+            &["9:16", "16:9", "1:1"],
+            24.0,
+        ),
+        (
+            "pixverse-v7/reference-to-video",
+            "PixVerse V7 Reference (이미지+음성 참조)",
+            "멀티모달 레퍼런스",
+            "@scene + @voice 네임드 레퍼런스를 지원하는 PixVerse V7 R2V",
+            true,
+            true,
+            5,
+            &[5, 8, 10, 15],
+            &["9:16", "16:9", "1:1"],
+            14.2,
+        ),
+        (
+            "kling-4.0/reference-to-video",
+            "Kling 4.0 Reference (이미지+음성 참조)",
+            "멀티모달 레퍼런스",
+            "@image_1 + @Narrator 보이스 레퍼런스를 지원하는 Kling 4.0 R2V",
             true,
             true,
             5,
             &[5, 8, 10],
-            &["9:16", "16:9", "1:1"],
-            40.0,
-        ),
-        (
-            "bytedance/seedance-2-0-mini",
-            "Seedance 2.0 Mini (경량 · 가성비)",
-            "Seedance 시리즈",
-            "가볍고 빠른 Seedance 2.0 경량 버전",
-            true,
-            true,
-            5,
-            &[5, 8, 10],
-            &["9:16", "16:9", "1:1"],
-            30.0,
-        ),
-        (
-            "bytedance/seedance-1.5-pro",
-            "Seedance 1.5 Pro (커머스 · 일관성)",
-            "Seedance 시리즈",
-            "제품·인물 일관성과 다이내믹한 숏폼 컷 전환에 최적화",
-            true,
-            true,
-            5,
-            &[5, 10],
-            &["9:16", "16:9", "1:1"],
-            50.0,
-        ),
-        (
-            "bytedance/v1-pro-text-to-video",
-            "Seedance V1 Pro (고품질 · 자동 i2v)",
-            "Seedance 시리즈",
-            "Seedance V1 프로 모델 · 시작 이미지 첨부 시 자동 i2v 전환",
-            true,
-            false,
-            5,
-            &[5, 10],
-            &["9:16", "16:9", "1:1"],
-            45.0,
-        ),
-        (
-            "bytedance/v1-lite-text-to-video",
-            "Seedance V1 Lite (경량 · 자동 i2v)",
-            "Seedance 시리즈",
-            "Seedance V1 경량 저비용 버전 · 시작 이미지 첨부 시 자동 i2v 전환",
-            true,
-            false,
-            5,
-            &[5, 10],
             &["9:16", "16:9", "1:1"],
             25.0,
         ),
-        // Omni Series
         (
-            "kling-3.0-omni/text-to-video",
-            "Kling 3.0 Omni (멀티샷 · 오디오 · 자동 i2v)",
-            "Omni 시리즈",
-            "멀티샷 구성·오디오·자동 i2v 전환을 지원하는 Kling 3.0 Omni",
+            "wan/2-7-r2v",
+            "Alibaba Wan 2.7 R2V (이미지+음성 참조)",
+            "멀티모달 레퍼런스",
+            "first_frame / reference_image + reference_voice 동시 지원",
             true,
             true,
             5,
             &[5, 8, 10],
             &["9:16", "16:9", "1:1"],
-            95.0,
+            14.0,
         ),
         (
-            "kling-3.0-omni/reference-to-video",
-            "Kling 3.0 Omni Reference (캐릭터·제품 참조)",
-            "Omni 시리즈",
-            "첨부 이미지의 캐릭터·제품 외형을 유지하며 숏폼 영상 생성",
-            true,
-            true,
-            5,
-            &[5, 8, 10],
-            &["9:16", "16:9", "1:1"],
-            105.0,
-        ),
-        (
-            "gemini-omni-video",
-            "Gemini Omni Video (멀티모달 옴니)",
-            "Omni 시리즈",
-            "텍스트·이미지 멀티모달 이해력이 뛰어난 Omni 비디오 모델",
-            true,
-            true,
-            8,
-            &[5, 8, 10],
-            &["9:16", "16:9", "1:1"],
-            75.0,
-        ),
-        // Kling Series
-        (
-            "kling-4.5-preview/text-to-video",
-            "Kling 4.5 Preview (최신 플래그십 · 자동 i2v)",
-            "Kling 시리즈",
-            "최신 Kling 4.5 프리뷰 · 초고화질 물리·카메라 연출 · 자동 i2v 전환",
-            true,
-            true,
-            5,
-            &[5, 10],
-            &["9:16", "16:9", "1:1"],
-            110.0,
-        ),
-        (
-            "kling-3.0/video",
-            "Kling 3.0 (멀티샷 · 고물리)",
-            "Kling 시리즈",
-            "카메라 무빙과 복잡한 물리 표현이 뛰어난 Kling 3.0",
-            true,
-            true,
-            5,
-            &[5, 10],
-            &["9:16", "16:9", "1:1"],
-            90.0,
-        ),
-        (
-            "kling-2.6/text-to-video",
-            "Kling 2.6 (역동적 모션 · 오디오)",
-            "Kling 시리즈",
-            "인물·제품 동작 표현 우수 · 시작 이미지 첨부 시 자동 i2v 전환",
-            true,
-            true,
-            5,
-            &[5, 10],
-            &["9:16", "16:9", "1:1"],
-            55.0,
-        ),
-        (
-            "kling/v2-5-turbo-text-to-video-pro",
-            "Kling 2.5 Turbo Pro (고속 프로 · 자동 i2v)",
-            "Kling 시리즈",
-            "빠른 터보 렌더링 + 프로 화질 · 시작 이미지 시 자동 i2v 전환",
-            true,
-            false,
-            5,
-            &[5, 10],
-            &["9:16", "16:9", "1:1"],
-            48.0,
-        ),
-        (
-            "kling/v2-1-pro",
-            "Kling 2.1 Pro (안정형 고품질)",
-            "Kling 시리즈",
-            "검증된 안정성과 부드러운 동작 표현의 Kling 2.1 Pro",
-            true,
-            false,
-            5,
-            &[5, 10],
-            &["9:16", "16:9", "1:1"],
-            45.0,
-        ),
-        (
-            "kling/v2-1-standard",
-            "Kling 2.1 Standard (가성비)",
-            "Kling 시리즈",
-            "저비용 테스트 및 대량 제작용 Kling 2.1 Standard",
-            true,
-            false,
-            5,
-            &[5, 10],
-            &["9:16", "16:9", "1:1"],
-            28.0,
-        ),
-        // Wan Series (Alibaba)
-        (
-            "wan/2-7-text-to-video",
-            "Alibaba Wan 2.7 (최신 1080p · 자동 i2v)",
-            "Wan 시리즈",
-            "최신 Wan 2.7 · 선명한 디테일과 높은 프롬프트 충실도 · 자동 i2v 전환",
-            true,
-            true,
-            5,
-            &[5, 10],
-            &["9:16", "16:9", "1:1"],
-            50.0,
-        ),
-        (
-            "wan/2-6-text-to-video",
-            "Alibaba Wan 2.6 (다목적 숏폼 · 자동 i2v)",
-            "Wan 시리즈",
-            "안정적인 다목적 숏폼 생성 · 시작 이미지 첨부 시 자동 i2v 전환",
-            true,
-            false,
-            5,
-            &[5, 10],
-            &["9:16", "16:9", "1:1"],
-            40.0,
-        ),
-        (
-            "wan/2-5-text-to-video",
-            "Alibaba Wan 2.5 (안정형 · 자동 i2v)",
-            "Wan 시리즈",
-            "자연스러운 모션과 가성비의 Wan 2.5 · 자동 i2v 전환",
-            true,
-            false,
-            5,
-            &[5, 10],
-            &["9:16", "16:9", "1:1"],
-            35.0,
-        ),
-        (
-            "wan/2-2-a14b-text-to-video-turbo",
-            "Alibaba Wan 2.2 Turbo (초고속 · 자동 i2v)",
-            "Wan 시리즈",
-            "A14B 터보 초고속 오픈소스 모델 · 저비용 대량 생성 추천",
-            true,
-            false,
-            5,
-            &[5, 8],
-            &["9:16", "16:9", "1:1"],
-            22.0,
-        ),
-        // LTX Series (Lightricks)
-        (
-            "ltx/2-5-pro-text-to-video",
-            "LTX 2.5 Pro (고디테일 · 네이티브 오디오 · 자동 i2v)",
-            "LTX 시리즈",
-            "얼굴·질감·화면 텍스트 표현력 우수 · 동기화 오디오 및 최대 15초 지원",
+            "ltx/2-5-fast-audio-to-video",
+            "LTX 2.5 Fast Audio-to-Video (음성 동기화 · 이미지 참조)",
+            "멀티모달 레퍼런스",
+            "입력 음성에 맞춰 입 모양·동작을 동기화하고 첫 프레임 이미지를 반영",
             true,
             true,
             6,
-            &[6, 8, 10, 12, 15],
+            &[6, 8, 10, 12],
             &["9:16", "16:9", "1:1"],
-            55.0,
-        ),
-        (
-            "ltx/2-5-fast-text-to-video",
-            "LTX 2.5 Fast (초고속 · 네이티브 오디오 · 자동 i2v)",
-            "LTX 시리즈",
-            "단일 패스 초고속 영상+오디오 동시 생성 · 자동 i2v 전환",
-            true,
-            true,
-            6,
-            &[6, 8, 10, 12, 15],
-            &["9:16", "16:9", "1:1"],
-            32.0,
-        ),
-        // Other (Sora, Hailuo)
-        (
-            "sora-2/text-to-video",
-            "OpenAI Sora 2 (시네마틱 · 오디오)",
-            "기타 (Sora · Hailuo)",
-            "높은 물리 사실성과 영화 같은 장면 연출 · 시작 이미지 지원",
-            true,
-            true,
-            5,
-            &[5, 10],
-            &["9:16", "16:9"],
-            80.0,
-        ),
-        (
-            "hailuo/02-text-to-video-standard",
-            "MiniMax Hailuo 02 (가성비 · 고속)",
-            "기타 (Sora · Hailuo)",
-            "빠른 렌더링과 높은 프롬프트 충실도 · 저비용 테스트 추천",
-            true,
-            false,
-            6,
-            &[6, 10],
-            &["9:16", "16:9", "1:1"],
-            35.0,
+            10.8,
         ),
     ];
 
@@ -572,9 +604,19 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
                 default_duration,
                 durations,
                 ratios,
-                credits,
+                primary_rate,
             )| {
-                let usd = *credits * KIE_USD_PER_CREDIT;
+                let billing_mode = "per_second";
+                let total = primary_rate * (*default_duration as f64);
+                let usd = total * KIE_USD_PER_CREDIT;
+                let price_display = format!(
+                    "약 {} credits (~{}) · {}초 (초당 {}cr)",
+                    format_credits(total),
+                    format_usd(usd),
+                    default_duration,
+                    format_credits(*primary_rate)
+                );
+
                 ShortsVideoModelInfo {
                     id: (*id).to_string(),
                     name: (*name).to_string(),
@@ -586,13 +628,13 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
                     default_duration: *default_duration,
                     durations: durations.to_vec(),
                     aspect_ratios: ratios.iter().map(|s| (*s).to_string()).collect(),
-                    approx_credits: Some(*credits),
+                    billing_mode: billing_mode.to_string(),
+                    credits_per_second: Some(*primary_rate),
+                    credits_per_second_muted: None,
+                    credits_per_video: None,
+                    approx_credits: Some(total),
                     approx_price_usd: Some(usd),
-                    price_display: format!(
-                        "약 {} credits (~{}/클립)",
-                        format_credits(*credits),
-                        format_usd(usd)
-                    ),
+                    price_display,
                 }
             },
         )
@@ -611,22 +653,73 @@ pub fn require_kie_api_key(settings: &ImageSettings) -> Result<String, String> {
     Ok(key.to_string())
 }
 
-/// Resolves the Kie.ai model identifier, switching text-to-video slugs to image-to-video
-/// equivalents when a starting reference image is attached.
-pub fn resolve_kie_video_model_id(raw_model: &str, has_ref_image: bool) -> String {
-    let trimmed = raw_model.trim();
-    let base = if trimmed.is_empty() {
-        DEFAULT_SHORTS_MODEL
-    } else {
-        trimmed
-    };
-    if !has_ref_image {
-        return base.to_string();
+/// Migrates legacy/removed Shorts model slugs to supported image+audio reference models.
+pub fn normalize_kie_video_model_alias(raw: &str) -> String {
+    match raw.trim() {
+        "" => DEFAULT_SHORTS_MODEL.to_string(),
+        "bytedance/seedance-2-0" => "bytedance/seedance-2".to_string(),
+        "bytedance/seedance-2-0-fast" => "bytedance/seedance-2-fast".to_string(),
+        "bytedance/seedance-2-0-mini" => "bytedance/seedance-2-mini".to_string(),
+        "bytedance/seedance-2-5-draft" => "bytedance/seedance-2-5-flash".to_string(),
+        "bytedance/seedance-1.5-pro" => "bytedance/seedance-2-fast".to_string(),
+        "pixverse-v7/text-to-video" | "pixverse-v7/image-to-video" => {
+            "pixverse-v7/reference-to-video".to_string()
+        }
+        "wan/2-7-text-to-video" | "wan/2-7-image-to-video" => "wan/2-7-r2v".to_string(),
+        "ltx/2-5-fast-text-to-video" | "ltx/2-5-fast-image-to-video" => {
+            "ltx/2-5-fast-audio-to-video".to_string()
+        }
+        "veo3_fast"
+        | "veo3_lite"
+        | "veo3"
+        | "veo-3-1"
+        | "google/gemini-omni-flash-1-2"
+        | "gemini-omni-video"
+        | "bytedance/v1-pro-text-to-video"
+        | "bytedance/v1-lite-text-to-video"
+        | "kling-4.5-preview/text-to-video"
+        | "kling-3.0-omni/text-to-video"
+        | "kling-3.0/video"
+        | "kling/v3-turbo-text-to-video"
+        | "kling-2.6/text-to-video"
+        | "kling/v2-5-turbo-text-to-video-pro"
+        | "kling/v2-1-pro"
+        | "kling/v2-1-standard"
+        | "wan/3-0-video"
+        | "wan/3-0-video-prime"
+        | "wan/2-6-text-to-video"
+        | "wan/2-5-text-to-video"
+        | "wan/2-2-a14b-text-to-video-turbo"
+        | "ltx/2-5-pro-text-to-video"
+        | "minimax-h3/text-to-video"
+        | "hailuo/02-text-to-video-standard"
+        | "grok-imagine/text-to-video"
+        | "sora-2/text-to-video" => DEFAULT_SHORTS_MODEL.to_string(),
+        other => other.to_string(),
     }
-    if base.contains("text-to-video") {
-        return base.replace("text-to-video", "image-to-video");
+}
+
+/// Resolves the wire Kie.ai model identifier given whether image/audio references are present.
+pub fn resolve_kie_video_model_id(
+    raw_model: &str,
+    has_ref_image: bool,
+    has_ref_audio: bool,
+) -> String {
+    let base = normalize_kie_video_model_alias(raw_model);
+    if base == "ltx/2-5-fast-audio-to-video" {
+        if has_ref_audio {
+            return "ltx/2-5-fast-audio-to-video".to_string();
+        }
+        return if has_ref_image {
+            "ltx/2-5-fast-image-to-video".to_string()
+        } else {
+            "ltx/2-5-fast-text-to-video".to_string()
+        };
     }
-    base.to_string()
+    if base == "pixverse-v7/reference-to-video" && !has_ref_image {
+        return "pixverse-v7/text-to-video".to_string();
+    }
+    base
 }
 
 /// Normalizes aspect ratio to one of Kie.ai's standard video aspect ratios.
@@ -638,7 +731,28 @@ pub fn normalize_video_aspect_ratio(raw: &str) -> String {
     }
 }
 
-/// Builds a `POST https://api.kie.ai/api/v1/jobs/createTask` JSON payload for video generation.
+/// Builds a Seed Audio 1.5 TTS payload verified against `docs.kie.ai/market/bytedance/seed-audio-1-5-text-to-audio.md`.
+/// Spoken words MUST be enclosed in quotes, and unused fields MUST be omitted.
+pub fn build_seed_audio_payload(narration: &str) -> Value {
+    let cleaned = narration
+        .replace('"', "'")
+        .replace(['\n', '\r'], " ")
+        .trim()
+        .to_string();
+    json!({
+        "model": SEED_AUDIO_1_5_MODEL,
+        "input": {
+            "prompt": format!(
+                "A warm, clear, natural Korean narrator speaks smoothly: \"{}\"",
+                cleaned
+            ),
+            "output_format": "mp3"
+        }
+    })
+}
+
+/// Builds a `POST https://api.kie.ai/api/v1/jobs/createTask` JSON payload aligned with `docs.kie.ai`
+/// for image+audio reference video models.
 pub fn build_kie_video_create_task_payload(
     raw_model: &str,
     prompt: &str,
@@ -646,110 +760,157 @@ pub fn build_kie_video_create_task_payload(
     duration_sec: u32,
     with_audio: bool,
     ref_image_url: Option<&str>,
+    ref_audio_url: Option<&str>,
 ) -> Value {
     let clean_ref = ref_image_url.map(str::trim).filter(|s| !s.is_empty());
-    let effective_model = resolve_kie_video_model_id(raw_model, clean_ref.is_some());
+    let clean_aud = ref_audio_url.map(str::trim).filter(|s| !s.is_empty());
+    let has_ref = clean_ref.is_some();
+    let has_aud = clean_aud.is_some();
+    let effective_model = resolve_kie_video_model_id(raw_model, has_ref, has_aud);
     let ratio = normalize_video_aspect_ratio(aspect_ratio);
-    let dur = duration_sec.clamp(4, 15);
-    let clean_prompt = prompt.trim();
+    let dur = duration_sec.clamp(2, 60);
+    let mut final_prompt = prompt.trim().to_string();
     let lower = effective_model.to_ascii_lowercase();
 
     let mut input = serde_json::Map::new();
-    input.insert("prompt".to_string(), Value::String(clean_prompt.to_string()));
-    input.insert("aspect_ratio".to_string(), Value::String(ratio.clone()));
+    let wire_model: String;
 
-    if lower.starts_with("veo") || lower.starts_with("gemini-omni") {
-        input.insert("duration".to_string(), json!(dur));
-        if let Some(url) = clean_ref {
-            input.insert("image_urls".to_string(), json!([url]));
+    if lower.starts_with("bytedance/seedance-2") {
+        wire_model = effective_model;
+        input.insert("duration".to_string(), json!(dur.clamp(4, 15)));
+        input.insert("resolution".to_string(), Value::String("720p".to_string()));
+        input.insert("aspect_ratio".to_string(), Value::String(ratio));
+        input.insert("generate_audio".to_string(), Value::Bool(with_audio || has_aud));
+        if let Some(aud) = clean_aud {
+            // Seedance 2.x forbids combining first_frame_url with reference_*_urls
+            input.insert("reference_audio_urls".to_string(), json!([aud]));
+            if let Some(img) = clean_ref {
+                input.insert("reference_image_urls".to_string(), json!([img]));
+                final_prompt = format!(
+                    "Use @Image1 as the opening visual style and subject, synchronized with voiceover @Audio1. {}",
+                    final_prompt
+                );
+            } else {
+                final_prompt = format!(
+                    "Synchronized with voiceover @Audio1. {}",
+                    final_prompt
+                );
+            }
+        } else if let Some(img) = clean_ref {
+            input.insert("first_frame_url".to_string(), Value::String(img.to_string()));
         }
     } else if lower.starts_with("muse/") {
-        input.insert("duration".to_string(), json!(dur));
-        if let Some(url) = clean_ref {
-            input.insert("image_urls".to_string(), json!([url]));
-            input.insert("reference_image_urls".to_string(), json!([url]));
-        }
-    } else if lower.starts_with("kling-3.0-omni") {
-        input.insert("duration".to_string(), json!(dur));
-        input.insert("audio".to_string(), Value::Bool(with_audio));
+        wire_model = effective_model;
+        input.insert("ratio".to_string(), Value::String(ratio));
         input.insert("resolution".to_string(), Value::String("720p".to_string()));
-        if let Some(url) = clean_ref {
-            input.insert("image_urls".to_string(), json!([url]));
-            input.insert("image_url".to_string(), Value::String(url.to_string()));
+        input.insert("duration".to_string(), json!(dur.clamp(4, 30)));
+        if let Some(img) = clean_ref {
+            input.insert("reference_images".to_string(), json!([img]));
+            final_prompt = format!("Use @Image1 as the first frame. {}", final_prompt);
         }
-    } else if lower.starts_with("kling") {
-        input.insert("duration".to_string(), Value::String(dur.to_string()));
-        input.insert("sound".to_string(), Value::Bool(with_audio));
-        if let Some(url) = clean_ref {
-            input.insert("image_url".to_string(), Value::String(url.to_string()));
-            input.insert("image_urls".to_string(), json!([url]));
+        if let Some(aud) = clean_aud {
+            input.insert("reference_audios".to_string(), json!([aud]));
+            final_prompt = format!("Match narration rhythm to @Audio1. {}", final_prompt);
         }
-    } else if lower.contains("seedance-2") {
-        input.insert("duration".to_string(), json!(dur));
+    } else if lower.starts_with("happywan/") {
+        wire_model = effective_model;
+        input.insert("duration".to_string(), json!(dur.clamp(4, 15)));
         input.insert("resolution".to_string(), Value::String("720p".to_string()));
-        input.insert("generate_audio".to_string(), Value::Bool(with_audio));
-        if let Some(url) = clean_ref {
-            input.insert("reference_image_urls".to_string(), json!([url]));
+        input.insert("aspect_ratio".to_string(), Value::String(ratio));
+        if let Some(aud) = clean_aud {
+            // HappyWan forbids combining first_frame_url with reference_*_urls
+            input.insert("reference_audio_urls".to_string(), json!([aud]));
+            if let Some(img) = clean_ref {
+                input.insert("reference_image_urls".to_string(), json!([img]));
+                final_prompt = format!("Follow Image1 visually and Audio1 for narration. {}", final_prompt);
+            } else {
+                final_prompt = format!("Follow Audio1 for narration. {}", final_prompt);
+            }
+        } else if let Some(img) = clean_ref {
+            input.insert("first_frame_url".to_string(), Value::String(img.to_string()));
         }
-    } else if lower.contains("seedance") {
-        input.insert("duration".to_string(), Value::String(dur.to_string()));
+    } else if lower.starts_with("pixverse-v7/") {
+        wire_model = effective_model;
+        input.insert("duration".to_string(), json!(dur.clamp(3, 60)));
+        input.insert("quality".to_string(), Value::String("720p".to_string()));
+        if lower.ends_with("reference-to-video") {
+            if let Some(img) = clean_ref {
+                input.insert(
+                    "image_references".to_string(),
+                    json!([{ "image_url": img, "ref_name": "scene" }]),
+                );
+                final_prompt = format!("@scene {}", final_prompt);
+            }
+            if let Some(aud) = clean_aud {
+                input.insert(
+                    "audio_references".to_string(),
+                    json!([{ "audio_url": aud, "ref_name": "voice" }]),
+                );
+                final_prompt = format!("@voice {}", final_prompt);
+            }
+        } else {
+            input.insert("aspect_ratio".to_string(), Value::String(ratio));
+            input.insert("generate_audio_switch".to_string(), Value::Bool(with_audio));
+        }
+    } else if lower == "kling-4.0/reference-to-video" {
+        wire_model = effective_model;
+        input.insert("duration".to_string(), json!(dur.clamp(3, 15)));
         input.insert("resolution".to_string(), Value::String("720p".to_string()));
-        input.insert("generate_audio".to_string(), Value::Bool(with_audio));
-        if let Some(url) = clean_ref {
-            input.insert("image_urls".to_string(), json!([url]));
+        input.insert("aspect_ratio".to_string(), Value::String(ratio));
+        if let Some(img) = clean_ref {
+            input.insert("image_urls".to_string(), json!([img]));
+            final_prompt = format!("Use @image_1 as the scene reference. {}", final_prompt);
         }
-    } else if lower.starts_with("bytedance/v1-") {
-        input.insert("duration".to_string(), Value::String(dur.to_string()));
+        if let Some(aud) = clean_aud {
+            input.insert(
+                "voices".to_string(),
+                json!([{ "name": "Narrator", "audio_url": aud }]),
+            );
+            final_prompt = format!("Use @Narrator voice for narration. {}", final_prompt);
+        }
+    } else if lower == "wan/2-7-r2v" {
+        wire_model = effective_model;
+        input.insert("duration".to_string(), json!(dur.clamp(2, 15)));
         input.insert("resolution".to_string(), Value::String("720p".to_string()));
-        if let Some(url) = clean_ref {
-            input.insert("image_url".to_string(), Value::String(url.to_string()));
+        input.insert("aspect_ratio".to_string(), Value::String(ratio));
+        if let Some(img) = clean_ref {
+            input.insert("first_frame".to_string(), Value::String(img.to_string()));
+            input.insert("reference_image".to_string(), json!([img]));
         }
-    } else if lower.starts_with("sora") {
-        input.insert("duration".to_string(), Value::String(dur.to_string()));
-        if let Some(url) = clean_ref {
-            input.insert("image_urls".to_string(), json!([url]));
+        if let Some(aud) = clean_aud {
+            input.insert("reference_voice".to_string(), Value::String(aud.to_string()));
         }
-    } else if lower.starts_with("hailuo") {
-        let hailuo_dur = if dur >= 8 { "10" } else { "6" };
-        input.insert("duration".to_string(), Value::String(hailuo_dur.to_string()));
-        input.insert("resolution".to_string(), Value::String("768P".to_string()));
-        if let Some(url) = clean_ref {
-            input.insert("image_url".to_string(), Value::String(url.to_string()));
-        }
-    } else if lower.starts_with("wan/2-7") {
-        input.insert("duration".to_string(), json!(dur));
+    } else if lower.starts_with("ltx/2-5-fast-") {
+        wire_model = effective_model;
+        let clamped = dur.clamp(6, 20);
+        let ltx_dur = ((clamped + 1) / 2 * 2).min(20);
         input.insert("resolution".to_string(), Value::String("720p".to_string()));
-        input.insert("ratio".to_string(), Value::String(ratio.clone()));
-        if let Some(url) = clean_ref {
-            input.insert("image_url".to_string(), Value::String(url.to_string()));
-        }
-    } else if lower.starts_with("wan") {
-        input.insert("duration".to_string(), Value::String(dur.to_string()));
-        input.insert("resolution".to_string(), Value::String("720p".to_string()));
-        if let Some(url) = clean_ref {
-            input.insert("image_url".to_string(), Value::String(url.to_string()));
-        }
-    } else if lower.starts_with("ltx/") {
-        let ltx_dur = dur.clamp(6, 20);
+        input.insert("fps".to_string(), json!(24));
         input.insert("duration".to_string(), json!(ltx_dur));
-        input.insert("resolution".to_string(), Value::String("720p".to_string()));
-        if let Some(url) = clean_ref {
-            input.insert("image_url".to_string(), Value::String(url.to_string()));
+        if let Some(aud) = clean_aud {
+            input.insert("audio_url".to_string(), Value::String(aud.to_string()));
+        }
+        if let Some(img) = clean_ref {
+            input.insert("image_url".to_string(), Value::String(img.to_string()));
+        } else if !has_aud {
+            input.insert("aspect_ratio".to_string(), Value::String(ratio));
         }
     } else {
-        // Generic / custom Kie.ai video model payload
+        wire_model = effective_model;
+        input.insert("aspect_ratio".to_string(), Value::String(ratio));
         input.insert("duration".to_string(), Value::String(dur.to_string()));
-        if with_audio {
-            input.insert("sound".to_string(), Value::Bool(true));
-        }
         if let Some(url) = clean_ref {
-            input.insert("image_url".to_string(), Value::String(url.to_string()));
             input.insert("image_urls".to_string(), json!([url]));
+        }
+        if let Some(aud) = clean_aud {
+            input.insert("reference_audio_urls".to_string(), json!([aud]));
         }
     }
 
+    input.insert("prompt".to_string(), Value::String(final_prompt));
+
     json!({
-        "model": effective_model,
+        "model": wire_model,
         "input": Value::Object(input)
     })
 }
@@ -768,7 +929,7 @@ pub fn parse_kie_video_record_info_urls(val: &Value) -> Result<Vec<String>, Stri
     };
 
     let collect_from_obj = |obj: &Value, out: &mut Vec<String>| {
-        for key in ["resultUrls", "videoUrls", "urls", "videos"] {
+        for key in ["resultUrls", "videoUrls", "audioUrls", "urls", "videos"] {
             if let Some(arr) = obj.get(key).and_then(Value::as_array) {
                 for item in arr {
                     if let Some(s) = item.as_str() {
@@ -789,7 +950,15 @@ pub fn parse_kie_video_record_info_urls(val: &Value) -> Result<Vec<String>, Stri
                 }
             }
         }
-        for key in ["videoUrl", "video_url", "resultUrl", "url", "downloadUrl"] {
+        for key in [
+            "videoUrl",
+            "video_url",
+            "audioUrl",
+            "audio_url",
+            "resultUrl",
+            "url",
+            "downloadUrl",
+        ] {
             if let Some(s) = obj.get(key).and_then(Value::as_str) {
                 let t = s.trim();
                 if (t.starts_with("https://") || t.starts_with("http://"))
@@ -844,6 +1013,9 @@ pub fn load_shorts_projects_from(path: &Path) -> Result<Vec<ShortsProject>, Stri
     }
     let mut items: Vec<ShortsProject> =
         serde_json::from_str(&raw).map_err(|e| format!("쇼츠 프로젝트 JSON 파싱 실패: {}", e))?;
+    for item in &mut items {
+        item.model = normalize_kie_video_model_alias(&item.model);
+    }
     items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Ok(items)
 }
@@ -876,11 +1048,7 @@ pub fn sanitize_shorts_project(mut project: ShortsProject) -> ShortsProject {
         };
     }
     project.aspect_ratio = normalize_video_aspect_ratio(&project.aspect_ratio);
-    project.model = if project.model.trim().is_empty() {
-        DEFAULT_SHORTS_MODEL.to_string()
-    } else {
-        project.model.trim().to_string()
-    };
+    project.model = normalize_kie_video_model_alias(&project.model);
     project.duration_sec = project.duration_sec.clamp(4, 15);
     project.business_id = project
         .business_id
@@ -1022,6 +1190,12 @@ pub fn format_shorts_caption_with_hashtags(project: &ShortsProject) -> String {
 }
 
 pub fn collect_shorts_video_paths(project: &ShortsProject) -> Vec<String> {
+    if let Some(rendered) = project.rendered_video_path.as_deref() {
+        let trimmed = rendered.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+            return vec![trimmed.to_string()];
+        }
+    }
     let mut scenes: Vec<&ShortsScene> = project.scenes.iter().collect();
     scenes.sort_by_key(|s| s.index);
     scenes
@@ -1034,6 +1208,13 @@ pub fn collect_shorts_video_paths(project: &ShortsProject) -> Vec<String> {
 }
 
 // ---------- AI Shorts Planning (agy CLI text model) ----------
+
+#[derive(Debug, Deserialize)]
+struct CliJsonEnvelope {
+    response: Option<String>,
+    status: Option<String>,
+    error: Option<Value>,
+}
 
 pub fn build_shorts_plan_prompt(req: &PlanShortsRequest) -> String {
     let scene_count = req.scene_count.clamp(1, 4);
@@ -1069,12 +1250,35 @@ pub fn build_shorts_plan_prompt(req: &PlanShortsRequest) -> String {
     }
 
     if let Some(biz) = req.business_context.as_ref() {
-        prompt.push_str(&format!(
-            "\n[업체 기초자료]\n- 업체명: {}\n- 업종: {}\n- 소개: {}\n",
-            biz.name.trim(),
-            biz.category.trim(),
-            biz.description.trim()
-        ));
+        let name = biz.name.trim();
+        let category = biz.category.trim();
+        let desc = biz.description.trim();
+        if !name.is_empty() || !desc.is_empty() {
+            prompt.push_str("\n[업체 기초자료 — 반드시 적극 반영]\n");
+            if !name.is_empty() {
+                prompt.push_str(&format!("- 업체명: {}\n", name));
+            }
+            if !category.is_empty() {
+                prompt.push_str(&format!("- 업종: {}\n", category));
+            }
+            if !desc.is_empty() {
+                prompt.push_str(&format!("- 상세 소개:\n{}\n", desc));
+            }
+            if !biz.ref_images.is_empty() {
+                prompt.push_str("- 참고 사진:\n");
+                for img in &biz.ref_images {
+                    let lbl = if img.label.trim().is_empty() {
+                        "업체 참고 사진"
+                    } else {
+                        img.label.trim()
+                    };
+                    prompt.push_str(&format!("  · 참고 사진 {}: {}\n", img.index, lbl));
+                }
+            }
+            prompt.push_str(
+                "위 업체 기초자료의 사실을 바탕으로 제목(title), 첫 2초 후킹(hook_line), 화면 자막(on_screen_text), 내레이션(narration), 영문 visual_prompt, 캡션(caption), 해시태그(hashtags)에 업체명·업종·핵심 강점·대표 상품/공간 분위기를 구체적으로 반영하세요. 자료에 없는 가격·영업시간·주소 등은 지어내지 마세요.\n",
+            );
+        }
     }
 
     if !req.quality_directives.is_empty() {
@@ -1084,14 +1288,27 @@ pub fn build_shorts_plan_prompt(req: &PlanShortsRequest) -> String {
         }
     }
 
+    let narr_budget = match dur {
+        0..=5 => "공백 포함 15~22자",
+        6..=8 => "공백 포함 25~36자",
+        9..=11 => "공백 포함 35~46자",
+        _ => "공백 포함 50~68자",
+    };
+
     prompt.push_str(&format!(
         r#"
+중요: 외부 도구(웹 검색, 파일 읽기, 터미널 등)를 절대 호출하지 말고 아래 입력 정보와 보유한 지식으로 즉시 JSON만 작성하세요.
+
 [작성 규칙]
-1. `visual_prompt`는 반드시 **자연스럽고 구체적인 영어(English)** 영상 생성 프롬프트로 작성하세요. 피사체, 동작(action), 카메라 무빙(예: slow push-in, handheld tracking, macro pan), 조명, 질감, 색감, 분위기, 사운드 힌트를 포함하고 화면 위 텍스트/워터마크는 넣지 마세요 (no text, no watermark).
-2. `title`, `hook_line`, `caption`, `narration`, `on_screen_text`, `hashtags`는 자연스러운 한국어로 작성하세요.
-3. 첫 씬(role: "hook")은 첫 2초 안에 시선을 사로잡는 시각적 훅으로 설계하세요.
-4. `scenes` 배열은 정확히 {scene_count}개 항목을 포함하세요.
-5. 아래 JSON 객체 1개만 출력하고 다른 설명이나 마크다운 문구는 넣지 마세요.
+1. `visual_prompt`는 반드시 **자연스럽고 구체적인 영어(English)** 영상 생성 프롬프트로 작성하세요. 피사체, 동작(action), 카메라 무빙(예: slow push-in, gentle pan), 조명, 질감, 색감, 분위기를 묘사하고 마지막에 `no text, no watermark`를 붙이세요. (자막과 효과는 이후 리모션 에디터에서 깔끔하게 입힙니다.)
+2. **부정 표현 금지 (매우 중요)**: `visual_prompt` 안에 `without fear`, `not scary`, `no darkness`, `not creepy` 같은 부정 문구를 절대 쓰지 마세요 (영상 모델은 부정어를 무시하고 해당 공포/어두운 이미지를 그대로 생성합니다!). 원하는 밝고 긍정적인 시각 요소만 직접 쓰세요.
+3. **기괴함/공포 연출 방지 (매우 중요)**: 사용자가 명시적으로 공포·호러·다크 분위기를 요청하지 않은 한, `deep charcoal shadows`, `single flickering candle in a dark room`, `eerie incense smoke`, `dark shaman shrine/altar`, 그리고 **의자·제단 위에 놓인 빈 옷/접힌 한복/빈 의상(empty/folded clothes)**을 절대 묘사하지 마세요 (AI 영상 모델이 목 없는 사람·기괴한 형상으로 왜곡합니다!). 전통·상담·명상·사주·신점·웰니스 업종이라도 기본적으로 **밝고 따뜻한 현대적·전통적 환대 공간**(햇살 가득한 원목 찻상, 따뜻한 도자기 찻잔에서 피어오르는 은은한 김, 자연광이 드는 밝은 한지 창호, 단정한 꽃병, 편안하고 밝은 실내)으로 연출하세요.
+4. `on_screen_text`는 **리모션(Remotion) 에디터**가 영상 위에 깔끔한 모션 자막으로 렌더링합니다. 줄바꿈(`\n`)으로 1~2줄(총 12~26자 내외)로 간결하게 작성하세요.
+5. `narration`은 **영상 생성 모델의 오디오 트랙으로 직접 말하도록** 프롬프트에 함께 전달됩니다. 각 클립 길이({dur}초)에 맞게 끝까지 자연스럽게 발화되도록 {narr_budget} 이내로 간결하게 작성하세요.
+6. `title`, `hook_line`, `caption`, `narration`, `on_screen_text`, `hashtags`는 자연스러운 한국어로 작성하세요.
+7. 첫 씬(role: "hook")은 첫 2초 안에 시선을 사로잡는 밝고 선명한 시각적 훅으로 설계하세요.
+8. `scenes` 배열은 정확히 {scene_count}개 항목을 포함하세요.
+9. 아래 JSON 객체 1개만 출력하고 다른 설명이나 마크다운 문구는 넣지 마세요.
 
 {{
   "title": "쇼츠 프로젝트 제목",
@@ -1104,30 +1321,78 @@ pub fn build_shorts_plan_prompt(req: &PlanShortsRequest) -> String {
       "index": 0,
       "role": "hook",
       "duration_sec": {dur},
-      "narration": "한국어 내레이션 대사",
-      "on_screen_text": "화면 자막 문구 (짧고 임팩트 있게)",
+      "narration": "한국어 내레이션 대사 ({narr_budget})",
+      "on_screen_text": "첫 줄 자막\n둘째 줄 자막",
       "camera_motion": "예: 슬로우 푸시인 / 클로즈업 팬",
-      "visual_prompt": "Vertical 9:16 cinematic shot, ... smooth camera movement, natural lighting, high detail, no text, no watermark"
+      "image_guidance": "이 씬의 첫 프레임으로 적합한 이미지 설명(한국어, 사용자가 직접 업로드하거나 AI 생성 시 참고)",
+      "first_frame_prompt": "English still-image prompt for the opening frame matching visual_prompt, bright natural lighting, no text, no watermark",
+      "visual_prompt": "Vertical 9:16 bright warm cinematic shot, ... smooth camera movement, soft natural daylight, inviting peaceful atmosphere, high detail, no text, no watermark"
     }}
   ]
 }}"#,
         scene_count = scene_count,
-        dur = dur
+        dur = dur,
+        narr_budget = narr_budget
     ));
 
     prompt
 }
 
 pub fn parse_shorts_plan_json(raw: &str, req: &PlanShortsRequest) -> Result<ShortsProject, String> {
-    let stripped = strip_code_fences(raw);
-    let obj_str = extract_json_object(stripped).unwrap_or(stripped);
-    let val: Value = serde_json::from_str(obj_str).map_err(|e| {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("PARSE_ERROR|AI 쇼츠 기획 응답이 비어 있습니다. 다시 시도해 주세요.".to_string());
+    }
+
+    let outer_slice = extract_json_object(trimmed).ok_or_else(|| {
+        let snippet: String = trimmed.chars().take(400).collect();
         format!(
-            "PARSE_ERROR|AI 쇼츠 기획 응답 JSON 파싱에 실패했습니다.|{}: {}",
-            e,
-            raw.chars().take(400).collect::<String>()
+            "PARSE_ERROR|AI 쇼츠 기획 응답에서 JSON 형식을 찾지 못했습니다. 다시 시도해 주세요.|{}",
+            snippet
         )
     })?;
+
+    let val: Value = if let Ok(env) = serde_json::from_str::<CliJsonEnvelope>(outer_slice) {
+        if let Some(err) = env.error {
+            return Err(classify_cli_failure(None, &err.to_string(), ""));
+        }
+        if env.status.as_deref() == Some("ERROR") && env.response.is_none() {
+            return Err(classify_cli_failure(None, outer_slice, ""));
+        }
+        if let Some(inner) = env.response {
+            let stripped = strip_code_fences(inner.trim());
+            let inner_slice = extract_json_object(stripped).ok_or_else(|| {
+                let snippet: String = inner.trim().chars().take(400).collect();
+                format!(
+                    "PARSE_ERROR|AI 쇼츠 기획 내부 JSON을 파싱하지 못했습니다. 다시 시도해 주세요.|{}",
+                    snippet
+                )
+            })?;
+            serde_json::from_str(inner_slice).map_err(|e| {
+                format!(
+                    "PARSE_ERROR|AI 쇼츠 기획 응답 JSON 파싱에 실패했습니다.|{}: {}",
+                    e,
+                    inner_slice.chars().take(400).collect::<String>()
+                )
+            })?
+        } else {
+            serde_json::from_str(outer_slice).map_err(|e| {
+                format!(
+                    "PARSE_ERROR|AI 쇼츠 기획 응답 JSON 파싱에 실패했습니다.|{}: {}",
+                    e,
+                    outer_slice.chars().take(400).collect::<String>()
+                )
+            })?
+        }
+    } else {
+        serde_json::from_str(outer_slice).map_err(|e| {
+            format!(
+                "PARSE_ERROR|AI 쇼츠 기획 응답 JSON 파싱에 실패했습니다.|{}: {}",
+                e,
+                outer_slice.chars().take(400).collect::<String>()
+            )
+        })?
+    };
 
     let now = now_epoch_ms();
     let title = val
@@ -1173,7 +1438,7 @@ pub fn parse_shorts_plan_json(raw: &str, req: &PlanShortsRequest) -> Result<Shor
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let mut scenes: Vec<ShortsScene> = val
+    let scenes: Vec<ShortsScene> = val
         .get("scenes")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -1219,12 +1484,30 @@ pub fn parse_shorts_plan_json(raw: &str, req: &PlanShortsRequest) -> Result<Shor
                             .to_string(),
                         visual_prompt: vp,
                         ref_image_path: if i == 0 { default_ref.clone() } else { None },
+                        image_guidance: item
+                            .get("image_guidance")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string(),
+                        first_frame_prompt: item
+                            .get("first_frame_prompt")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string(),
+                        audio_path: None,
+                        audio_url: None,
+                        raw_video_path: None,
                         video_path: None,
                         video_url: None,
                         model: None,
                         task_id: None,
                         status: "planned".to_string(),
                         error_message: None,
+                        trim_start_sec: 0.0,
+                        trim_end_sec: 0.0,
+                        subtitle_cues: Vec::new(),
                     }
                 })
                 .filter(|sc| !sc.visual_prompt.is_empty())
@@ -1233,26 +1516,10 @@ pub fn parse_shorts_plan_json(raw: &str, req: &PlanShortsRequest) -> Result<Shor
         .unwrap_or_default();
 
     if scenes.is_empty() {
-        scenes.push(ShortsScene {
-            index: 0,
-            role: "hook".to_string(),
-            duration_sec: req.duration_sec.clamp(4, 15),
-            narration: hook_line.clone(),
-            on_screen_text: title.clone(),
-            camera_motion: "smooth cinematic push-in".to_string(),
-            visual_prompt: format!(
-                "Vertical {} cinematic short-form video about {}, dynamic natural lighting, smooth camera motion, high detail, no text, no watermark",
-                normalize_video_aspect_ratio(&req.aspect_ratio),
-                req.topic.trim()
-            ),
-            ref_image_path: default_ref,
-            video_path: None,
-            video_url: None,
-            model: None,
-            task_id: None,
-            status: "planned".to_string(),
-            error_message: None,
-        });
+        return Err(format!(
+            "PARSE_ERROR|AI 쇼츠 기획 응답에서 씬(scenes) 정보를 찾지 못했습니다. 다시 시도해 주세요.|{}",
+            raw.chars().take(400).collect::<String>()
+        ));
     }
 
     Ok(sanitize_shorts_project(ShortsProject {
@@ -1268,11 +1535,15 @@ pub fn parse_shorts_plan_json(raw: &str, req: &PlanShortsRequest) -> Result<Shor
         duration_sec: req.duration_sec.clamp(4, 15),
         with_audio: req.with_audio,
         business_id: req.business_id.clone(),
+        image_provider: req.image_provider.clone(),
+        image_model: req.image_model.clone(),
         hook_line,
         caption,
         hashtags,
         style_direction,
         scenes,
+        remotion_config: Some(RemotionEditorConfig::default()),
+        rendered_video_path: None,
         confirmed: false,
         uploads: Vec::new(),
         created_at: now,
@@ -1521,8 +1792,415 @@ async fn download_video_to_path(
     Ok(())
 }
 
+// ---------- Video Prompt Composition ----------
+
+/// Composes the final prompt sent to Kie.ai video models.
+/// Subtitles & motion effects are rendered cleanly by the Remotion editor, so `no text, no watermark`
+/// is kept to avoid garbled AI Hangul while `narration` is still spoken when `with_audio` is true.
+pub fn compose_kie_video_prompt(scene: &ShortsScene, with_audio: bool) -> String {
+    let mut prompt = scene.visual_prompt.trim().to_string();
+    let narration = scene.narration.trim();
+
+    if with_audio && !narration.is_empty() && !prompt.contains(narration) {
+        prompt.push_str(&format!(
+            " Synchronized spoken Korean voiceover narration in a warm, calm, clear, natural Korean voice speaking: \"{}\".",
+            narration
+        ));
+    }
+
+    let lower = prompt.to_ascii_lowercase();
+    if !lower.contains("no text") {
+        prompt.push_str(" no text");
+    }
+    if !lower.contains("no watermark") {
+        prompt.push_str(" no watermark");
+    }
+
+    prompt.trim().to_string()
+}
+
+// ---------- Remotion Editor MP4 Rendering ----------
+
+fn find_bin_with_fallbacks(name: &str, fallbacks: &[&str]) -> Option<PathBuf> {
+    if let Ok(output) = std::process::Command::new(if cfg!(windows) { "where" } else { "which" })
+        .arg(name)
+        .output()
+    {
+        if output.status.success() {
+            let line = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !line.is_empty() && Path::new(&line).is_file() {
+                return Some(PathBuf::from(line));
+            }
+        }
+    }
+    for fb in fallbacks {
+        let p = PathBuf::from(fb);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub(crate) fn find_node_bin() -> Option<PathBuf> {
+    find_bin_with_fallbacks(
+        if cfg!(windows) { "node.exe" } else { "node" },
+        &[
+            "/opt/homebrew/bin/node",
+            "/usr/local/bin/node",
+            "/usr/bin/node",
+        ],
+    )
+}
+
+pub(crate) fn probe_video_duration_sec(path: &Path) -> Option<f64> {
+    let ffprobe = find_bin_with_fallbacks(
+        if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" },
+        &[
+            "/opt/homebrew/bin/ffprobe",
+            "/usr/local/bin/ffprobe",
+            "/usr/bin/ffprobe",
+        ],
+    )?;
+    let out = std::process::Command::new(&ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|d| *d > 0.5 && *d < 600.0)
+}
+
+pub(crate) fn locate_remotion_render_script() -> Result<PathBuf, String> {
+    let mut candidates = vec![
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../remotion/render.mjs"),
+        PathBuf::from("remotion/render.mjs"),
+    ];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("remotion/render.mjs"));
+            candidates.push(dir.join("../Resources/remotion/render.mjs"));
+            candidates.push(dir.join("../../remotion/render.mjs"));
+        }
+    }
+    for c in candidates {
+        if c.is_file() {
+            return Ok(c.canonicalize().unwrap_or(c));
+        }
+    }
+    Err("REMOTION_NOT_FOUND|remotion/render.mjs 스크립트를 찾을 수 없습니다.".to_string())
+}
+
+/// Renders either a single scene (`Some(idx)`) or all scenes stitched together (`None`)
+/// via Remotion 4 using the project's `remotion_config` style/effects/subtitle/placement settings.
+pub async fn render_shorts_remotion(
+    project: &ShortsProject,
+    scene_index: Option<usize>,
+    chrome_path: Option<&str>,
+    on_progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<ShortsProject, String> {
+    let node_bin = find_node_bin().ok_or_else(|| {
+        "NODE_NOT_FOUND|Node.js를 찾을 수 없습니다. 리모션 렌더링을 위해 Node.js를 설치해 주세요."
+            .to_string()
+    })?;
+    let render_script = locate_remotion_render_script()?;
+    let remotion_dir = render_script
+        .parent()
+        .ok_or_else(|| "리모션 폴더 경로 오류".to_string())?;
+    let mut updated = sanitize_shorts_project(project.clone());
+    let cfg = updated.remotion_config.clone().unwrap_or_default();
+
+    let indices: Vec<usize> = match scene_index {
+        Some(idx) => {
+            if idx >= updated.scenes.len() {
+                return Err("INVALID_INPUT|선택한 씬 인덱스가 올바르지 않습니다.".to_string());
+            }
+            vec![idx]
+        }
+        None => (0..updated.scenes.len())
+            .filter(|&i| {
+                updated.scenes[i]
+                    .raw_video_path
+                    .as_deref()
+                    .or(updated.scenes[i].video_path.as_deref())
+                    .map(|p| Path::new(p).is_file())
+                    .unwrap_or(false)
+            })
+            .collect(),
+    };
+
+    if indices.is_empty() {
+        return Err(
+            "INVALID_INPUT|리모션으로 렌더링할 원본 MP4 영상이 없습니다. 먼저 Kie.ai로 영상을 생성해 주세요."
+                .to_string(),
+        );
+    }
+
+    let mut spec_scenes = Vec::with_capacity(indices.len());
+    for &i in &indices {
+        let sc = &mut updated.scenes[i];
+        let src_path_str = sc
+            .raw_video_path
+            .clone()
+            .or_else(|| sc.video_path.clone())
+            .ok_or_else(|| format!("INVALID_INPUT|씬 {}의 원본 영상 파일이 없습니다.", i + 1))?;
+        let src_path = PathBuf::from(&src_path_str);
+        if !src_path.is_file() {
+            return Err(format!(
+                "INVALID_INPUT|씬 {}의 영상 파일을 찾을 수 없습니다: {}",
+                i + 1,
+                src_path.display()
+            ));
+        }
+        sc.raw_video_path = Some(src_path_str.clone());
+        let dur_sec = probe_video_duration_sec(&src_path).unwrap_or(sc.duration_sec.max(4) as f64);
+        let cues_json: Vec<Value> = sc
+            .subtitle_cues
+            .iter()
+            .filter(|c| !c.text.trim().is_empty())
+            .map(|c| {
+                json!({
+                    "startSec": c.start_sec.max(0.0),
+                    "endSec": c.end_sec.max(0.0),
+                    "text": c.text.trim(),
+                })
+            })
+            .collect();
+        spec_scenes.push(json!({
+            "videoPath": src_path_str,
+            "durationSec": dur_sec,
+            "subtitleText": sc.on_screen_text,
+            "hookText": updated.hook_line,
+            "trimStartSec": sc.trim_start_sec.max(0.0),
+            "trimEndSec": sc.trim_end_sec.max(0.0),
+            "subtitleCues": cues_json,
+        }));
+    }
+
+    let project_dir = env_check::shorts_videos_dir()
+        .join(crate::business::sanitize_business_id(&updated.id));
+    std::fs::create_dir_all(&project_dir)
+        .map_err(|e| format!("쇼츠 출력 폴더 생성 실패: {}", e))?;
+
+    let stamp = now_epoch_ms();
+    let out_file = match scene_index {
+        Some(idx) => project_dir.join(format!("scene_{:02}_{}_remotion.mp4", idx + 1, stamp)),
+        None => project_dir.join(format!("shorts_full_{}_remotion.mp4", stamp)),
+    };
+    let spec_file = project_dir.join(format!("remotion_spec_{}.json", stamp));
+    let cache_dir = env_check::app_data_dir().join("remotion-cache");
+
+    let spec = json!({
+        "aspectRatio": updated.aspect_ratio,
+        "fps": 30,
+        "scenes": spec_scenes,
+        "config": cfg,
+    });
+    let spec_bytes = serde_json::to_vec_pretty(&spec)
+        .map_err(|e| format!("리모션 설정 직렬화 실패: {}", e))?;
+    std::fs::write(&spec_file, spec_bytes)
+        .map_err(|e| format!("리모션 스펙 파일 저장 실패: {}", e))?;
+
+    on_progress("리모션 렌더러 시작 중...");
+
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut cmd = tokio::process::Command::new(&node_bin);
+    cmd.arg(&render_script)
+        .arg("--spec")
+        .arg(&spec_file)
+        .arg("--out")
+        .arg(&out_file)
+        .arg("--cache-dir")
+        .arg(&cache_dir)
+        .current_dir(remotion_dir.parent().unwrap_or(remotion_dir))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(cp) = chrome_path.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg("--browser").arg(cp);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("리모션 프로세스 실행 실패: {}", e))?;
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let mut stderr_buf = String::new();
+    let stderr_handle = tokio::spawn(async move {
+        let mut s = String::new();
+        if let Some(se) = stderr {
+            let mut reader = BufReader::new(se).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                if s.len() < 4000 {
+                    s.push_str(&line);
+                    s.push('\n');
+                }
+            }
+        }
+        s
+    });
+
+    if let Some(so) = stdout {
+        let mut reader = BufReader::new(so).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            if let Some(rest) = line.strip_prefix("PROGRESS:") {
+                let msg = rest.split_once(':').map(|(_, m)| m).unwrap_or(rest);
+                on_progress(msg.trim());
+            }
+        }
+    }
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("리모션 프로세스 대기 실패: {}", e))?;
+    if let Ok(collected) = stderr_handle.await {
+        stderr_buf = collected;
+    }
+    let _ = std::fs::remove_file(&spec_file);
+
+    if !status.success() || !out_file.is_file() {
+        return Err(format!(
+            "REMOTION_ERROR|리모션 렌더링에 실패했습니다.|{}",
+            stderr_buf.trim().chars().take(600).collect::<String>()
+        ));
+    }
+
+    let out_str = out_file.to_string_lossy().to_string();
+    match scene_index {
+        Some(idx) => {
+            updated.scenes[idx].video_path = Some(out_str);
+            if updated.scenes.len() == 1 {
+                updated.rendered_video_path = updated.scenes[idx].video_path.clone();
+            }
+        }
+        None => {
+            updated.rendered_video_path = Some(out_str.clone());
+            if updated.scenes.len() == 1 {
+                updated.scenes[0].video_path = Some(out_str);
+            }
+        }
+    }
+    updated.remotion_config = Some(cfg);
+    updated.updated_at = now_epoch_ms();
+    Ok(updated)
+}
+
+/// Generates first-frame reference images for Shorts storyboard scenes using the chosen image model.
+pub async fn generate_shorts_first_frames(
+    project: &ShortsProject,
+    scene_indices: Option<&[usize]>,
+    provider: &str,
+    model: Option<&str>,
+    settings: &ImageSettings,
+    agy_path: Option<&str>,
+    on_progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<ShortsProject, String> {
+    let mut updated = sanitize_shorts_project(project.clone());
+    let targets: Vec<usize> = match scene_indices {
+        Some(list) if !list.is_empty() => list
+            .iter()
+            .copied()
+            .filter(|&i| i < updated.scenes.len())
+            .collect(),
+        _ => (0..updated.scenes.len())
+            .filter(|&i| {
+                updated.scenes[i]
+                    .ref_image_path
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+            })
+            .collect(),
+    };
+    if targets.is_empty() {
+        return Ok(updated);
+    }
+
+    let (w, h) = match updated.aspect_ratio.as_str() {
+        "16:9" => (1280u32, 720u32),
+        "1:1" => (1024u32, 1024u32),
+        _ => (720u32, 1280u32),
+    };
+    let prompts: Vec<ImagePromptInput> = targets
+        .iter()
+        .map(|&idx| {
+            let sc = &updated.scenes[idx];
+            let p = if !sc.first_frame_prompt.trim().is_empty() {
+                sc.first_frame_prompt.trim().to_string()
+            } else {
+                format!("{}, still photograph, no text, no watermark", sc.visual_prompt.trim())
+            };
+            ImagePromptInput {
+                index: idx,
+                prompt: p,
+                caption: format!("씬 {} 첫 프레임", idx + 1),
+                ref_image_path: None,
+                extra_ref_paths: Vec::new(),
+                aspect_ratio: Some(updated.aspect_ratio.clone()),
+                width: Some(w),
+                height: Some(h),
+            }
+        })
+        .collect();
+
+    let project_dir = env_check::shorts_videos_dir()
+        .join(crate::business::sanitize_business_id(&updated.id));
+    std::fs::create_dir_all(&project_dir)
+        .map_err(|e| format!("쇼츠 폴더 생성 실패: {}", e))?;
+
+    on_progress(&format!(
+        "스토리보드 첫 프레임 이미지 {}장 생성 중 ({})...",
+        prompts.len(),
+        provider
+    ));
+    let results = image_gen::generate_images_batch_into(
+        &project_dir,
+        "first_frame",
+        provider,
+        model,
+        &prompts,
+        settings,
+        agy_path,
+        on_progress,
+    )
+    .await?;
+
+    for res in results {
+        if let Some(sc) = updated.scenes.get_mut(res.index) {
+            sc.ref_image_path = Some(res.path);
+        }
+    }
+    updated.image_provider = Some(provider.to_string());
+    updated.image_model = model.map(str::to_string);
+    updated.updated_at = now_epoch_ms();
+    Ok(updated)
+}
+
 /// Generates Kie.ai videos for the specified scenes (or all scenes if `scene_indices` is None).
-/// Strictly requires a configured Kie.ai API key.
+/// Strictly requires a configured Kie.ai API key. When a scene has `narration` (and `with_audio`),
+/// generates speech first via `bytedance/seed-audio-1-5-text-to-audio` and passes BOTH the audio
+/// reference and the storyboard first-frame image reference into the video generation call.
 pub async fn generate_shorts_videos(
     project: &ShortsProject,
     settings: &ImageSettings,
@@ -1555,22 +2233,47 @@ pub async fn generate_shorts_videos(
 
     let total = targets.len();
     for (step, scene_idx) in targets.into_iter().enumerate() {
-        let scene = &updated.scenes[scene_idx];
-        let prompt = scene.visual_prompt.trim().to_string();
-        if prompt.is_empty() {
+        let scene = updated.scenes[scene_idx].clone();
+        if scene.visual_prompt.trim().is_empty() {
             return Err(format!(
                 "INVALID_INPUT|{}번 씬의 영상 프롬프트가 비어 있습니다.",
                 scene_idx + 1
             ));
         }
+        let prompt = compose_kie_video_prompt(&scene, updated.with_audio);
+        let stamp = now_epoch_ms();
 
-        on_progress(&format!(
-            "씬 {}/{} 준비 중 ({})...",
-            step + 1,
-            total,
-            updated.model
-        ));
+        // Step A: Generate narration voice via Seed Audio 1.5 when narration exists
+        let mut ref_audio_url: Option<String> = None;
+        if updated.with_audio && !scene.narration.trim().is_empty() {
+            on_progress(&format!(
+                "씬 {}/{} Seed Audio 1.5 음성 생성 중...",
+                step + 1,
+                total
+            ));
+            let audio_file = project_dir.join(format!("scene_{:02}_{}_voice.mp3", scene_idx + 1, stamp));
+            let aud_payload = build_seed_audio_payload(&scene.narration);
+            let scene_label = format!("씬 {}/{} 음성", step + 1, total);
+            let aud_cb = |msg: &str| {
+                on_progress(&format!("{} · {}", scene_label, msg));
+            };
+            match submit_and_poll_kie_video_task(&client, &api_key, &aud_payload, &audio_file, &aud_cb).await {
+                Ok((_task_id, aud_url)) => {
+                    let sc = &mut updated.scenes[scene_idx];
+                    sc.audio_path = Some(audio_file.to_string_lossy().to_string());
+                    sc.audio_url = Some(aud_url.clone());
+                    ref_audio_url = Some(aud_url);
+                }
+                Err(err) => {
+                    let sc = &mut updated.scenes[scene_idx];
+                    sc.status = "error".to_string();
+                    sc.error_message = Some(err.clone());
+                    return Err(err);
+                }
+            }
+        }
 
+        // Step B: Upload storyboard first-frame image reference
         let ref_url = if let Some(ref_path_str) = scene
             .ref_image_path
             .as_deref()
@@ -1580,7 +2283,7 @@ pub async fn generate_shorts_videos(
             let p = Path::new(ref_path_str);
             if p.is_file() {
                 on_progress(&format!(
-                    "씬 {}/{} 시작 이미지 업로드 중 (Kie.ai)...",
+                    "씬 {}/{} 첫 프레임 이미지 업로드 중 (Kie.ai)...",
                     step + 1,
                     total
                 ));
@@ -1592,6 +2295,7 @@ pub async fn generate_shorts_videos(
             None
         };
 
+        // Step C: Create video with BOTH image reference AND Seed Audio 1.5 voice reference
         let payload = build_kie_video_create_task_payload(
             &updated.model,
             &prompt,
@@ -1599,6 +2303,7 @@ pub async fn generate_shorts_videos(
             scene.duration_sec.max(4),
             updated.with_audio,
             ref_url.as_deref(),
+            ref_audio_url.as_deref(),
         );
         let used_model = payload
             .get("model")
@@ -1606,8 +2311,7 @@ pub async fn generate_shorts_videos(
             .unwrap_or(&updated.model)
             .to_string();
 
-        let stamp = now_epoch_ms();
-        let out_file: PathBuf = project_dir.join(format!("scene_{:02}_{}.mp4", scene_idx + 1, stamp));
+        let out_file: PathBuf = project_dir.join(format!("scene_{:02}_{}_raw.mp4", scene_idx + 1, stamp));
 
         on_progress(&format!(
             "씬 {}/{} Kie.ai({}) 영상 생성 요청 중...",
@@ -1625,7 +2329,9 @@ pub async fn generate_shorts_videos(
         {
             Ok((task_id, video_url)) => {
                 let sc = &mut updated.scenes[scene_idx];
-                sc.video_path = Some(out_file.to_string_lossy().to_string());
+                let raw_str = out_file.to_string_lossy().to_string();
+                sc.raw_video_path = Some(raw_str.clone());
+                sc.video_path = Some(raw_str);
                 sc.video_url = Some(video_url);
                 sc.model = Some(used_model);
                 sc.task_id = Some(task_id);
@@ -1673,6 +2379,17 @@ pub fn export_shorts_project_to(
 
     let mut files = Vec::new();
     let mut video_count = 0usize;
+
+    if let Some(rendered) = project.rendered_video_path.as_deref() {
+        let src = Path::new(rendered);
+        if src.is_file() {
+            let target = dest_dir.join(format!("{}_remotion_final.mp4", prefix));
+            std::fs::copy(src, &target)
+                .map_err(|e| format!("렌더된 MP4 복사 실패: {}", e))?;
+            files.push(target.to_string_lossy().to_string());
+            video_count += 1;
+        }
+    }
 
     for (idx, scene) in project.scenes.iter().enumerate() {
         if let Some(vp) = scene.video_path.as_deref() {
@@ -1751,6 +2468,10 @@ pub fn read_video_file_as_data_url(path: &Path) -> Result<String, String> {
     {
         Some("webm") => "video/webm",
         Some("mov") => "video/quicktime",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("m4a") => "audio/mp4",
+        Some("ogg") => "audio/ogg",
         _ => "video/mp4",
     };
     Ok(format!("data:{};base64,{}", mime, encode_base64(&bytes)))
@@ -1776,46 +2497,56 @@ mod tests {
     #[test]
     fn resolve_kie_video_model_switches_to_i2v_when_ref_present() {
         assert_eq!(
-            resolve_kie_video_model_id("kling-2.6/text-to-video", false),
-            "kling-2.6/text-to-video"
+            resolve_kie_video_model_id("bytedance/seedance-2-0-mini", false, false),
+            "bytedance/seedance-2-mini"
         );
         assert_eq!(
-            resolve_kie_video_model_id("kling-2.6/text-to-video", true),
-            "kling-2.6/image-to-video"
+            resolve_kie_video_model_id("veo3_fast", true, true),
+            "bytedance/seedance-2-fast"
         );
         assert_eq!(
-            resolve_kie_video_model_id("sora-2/text-to-video", true),
-            "sora-2/image-to-video"
+            resolve_kie_video_model_id("sora-2/text-to-video", false, false),
+            "bytedance/seedance-2-fast"
         );
-        assert_eq!(resolve_kie_video_model_id("veo3_fast", true), "veo3_fast");
+        assert_eq!(
+            resolve_kie_video_model_id("ltx/2-5-fast-audio-to-video", true, true),
+            "ltx/2-5-fast-audio-to-video"
+        );
+        assert_eq!(
+            resolve_kie_video_model_id("ltx/2-5-fast-audio-to-video", true, false),
+            "ltx/2-5-fast-image-to-video"
+        );
+        assert_eq!(
+            resolve_kie_video_model_id("pixverse-v7/reference-to-video", false, false),
+            "pixverse-v7/text-to-video"
+        );
     }
 
     #[test]
     fn build_kie_video_payload_covers_models_and_refs() {
-        let veo = build_kie_video_create_task_payload(
-            "veo3_fast",
-            "Vertical café latte pour",
+        // Seed Audio 1.5 TTS payload
+        let aud = build_seed_audio_payload("안녕하세요 \"반갑습니다\"");
+        assert_eq!(aud["model"], "bytedance/seed-audio-1-5-text-to-audio");
+        assert_eq!(aud["input"]["output_format"], "mp3");
+        assert!(aud["input"]["prompt"].as_str().unwrap().contains("\"안녕하세요 '반갑습니다'\""));
+        assert!(aud["input"].get("audio_url").is_none());
+
+        // Seedance 2.x with BOTH image + audio MUST use reference_image_urls (NOT first_frame_url)
+        let seedance_both = build_kie_video_create_task_payload(
+            "bytedance/seedance-2-fast",
+            "Warm cafe interior",
             "9:16",
             8,
             true,
-            Some("https://cdn.example/start.jpg"),
+            Some("https://cdn.example/frame.png"),
+            Some("https://cdn.example/voice.mp3"),
         );
-        assert_eq!(veo["model"], "veo3_fast");
-        assert_eq!(veo["input"]["aspect_ratio"], "9:16");
-        assert_eq!(veo["input"]["image_urls"][0], "https://cdn.example/start.jpg");
+        assert_eq!(seedance_both["model"], "bytedance/seedance-2-fast");
+        assert_eq!(seedance_both["input"]["reference_image_urls"][0], "https://cdn.example/frame.png");
+        assert_eq!(seedance_both["input"]["reference_audio_urls"][0], "https://cdn.example/voice.mp3");
+        assert!(seedance_both["input"].get("first_frame_url").is_none());
 
-        let kling = build_kie_video_create_task_payload(
-            "kling-2.6/text-to-video",
-            "Product reveal",
-            "9:16",
-            5,
-            true,
-            Some("https://cdn.example/ref.jpg"),
-        );
-        assert_eq!(kling["model"], "kling-2.6/image-to-video");
-        assert_eq!(kling["input"]["sound"], true);
-        assert_eq!(kling["input"]["image_url"], "https://cdn.example/ref.jpg");
-
+        // Muse 2.0 with image + audio
         let muse = build_kie_video_create_task_payload(
             "muse/video-2-0",
             "Cafe morning pour",
@@ -1823,71 +2554,102 @@ mod tests {
             5,
             true,
             Some("https://cdn.example/cafe.jpg"),
+            Some("https://cdn.example/voice.mp3"),
         );
         assert_eq!(muse["model"], "muse/video-2-0");
-        assert_eq!(muse["input"]["duration"], 5);
-        assert_eq!(muse["input"]["reference_image_urls"][0], "https://cdn.example/cafe.jpg");
+        assert_eq!(muse["input"]["reference_images"][0], "https://cdn.example/cafe.jpg");
+        assert_eq!(muse["input"]["reference_audios"][0], "https://cdn.example/voice.mp3");
 
-        let seedance25 = build_kie_video_create_task_payload(
-            "bytedance/seedance-2-5",
-            "Dynamic product spin",
+        // HappyWan with image + audio (no first_frame_url)
+        let hw = build_kie_video_create_task_payload(
+            "happywan/video",
+            "Bright boutique shop",
+            "9:16",
+            5,
+            true,
+            Some("https://cdn.example/shop.png"),
+            Some("https://cdn.example/voice.mp3"),
+        );
+        assert_eq!(hw["input"]["reference_image_urls"][0], "https://cdn.example/shop.png");
+        assert_eq!(hw["input"]["reference_audio_urls"][0], "https://cdn.example/voice.mp3");
+        assert!(hw["input"].get("first_frame_url").is_none());
+
+        // PixVerse V7 R2V
+        let pv7 = build_kie_video_create_task_payload(
+            "pixverse-v7/reference-to-video",
+            "Sunset ocean",
             "9:16",
             8,
             true,
-            Some("https://cdn.example/prod.jpg"),
+            Some("https://cdn.example/sun.png"),
+            Some("https://cdn.example/voice.mp3"),
         );
-        assert_eq!(seedance25["model"], "bytedance/seedance-2-5");
-        assert_eq!(seedance25["input"]["reference_image_urls"][0], "https://cdn.example/prod.jpg");
-        assert_eq!(seedance25["input"]["generate_audio"], true);
+        assert_eq!(pv7["model"], "pixverse-v7/reference-to-video");
+        assert_eq!(pv7["input"]["image_references"][0]["image_url"], "https://cdn.example/sun.png");
+        assert_eq!(pv7["input"]["audio_references"][0]["audio_url"], "https://cdn.example/voice.mp3");
 
-        let omni = build_kie_video_create_task_payload(
-            "kling-3.0-omni/text-to-video",
-            "Multi-shot food tour",
+        // Kling 4.0 R2V
+        let k4 = build_kie_video_create_task_payload(
+            "kling-4.0/reference-to-video",
+            "Product showcase",
             "9:16",
             5,
             true,
-            Some("https://cdn.example/dish.jpg"),
+            Some("https://cdn.example/p.png"),
+            Some("https://cdn.example/voice.mp3"),
         );
-        assert_eq!(omni["model"], "kling-3.0-omni/image-to-video");
-        assert_eq!(omni["input"]["audio"], true);
+        assert_eq!(k4["input"]["image_urls"][0], "https://cdn.example/p.png");
+        assert_eq!(k4["input"]["voices"][0]["audio_url"], "https://cdn.example/voice.mp3");
 
+        // Wan 2.7 R2V
         let wan27 = build_kie_video_create_task_payload(
-            "wan/2-7-text-to-video",
-            "Neon street rain",
+            "wan/2-7-r2v",
+            "Tea ceremony",
             "9:16",
             5,
-            false,
-            Some("https://cdn.example/rain.jpg"),
+            true,
+            Some("https://cdn.example/tea.png"),
+            Some("https://cdn.example/voice.mp3"),
         );
-        assert_eq!(wan27["model"], "wan/2-7-image-to-video");
-        assert_eq!(wan27["input"]["ratio"], "9:16");
+        assert_eq!(wan27["input"]["first_frame"], "https://cdn.example/tea.png");
+        assert_eq!(wan27["input"]["reference_voice"], "https://cdn.example/voice.mp3");
 
+        // LTX 2.5 Fast Audio-to-Video
         let ltx = build_kie_video_create_task_payload(
-            "ltx/2-5-pro-text-to-video",
-            "Bakery bread steam",
+            "ltx/2-5-fast-audio-to-video",
+            "Bakery host talking",
             "9:16",
-            5,
+            6,
             true,
             Some("https://cdn.example/bread.jpg"),
+            Some("https://cdn.example/voice.mp3"),
         );
-        assert_eq!(ltx["model"], "ltx/2-5-pro-image-to-video");
-        assert_eq!(ltx["input"]["duration"], 6);
+        assert_eq!(ltx["model"], "ltx/2-5-fast-audio-to-video");
+        assert_eq!(ltx["input"]["image_url"], "https://cdn.example/bread.jpg");
+        assert_eq!(ltx["input"]["audio_url"], "https://cdn.example/voice.mp3");
 
+        // Every model in kie_video_models() supports BOTH image + audio reference
         let models = kie_video_models();
+        assert_eq!(models.len(), 13);
+        for m in &models {
+            assert!(m.supports_img2vid, "{} must support image ref", m.id);
+            assert!(m.supports_audio, "{} must support audio ref", m.id);
+        }
+
         for required in [
-            "muse/video-2-0",
+            "bytedance/seedance-2-fast",
+            "bytedance/seedance-2-mini",
+            "bytedance/seedance-2",
+            "bytedance/seedance-2-5-flash",
             "bytedance/seedance-2-5",
-            "bytedance/seedance-2-0",
-            "bytedance/seedance-1.5-pro",
-            "bytedance/v1-pro-text-to-video",
-            "kling-3.0-omni/text-to-video",
-            "gemini-omni-video",
-            "kling-4.5-preview/text-to-video",
-            "kling-3.0/video",
-            "wan/2-7-text-to-video",
-            "wan/2-2-a14b-text-to-video-turbo",
-            "ltx/2-5-pro-text-to-video",
-            "ltx/2-5-fast-text-to-video",
+            "bytedance/seedance-2-6",
+            "muse/video-2-0",
+            "happywan/video",
+            "happywan/video-prime",
+            "pixverse-v7/reference-to-video",
+            "kling-4.0/reference-to-video",
+            "wan/2-7-r2v",
+            "ltx/2-5-fast-audio-to-video",
         ] {
             assert!(
                 models.iter().any(|m| m.id == required),
@@ -1939,6 +2701,9 @@ mod tests {
             business_context: None,
             quality_directives: vec![],
             ref_image_path: None,
+            image_provider: None,
+            image_model: None,
+            generate_first_frames: false,
             text_model: None,
         };
         let raw = r##"{"title":"말차라떼 쇼츠","hook_line":"지금 성수동 난리난 신메뉴","caption":"부드러운 말차","hashtags":["#성수카페","말차라떼"],"scenes":[{"role":"hook","duration_sec":8,"narration":"한 모금에 반하는 맛","on_screen_text":"성수동 신메뉴","camera_motion":"slow push-in","visual_prompt":"Vertical 9:16 macro pour of iced matcha latte"}]}"##;
@@ -1949,5 +2714,133 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, saved.id);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn parse_shorts_plan_unwraps_cli_json_envelope_and_rejects_empty_scenes() {
+        let req = PlanShortsRequest {
+            topic: "업체 소개 영상".to_string(),
+            instructions: None,
+            aspect_ratio: "9:16".to_string(),
+            model: "bytedance/seedance-2-5-flash".to_string(),
+            duration_sec: 8,
+            scene_count: 1,
+            with_audio: true,
+            business_id: Some("biz_1".to_string()),
+            business_context: Some(BusinessContext {
+                name: "성수 브루잉 카페".to_string(),
+                category: "스페셜티 카페".to_string(),
+                description: "직접 로스팅한 원두와 수제 말차라떼 전문점".to_string(),
+                ref_images: vec![crate::gemini::BusinessContextImage {
+                    index: 0,
+                    label: "매장 외관".to_string(),
+                }],
+                image_ref_mode: "auto".to_string(),
+            }),
+            quality_directives: vec![],
+            ref_image_path: None,
+            image_provider: None,
+            image_model: None,
+            generate_first_frames: false,
+            text_model: None,
+        };
+
+        let prompt = build_shorts_plan_prompt(&req);
+        assert!(prompt.contains("성수 브루잉 카페"));
+        assert!(prompt.contains("스페셜티 카페"));
+        assert!(prompt.contains("직접 로스팅한 원두와 수제 말차라떼 전문점"));
+        assert!(prompt.contains("참고 사진 0: 매장 외관"));
+
+        let envelope = r##"Loaded cached credentials.
+{
+  "status": "SUCCESS",
+  "response": "```json\n{\"title\":\"성수 브루잉 카페 소개\",\"hook_line\":\"성수동 로스터리 숨은 맛집\",\"caption\":\"수제 말차라떼 한 잔\",\"hashtags\":[\"#성수브루잉\",\"말차라떼\"],\"scenes\":[{\"role\":\"hook\",\"duration_sec\":8,\"narration\":\"직접 볶은 원두 향 가득\",\"on_screen_text\":\"성수 브루잉 카페\",\"camera_motion\":\"slow push-in\",\"visual_prompt\":\"Vertical 9:16 warm morning shot of specialty coffee bar in Seongsu\"}]}\n```",
+  "stats": {}
+}"##;
+        let parsed = parse_shorts_plan_json(envelope, &req).expect("should unwrap CLI envelope");
+        assert_eq!(parsed.title, "성수 브루잉 카페 소개");
+        assert_eq!(parsed.hook_line, "성수동 로스터리 숨은 맛집");
+        assert_eq!(parsed.caption, "수제 말차라떼 한 잔");
+        assert_eq!(parsed.hashtags, vec!["성수브루잉", "말차라떼"]);
+        assert_eq!(parsed.scenes.len(), 1);
+        assert!(parsed.scenes[0].visual_prompt.contains("specialty coffee bar"));
+
+        let no_scenes = r#"{"status":"SUCCESS","response":"{\"title\":\"빈 응답\"}","stats":{}}"#;
+        let err = parse_shorts_plan_json(no_scenes, &req).unwrap_err();
+        assert!(err.starts_with("PARSE_ERROR|"));
+
+        // Prompt guardrails against creepy/negated phrasing & empty clothing
+        assert!(prompt.contains("부정 표현 금지"));
+        assert!(prompt.contains("빈 옷/접힌 한복"));
+        assert!(prompt.contains("on_screen_text"));
+        assert!(prompt.contains("narration"));
+    }
+
+    #[test]
+    fn compose_kie_video_prompt_keeps_no_text_and_injects_narration() {
+        let sc = ShortsScene {
+            index: 0,
+            role: "hook".to_string(),
+            duration_sec: 8,
+            narration: "부산 일월대신궁에서 편안한 상담을 만나보세요.".to_string(),
+            on_screen_text: "강요 없는 진심 신점\n부산 일월대신궁".to_string(),
+            camera_motion: "slow push-in".to_string(),
+            visual_prompt: "Vertical 9:16 bright warm tea room, soft daylight".to_string(),
+            ..Default::default()
+        };
+
+        let with_audio = compose_kie_video_prompt(&sc, true);
+        assert!(with_audio.to_ascii_lowercase().contains("no text"));
+        assert!(with_audio.to_ascii_lowercase().contains("no watermark"));
+        assert!(with_audio.contains("부산 일월대신궁에서 편안한 상담을 만나보세요."));
+        assert!(!with_audio.contains("강요 없는 진심 신점"));
+
+        let muted = compose_kie_video_prompt(&sc, false);
+        assert!(!muted.contains("Synchronized spoken Korean voiceover"));
+        assert!(muted.to_ascii_lowercase().contains("no text"));
+
+        let cfg = RemotionEditorConfig {
+            hook_style: "banner".to_string(),
+            hook_font_size: 42,
+            hook_text_color: "#FFFFFF".to_string(),
+            hook_bg_color: "#2563EB".to_string(),
+            hook_offset_y: 12,
+            hook_start_sec: 0.5,
+            hook_end_sec: 3.0,
+            hook_all_scenes: true,
+            video_scale: 1.15,
+            video_pos_x: 2.0,
+            video_pos_y: -3.0,
+            color_brightness: 1.05,
+            color_contrast: 1.12,
+            color_saturate: 1.2,
+            audio_volume: 0.8,
+            audio_muted: false,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        let round: RemotionEditorConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(round, cfg);
+
+        // Legacy JSON missing new Pro fields deserializes with defaults
+        let legacy_cfg: RemotionEditorConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy_cfg.hook_style, "pill");
+        assert_eq!(legacy_cfg.video_scale, 1.0);
+        assert_eq!(legacy_cfg.audio_volume, 1.0);
+
+        let sc_pro = ShortsScene {
+            trim_start_sec: 0.3,
+            trim_end_sec: 4.5,
+            subtitle_cues: vec![ShortsSubtitleCue {
+                id: "cue_1".to_string(),
+                start_sec: 0.2,
+                end_sec: 2.0,
+                text: "첫 번째 자막".to_string(),
+            }],
+            ..sc
+        };
+        let sc_json = serde_json::to_string(&sc_pro).unwrap();
+        let sc_round: ShortsScene = serde_json::from_str(&sc_json).unwrap();
+        assert_eq!(sc_round, sc_pro);
     }
 }
