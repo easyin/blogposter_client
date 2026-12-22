@@ -12,6 +12,56 @@
   const CUSTOM_MODEL_VALUE = "__custom__";
   const DEFAULT_SHORTS_MODEL = "bytedance/seedance-2-fast";
   const KIE_USD_PER_CREDIT = 0.005;
+  const CUSTOM_MODEL_DURATIONS = [3, 5, 6, 8, 10, 12, 15, 20, 30, 45, 60];
+  const MODEL_DURATION_PRESETS = {
+    "bytedance/seedance-2-fast": [4, 5, 8, 10, 12, 15],
+    "bytedance/seedance-2-mini": [4, 5, 8, 10, 12, 15],
+    "bytedance/seedance-2": [4, 5, 8, 10, 12, 15],
+    "bytedance/seedance-2-5-flash": [4, 5, 8, 10, 15, 20, 25, 30],
+    "bytedance/seedance-2-5": [4, 5, 8, 10, 15, 20, 25, 30],
+    "bytedance/seedance-2-6": [4, 5, 8, 10, 15, 20, 25, 30],
+    "muse/video-2-0": [4, 5, 8, 10, 15, 20, 25, 30],
+    "happywan/video": [5, 8, 10, 15, 20, 30, 45],
+    "happywan/video-prime": [5, 8, 10, 15, 20, 30, 45],
+    "pixverse-v7/reference-to-video": [3, 5, 8, 10, 15, 20, 30, 45, 60],
+    "kling-4.0/reference-to-video": [3, 5, 8, 10, 15, 20, 25, 30],
+    "wan/2-7-r2v": [2, 3, 5, 8, 10],
+    "ltx/2-5-fast-audio-to-video": [6, 8, 10, 12, 14, 16, 18, 20],
+  };
+
+  function getModelDurationOptions(modelObjOrId) {
+    if (modelObjOrId && typeof modelObjOrId === "object" && Array.isArray(modelObjOrId.durations) && modelObjOrId.durations.length) {
+      const cleaned = Array.from(
+        new Set(
+          modelObjOrId.durations
+            .map((v) => Math.round(Number(v)))
+            .filter((v) => Number.isFinite(v) && v >= 2 && v <= 60)
+        )
+      ).sort((a, b) => a - b);
+      if (cleaned.length) return cleaned;
+    }
+    if (typeof modelObjOrId === "string" && modelObjOrId.trim()) {
+      const norm = normalizeShortsModelId(modelObjOrId);
+      if (Array.isArray(MODEL_DURATION_PRESETS[norm])) {
+        return MODEL_DURATION_PRESETS[norm].slice();
+      }
+    }
+    return CUSTOM_MODEL_DURATIONS.slice();
+  }
+
+  function pickNearestDuration(options, preferred, fallback) {
+    const opts = Array.isArray(options) && options.length ? options : CUSTOM_MODEL_DURATIONS;
+    const pref = Number(preferred);
+    if (Number.isFinite(pref) && opts.includes(pref)) return pref;
+    const fb = Number(fallback);
+    if (Number.isFinite(pref) && pref > 0) {
+      return opts.reduce((best, cur) =>
+        Math.abs(cur - pref) < Math.abs(best - pref) ? cur : best
+      , Number.isFinite(fb) && opts.includes(fb) ? fb : opts[0]);
+    }
+    if (Number.isFinite(fb) && opts.includes(fb)) return fb;
+    return opts[0];
+  }
 
   function formatCreditsNum(val) {
     const num = Number(val) || 0;
@@ -167,7 +217,7 @@
       topic: cleanPrompt,
       aspect_ratio: aspectRatio || "9:16",
       model: model || DEFAULT_SHORTS_MODEL,
-      duration_sec: Math.min(15, Math.max(4, Number(durationSec) || 8)),
+      duration_sec: Math.min(60, Math.max(2, Number(durationSec) || 8)),
       with_audio: Boolean(withAudio),
       business_id: businessId || null,
       hook_line: "",
@@ -178,8 +228,9 @@
         {
           index: 0,
           role: "hook",
-          duration_sec: Math.min(15, Math.max(4, Number(durationSec) || 8)),
+          duration_sec: Math.min(60, Math.max(2, Number(durationSec) || 8)),
           narration: "",
+          audio_prompt: "",
           on_screen_text: "",
           camera_motion: "",
           visual_prompt: cleanPrompt,
@@ -474,6 +525,10 @@
     countCompletedScenes,
     formatShortsModelShort,
     formatSceneRoleLabel,
+    MODEL_DURATION_PRESETS,
+    CUSTOM_MODEL_DURATIONS,
+    getModelDurationOptions,
+    pickNearestDuration,
     estimateShortsCost,
     mergeRemotionConfig,
     formatTimecode,
@@ -1027,17 +1082,47 @@
     }
   }
 
-  function syncModelUi() {
+  function syncModelUi(preferredDur = null) {
     if (!els.modelSelect) return;
+    const preferredNum =
+      typeof preferredDur === "number" && Number.isFinite(preferredDur) && preferredDur > 0
+        ? Math.round(preferredDur)
+        : null;
     const sel = els.modelSelect.value;
     const isCustom = sel === pure.CUSTOM_MODEL_VALUE;
     els.customModelWrap?.classList.toggle("hidden", !isCustom);
     const modelObj = sState.models.find((m) => m.id === sel);
-    if (modelObj && els.durationSelect && Array.isArray(modelObj.durations) && modelObj.durations.length) {
+    if (els.durationSelect) {
+      const baseOpts = pure.getModelDurationOptions(isCustom ? null : (modelObj || sel));
+      const defaultDur =
+        modelObj?.default_duration && baseOpts.includes(modelObj.default_duration)
+          ? modelObj.default_duration
+          : baseOpts.includes(5)
+            ? 5
+            : baseOpts[0];
+      const opts =
+        preferredNum !== null && preferredNum >= 2 && preferredNum <= 60 && !baseOpts.includes(preferredNum)
+          ? [...baseOpts, preferredNum].sort((a, b) => a - b)
+          : baseOpts;
       const curDur = Number(els.durationSelect.value);
-      if (!modelObj.durations.includes(curDur)) {
-        els.durationSelect.value = String(modelObj.default_duration || modelObj.durations[0]);
+      const targetKey = `${opts.join(",")}|${defaultDur}`;
+      if (els.durationSelect.dataset.optionsKey !== targetKey) {
+        els.durationSelect.innerHTML = "";
+        for (const d of opts) {
+          const opt = document.createElement("option");
+          opt.value = String(d);
+          opt.textContent = d === defaultDur ? `${d}초 (기본)` : `${d}초`;
+          els.durationSelect.appendChild(opt);
+        }
+        els.durationSelect.dataset.optionsKey = targetKey;
       }
+      const nextDur =
+        preferredNum !== null
+          ? opts.includes(preferredNum)
+            ? preferredNum
+            : pure.pickNearestDuration(opts, preferredNum, defaultDur)
+          : pure.pickNearestDuration(opts, curDur, defaultDur);
+      els.durationSelect.value = String(nextDur);
     }
     if (els.priceBadge) {
       if (isCustom) {
@@ -2117,7 +2202,6 @@
     sState.activeProject = JSON.parse(JSON.stringify(found));
     if (els.topicInput) els.topicInput.value = found.topic || "";
     if (els.aspectSelect && found.aspect_ratio) els.aspectSelect.value = found.aspect_ratio;
-    if (els.durationSelect && found.duration_sec) els.durationSelect.value = String(found.duration_sec);
     if (els.scenesSelect && Array.isArray(found.scenes) && found.scenes.length >= 1 && found.scenes.length <= 4) {
       els.scenesSelect.value = String(found.scenes.length);
     }
@@ -2133,8 +2217,8 @@
         els.modelSelect.value = pure.CUSTOM_MODEL_VALUE;
         if (els.customModelInput) els.customModelInput.value = normModel;
       }
-      syncModelUi();
     }
+    syncModelUi(found.duration_sec ? Number(found.duration_sec) : null);
     sState.activeStep = "storyboard";
     renderSidebar();
     renderActiveProject();
@@ -2232,6 +2316,10 @@
               </div>
             </div>
             <div class="field">
+              <label>음성·사운드 연출 (Seed Audio 1.5 — 비워두면 영상 분위기 자동 반영)</label>
+              <textarea rows="2" class="shorts-sc-audio-prompt" placeholder="Voice: Korean narrator..., timbre, emotion, pace; Background: scene-matched ambient soundscape, low volume"></textarea>
+            </div>
+            <div class="field">
               <label>Kie.ai 영상 프롬프트 (영문 권장)</label>
               <textarea rows="3" class="shorts-sc-prompt" placeholder="Cinematic vertical 9:16 video prompt..."></textarea>
             </div>
@@ -2248,6 +2336,7 @@
 
       const textEl = card.querySelector(".shorts-sc-text");
       const narrEl = card.querySelector(".shorts-sc-narr");
+      const audioPromptEl = card.querySelector(".shorts-sc-audio-prompt");
       const promptEl = card.querySelector(".shorts-sc-prompt");
       const refNote = card.querySelector(".shorts-scene-ref-note");
       const errNote = card.querySelector(".shorts-scene-err-note");
@@ -2257,6 +2346,7 @@
 
       textEl.value = sc.on_screen_text || "";
       narrEl.value = sc.narration || "";
+      if (audioPromptEl) audioPromptEl.value = sc.audio_prompt || "";
       promptEl.value = sc.visual_prompt || "";
       if (sc.image_guidance && guidanceEl) {
         guidanceEl.textContent = `필요한 이미지: ${sc.image_guidance}`;
@@ -2294,6 +2384,10 @@
       });
       narrEl.addEventListener("input", () => {
         sc.narration = narrEl.value;
+        scheduleProjectAutoSave();
+      });
+      audioPromptEl?.addEventListener("input", () => {
+        sc.audio_prompt = audioPromptEl.value;
         scheduleProjectAutoSave();
       });
       promptEl.addEventListener("input", () => {

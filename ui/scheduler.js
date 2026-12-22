@@ -1190,11 +1190,45 @@
       if (d.model && !presetModels.some((m) => m.value === d.model)) {
         presetModels.push({ value: d.model, label: d.model, group: "커스텀" });
       }
+      const getDurOpts = (modelId) => {
+        const mObj = liveModels.find((m) => m.value === modelId);
+        const liveFull = (window.ShortsStudio?.getModels?.() || []).find((m) => m.id === modelId);
+        const raw = window.ShortsPure?.getModelDurationOptions?.(liveFull || mObj?.value || modelId) || [5, 6, 8, 10, 12, 15, 20, 30];
+        return raw.map((n) => ({ value: String(n), label: `${n}초` }));
+      };
+      const initDurOpts = getDurOpts(d.model || "bytedance/seedance-2-fast");
+      const durSelect = makeCompactSelect(
+        initDurOpts,
+        String(
+          window.ShortsPure?.pickNearestDuration?.(
+            initDurOpts.map((o) => Number(o.value)),
+            d.duration_sec || 8,
+            8
+          ) ?? (d.duration_sec || 8)
+        ),
+        (val) => {
+          d.duration_sec = parseInt(val, 10) || 8;
+        }
+      );
       body.appendChild(
         makeField(
           "Kie.ai 모델",
           makeCompactSelect(presetModels, d.model || "bytedance/seedance-2-fast", (val) => {
             d.model = val;
+            const nextOpts = getDurOpts(val);
+            const nextNums = nextOpts.map((o) => Number(o.value));
+            const nextVal =
+              window.ShortsPure?.pickNearestDuration?.(nextNums, d.duration_sec || 8, nextNums[0]) ??
+              nextNums[0];
+            durSelect.innerHTML = "";
+            for (const o of nextOpts) {
+              const opt = document.createElement("option");
+              opt.value = o.value;
+              opt.textContent = o.label;
+              durSelect.appendChild(opt);
+            }
+            durSelect.value = String(nextVal);
+            d.duration_sec = nextVal;
           })
         )
       );
@@ -1213,20 +1247,7 @@
             d.aspect_ratio = val;
           }
         ),
-        makeCompactSelect(
-          [
-            { value: "5", label: "5초" },
-            { value: "6", label: "6초" },
-            { value: "8", label: "8초" },
-            { value: "10", label: "10초" },
-            { value: "12", label: "12초" },
-            { value: "15", label: "15초" },
-          ],
-          String(d.duration_sec || 8),
-          (val) => {
-            d.duration_sec = parseInt(val, 10) || 8;
-          }
-        )
+        durSelect
       );
       body.appendChild(makeField("비율 · 길이", twoCol));
 

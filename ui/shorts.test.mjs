@@ -50,6 +50,27 @@ test("buildQuickShortsProject creates a valid 9:16 single-scene Shorts draft", (
   assert.equal(proj.scenes[0].visual_prompt, "성수동 말차라떼 클로즈업 붓기");
   assert.equal(proj.scenes[0].ref_image_path, "/tmp/latte.jpg");
   assert.equal(pure.countCompletedScenes(proj), 0);
+
+  const museProj = pure.buildQuickShortsProject({
+    prompt: "30초 뮤즈 쇼츠",
+    model: "muse/video-2-0",
+    durationSec: 30,
+  });
+  assert.equal(museProj.duration_sec, 30);
+  assert.equal(museProj.scenes[0].duration_sec, 30);
+});
+
+test("getModelDurationOptions and pickNearestDuration match Kie.ai per-model limits", () => {
+  assert.ok(pure.getModelDurationOptions("muse/video-2-0").includes(30));
+  assert.ok(pure.getModelDurationOptions("bytedance/seedance-2-5").includes(30));
+  assert.equal(Math.max(...pure.getModelDurationOptions("bytedance/seedance-2-fast")), 15);
+  assert.ok(pure.getModelDurationOptions("happywan/video").includes(45));
+  assert.ok(pure.getModelDurationOptions("pixverse-v7/reference-to-video").includes(60));
+  assert.ok(pure.getModelDurationOptions("kling-4.0/reference-to-video").includes(30));
+  assert.equal(Math.max(...pure.getModelDurationOptions("wan/2-7-r2v")), 10);
+  assert.equal(Math.max(...pure.getModelDurationOptions("ltx/2-5-fast-audio-to-video")), 20);
+  assert.equal(pure.pickNearestDuration([2, 3, 5, 8, 10], 15, 5), 10);
+  assert.equal(pure.pickNearestDuration([4, 5, 8, 10, 15, 20, 25, 30], 30, 5), 30);
 });
 
 test("parseHashtagsInput, formatCaptionWithHashtags, and filterShortsProjects work cleanly", () => {

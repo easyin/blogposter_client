@@ -274,6 +274,8 @@ pub struct ShortsScene {
     #[serde(default)]
     pub narration: String,
     #[serde(default)]
+    pub audio_prompt: String,
+    #[serde(default)]
     pub on_screen_text: String,
     #[serde(default)]
     pub camera_motion: String,
@@ -440,7 +442,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             5,
-            &[5, 8, 10, 15],
+            &[4, 5, 8, 10, 12, 15],
             &["9:16", "16:9", "1:1"],
             15.0,
         ),
@@ -452,7 +454,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             5,
-            &[5, 8, 10, 15],
+            &[4, 5, 8, 10, 12, 15],
             &["9:16", "16:9", "1:1"],
             8.2,
         ),
@@ -464,7 +466,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             5,
-            &[5, 8, 10, 15],
+            &[4, 5, 8, 10, 12, 15],
             &["9:16", "16:9", "1:1"],
             41.0,
         ),
@@ -476,7 +478,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             5,
-            &[5, 8, 10, 15],
+            &[4, 5, 8, 10, 15, 20, 25, 30],
             &["9:16", "16:9", "1:1"],
             24.0,
         ),
@@ -488,7 +490,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             5,
-            &[5, 8, 10, 15],
+            &[4, 5, 8, 10, 15, 20, 25, 30],
             &["9:16", "16:9", "1:1"],
             63.0,
         ),
@@ -500,7 +502,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             5,
-            &[5, 8, 10, 15],
+            &[4, 5, 8, 10, 15, 20, 25, 30],
             &["9:16", "16:9", "1:1"],
             66.5,
         ),
@@ -513,7 +515,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             5,
-            &[5, 8, 10, 15],
+            &[4, 5, 8, 10, 15, 20, 25, 30],
             &["9:16", "16:9", "1:1"],
             12.0,
         ),
@@ -525,7 +527,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             5,
-            &[5, 8, 10, 15],
+            &[5, 8, 10, 15, 20, 30, 45],
             &["9:16", "16:9", "1:1"],
             16.0,
         ),
@@ -537,7 +539,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             5,
-            &[5, 8, 10, 15],
+            &[5, 8, 10, 15, 20, 30, 45],
             &["9:16", "16:9", "1:1"],
             24.0,
         ),
@@ -549,7 +551,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             5,
-            &[5, 8, 10, 15],
+            &[3, 5, 8, 10, 15, 20, 30, 45, 60],
             &["9:16", "16:9", "1:1"],
             14.2,
         ),
@@ -561,7 +563,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             5,
-            &[5, 8, 10],
+            &[3, 5, 8, 10, 15, 20, 25, 30],
             &["9:16", "16:9", "1:1"],
             25.0,
         ),
@@ -573,7 +575,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             5,
-            &[5, 8, 10],
+            &[2, 3, 5, 8, 10],
             &["9:16", "16:9", "1:1"],
             14.0,
         ),
@@ -585,7 +587,7 @@ pub fn kie_video_models() -> Vec<ShortsVideoModelInfo> {
             true,
             true,
             6,
-            &[6, 8, 10, 12],
+            &[6, 8, 10, 12, 14, 16, 18, 20],
             &["9:16", "16:9", "1:1"],
             10.8,
         ),
@@ -731,21 +733,228 @@ pub fn normalize_video_aspect_ratio(raw: &str) -> String {
     }
 }
 
+struct VoiceDirection {
+    speaker: String,
+    delivery_cue: String,
+    background: String,
+    ending: String,
+}
+
+fn format_mmss(sec: u32) -> String {
+    format!("{:02}:{:02}", sec / 60, sec % 60)
+}
+
+fn truncate_delivery_cue(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_end_matches(['.', ',', ';', ':'])
+        .trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 90 {
+        return trimmed.to_string();
+    }
+    let slice: String = chars[..90].iter().collect();
+    if let Some(pos) = slice.rfind([',', ' ']) {
+        slice[..pos].trim_end_matches([',', ' ']).to_string()
+    } else {
+        slice
+    }
+}
+
+fn resolve_voice_direction(
+    audio_prompt: &str,
+    visual_prompt: &str,
+    style_direction: &str,
+    topic: &str,
+) -> VoiceDirection {
+    let custom = audio_prompt.trim();
+    if !custom.is_empty() {
+        let mut voice_part: Option<String> = None;
+        let mut bg_part: Option<String> = None;
+        for segment in custom.split([';', '\n']) {
+            let seg = segment.trim();
+            if seg.is_empty() {
+                continue;
+            }
+            let lower = seg.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("voice:") {
+                let offset = seg.len() - rest.len();
+                let val = seg[offset..].trim();
+                if !val.is_empty() {
+                    voice_part = Some(val.to_string());
+                }
+            } else if let Some(rest) = lower.strip_prefix("background:") {
+                let offset = seg.len() - rest.len();
+                let val = seg[offset..].trim();
+                if !val.is_empty() {
+                    bg_part = Some(val.to_string());
+                }
+            } else if let Some(rest) = lower.strip_prefix("ambience:") {
+                let offset = seg.len() - rest.len();
+                let val = seg[offset..].trim();
+                if !val.is_empty() {
+                    bg_part = Some(val.to_string());
+                }
+            } else if let Some(rest) = lower.strip_prefix("soundscape:") {
+                let offset = seg.len() - rest.len();
+                let val = seg[offset..].trim();
+                if !val.is_empty() {
+                    bg_part = Some(val.to_string());
+                }
+            }
+        }
+
+        if voice_part.is_some() || bg_part.is_some() {
+            let raw_voice = voice_part.unwrap_or_else(|| {
+                "Korean narrator in their late 20s to 30s, natural clear cinematic voice"
+                    .to_string()
+            });
+            let voice_lower = raw_voice.to_ascii_lowercase();
+            let speaker = if voice_lower.contains("korean") || raw_voice.contains("한국") {
+                raw_voice.clone()
+            } else {
+                format!("Korean narrator, {}", raw_voice)
+            };
+            let delivery_cue = truncate_delivery_cue(&raw_voice);
+            let background = bg_part.unwrap_or_else(|| {
+                "Quiet minimal room tone matching the voice mood, low volume, no upbeat music."
+                    .to_string()
+            });
+            return VoiceDirection {
+                speaker,
+                delivery_cue,
+                background,
+                ending: "Background atmosphere settles and fades out smoothly.".to_string(),
+            };
+        }
+
+        return VoiceDirection {
+            speaker: format!("Korean narrator — {}", custom),
+            delivery_cue: truncate_delivery_cue(custom),
+            background: "Subtle cinematic atmosphere matching the narrator's mood, low volume, no upbeat music.".to_string(),
+            ending: "Background atmosphere settles and fades out smoothly.".to_string(),
+        };
+    }
+
+    let ctx = format!("{} {} {}", topic, style_direction, visual_prompt).to_ascii_lowercase();
+    let horror_kw = [
+        "horror", "creepy", "eerie", "scary", "haunted", "ghost", "suspense", "thriller",
+        "abandoned", "flashlight", "silhouette", "nightmare", "ominous",
+        "공포", "호러", "괴담", "귀신", "폐가", "스릴러", "미스터리", "섬뜩", "소름", "오싹", "무서운", "기괴",
+    ];
+    if horror_kw.iter().any(|k| ctx.contains(k)) {
+        return VoiceDirection {
+            speaker: "Korean narrator in their 30s, low, hushed, restrained eerie voice, slow deliberate suspenseful pacing, tense quiet undertone, cinematic horror film delivery.".to_string(),
+            delivery_cue: "low, hushed, tense, slow suspenseful pace".to_string(),
+            background: "Quiet dark indoor ambience at night, faint cold room tone, subtle creaking floorboards and a very low ominous sub-bass rumble at low volume. No upbeat music, no bright piano, no cheerful tone.".to_string(),
+            ending: "Low eerie ambient rumble lingers softly, then fades into silence.".to_string(),
+        };
+    }
+
+    let doc_kw = [
+        "documentary", "dramatic", "serious", "tragic", "melancholy", "storytelling", "history",
+        "다큐", "진지", "감동", "역사", "사건", "실화", "인터뷰", "스토리텔링",
+    ];
+    if doc_kw.iter().any(|k| ctx.contains(k)) {
+        return VoiceDirection {
+            speaker: "Korean narrator in their 30s, grounded, composed, understated cinematic documentary voice, measured natural pacing.".to_string(),
+            delivery_cue: "grounded, composed, measured pace".to_string(),
+            background: "Clean, quiet studio room tone with minimal atmospheric depth at very low volume. No upbeat variety-show music.".to_string(),
+            ending: "Quiet ambient room tone settles and fades cleanly.".to_string(),
+        };
+    }
+
+    let energetic_kw = [
+        "energetic", "upbeat", "exciting", "dynamic", "fast-paced", "viral", "party", "workout", "fitness",
+        "신나는", "활기찬", "텐션", "경쾌", "유쾌", "꿀팁", "강추", "핫플", "오픈런",
+    ];
+    if energetic_kw.iter().any(|k| ctx.contains(k)) {
+        return VoiceDirection {
+            speaker: "Korean narrator in their late 20s, crisp, engaging, clear conversational voice, lively natural rhythm without exaggerated shouting.".to_string(),
+            delivery_cue: "crisp, engaging, lively natural pace".to_string(),
+            background: "Clean close-miked studio speech with very subtle modern ambient texture at low volume, keeping speech clearly in front.".to_string(),
+            ending: "Clean fade out.".to_string(),
+        };
+    }
+
+    VoiceDirection {
+        speaker: "Korean narrator in their late 20s to 30s, calm, understated, intimate, clear natural Korean voice, steady unhurried pacing.".to_string(),
+        delivery_cue: "calm, understated, natural steady pace".to_string(),
+        background: "Clean, dry close-miked studio speech with minimal quiet room tone, low volume. No upbeat music, no radio or talk-show jingle.".to_string(),
+        ending: "Quiet room tone settles and fades out smoothly.".to_string(),
+    }
+}
+
 /// Builds a Seed Audio 1.5 TTS payload verified against `docs.kie.ai/market/bytedance/seed-audio-1-5-text-to-audio.md`.
 /// Spoken words MUST be enclosed in quotes, and unused fields MUST be omitted.
-pub fn build_seed_audio_payload(narration: &str) -> Value {
+pub fn build_seed_audio_payload(
+    narration: &str,
+    duration_sec: u32,
+    audio_prompt: &str,
+    visual_prompt: &str,
+    style_direction: &str,
+    topic: &str,
+) -> Value {
     let cleaned = narration
         .replace('"', "'")
         .replace(['\n', '\r'], " ")
         .trim()
         .to_string();
+    let dur = duration_sec.clamp(2, 60);
+    let trimmed_audio = audio_prompt.trim();
+
+    let prompt = if trimmed_audio.contains("[Timeline]") {
+        if !cleaned.is_empty() && !trimmed_audio.contains(&format!("\"{}\"", cleaned)) {
+            format!("{}\nNarrator: \"{}\"", trimmed_audio, cleaned)
+        } else {
+            trimmed_audio.to_string()
+        }
+    } else {
+        let dir = resolve_voice_direction(trimmed_audio, visual_prompt, style_direction, topic);
+        let end_ts = format_mmss(dur);
+        if dur >= 6 {
+            let start_ts = format_mmss(1);
+            let speech_end_ts = format_mmss(dur - 1);
+            format!(
+                "Film scene, about {dur} seconds. Only speak the quoted Korean lines verbatim.\n\n\
+                 [Speakers]\n\
+                 Narrator: {speaker}\n\n\
+                 [Timeline]\n\
+                 00:00-{end_ts} [Background] {bg}\n\
+                 {start_ts}-{speech_end_ts} Narrator ({cue}): \"{cleaned}\"\n\
+                 {speech_end_ts}-{end_ts} [Ending] {ending}",
+                dur = dur,
+                speaker = dir.speaker,
+                end_ts = end_ts,
+                bg = dir.background,
+                start_ts = start_ts,
+                speech_end_ts = speech_end_ts,
+                cue = dir.delivery_cue,
+                cleaned = cleaned,
+                ending = dir.ending,
+            )
+        } else {
+            format!(
+                "Film scene, about {dur} seconds. Only speak the quoted Korean lines verbatim.\n\n\
+                 [Speakers]\n\
+                 Narrator: {speaker}\n\n\
+                 [Timeline]\n\
+                 00:00-{end_ts} [Background] {bg}\n\
+                 00:00-{end_ts} Narrator ({cue}): \"{cleaned}\"",
+                dur = dur,
+                speaker = dir.speaker,
+                end_ts = end_ts,
+                bg = dir.background,
+                cue = dir.delivery_cue,
+                cleaned = cleaned,
+            )
+        }
+    };
+
     json!({
         "model": SEED_AUDIO_1_5_MODEL,
         "input": {
-            "prompt": format!(
-                "A warm, clear, natural Korean narrator speaks smoothly: \"{}\"",
-                cleaned
-            ),
+            "prompt": prompt,
             "output_format": "mp3"
         }
     })
@@ -777,7 +986,14 @@ pub fn build_kie_video_create_task_payload(
 
     if lower.starts_with("bytedance/seedance-2") {
         wire_model = effective_model;
-        input.insert("duration".to_string(), json!(dur.clamp(4, 15)));
+        let max_dur = if lower.starts_with("bytedance/seedance-2-5")
+            || lower.starts_with("bytedance/seedance-2-6")
+        {
+            30
+        } else {
+            15
+        };
+        input.insert("duration".to_string(), json!(dur.clamp(4, max_dur)));
         input.insert("resolution".to_string(), Value::String("720p".to_string()));
         input.insert("aspect_ratio".to_string(), Value::String(ratio));
         input.insert("generate_audio".to_string(), Value::Bool(with_audio || has_aud));
@@ -814,7 +1030,7 @@ pub fn build_kie_video_create_task_payload(
         }
     } else if lower.starts_with("happywan/") {
         wire_model = effective_model;
-        input.insert("duration".to_string(), json!(dur.clamp(4, 15)));
+        input.insert("duration".to_string(), json!(dur.clamp(2, 45)));
         input.insert("resolution".to_string(), Value::String("720p".to_string()));
         input.insert("aspect_ratio".to_string(), Value::String(ratio));
         if let Some(aud) = clean_aud {
@@ -854,7 +1070,7 @@ pub fn build_kie_video_create_task_payload(
         }
     } else if lower == "kling-4.0/reference-to-video" {
         wire_model = effective_model;
-        input.insert("duration".to_string(), json!(dur.clamp(3, 15)));
+        input.insert("duration".to_string(), json!(dur.clamp(3, 30)));
         input.insert("resolution".to_string(), Value::String("720p".to_string()));
         input.insert("aspect_ratio".to_string(), Value::String(ratio));
         if let Some(img) = clean_ref {
@@ -870,7 +1086,7 @@ pub fn build_kie_video_create_task_payload(
         }
     } else if lower == "wan/2-7-r2v" {
         wire_model = effective_model;
-        input.insert("duration".to_string(), json!(dur.clamp(2, 15)));
+        input.insert("duration".to_string(), json!(dur.clamp(2, 10)));
         input.insert("resolution".to_string(), Value::String("720p".to_string()));
         input.insert("aspect_ratio".to_string(), Value::String(ratio));
         if let Some(img) = clean_ref {
@@ -882,18 +1098,27 @@ pub fn build_kie_video_create_task_payload(
         }
     } else if lower.starts_with("ltx/2-5-fast-") {
         wire_model = effective_model;
-        let clamped = dur.clamp(6, 20);
-        let ltx_dur = ((clamped + 1) / 2 * 2).min(20);
         input.insert("resolution".to_string(), Value::String("720p".to_string()));
         input.insert("fps".to_string(), json!(24));
-        input.insert("duration".to_string(), json!(ltx_dur));
-        if let Some(aud) = clean_aud {
-            input.insert("audio_url".to_string(), Value::String(aud.to_string()));
-        }
-        if let Some(img) = clean_ref {
-            input.insert("image_url".to_string(), Value::String(img.to_string()));
-        } else if !has_aud {
-            input.insert("aspect_ratio".to_string(), Value::String(ratio));
+        if lower == "ltx/2-5-fast-audio-to-video" {
+            // Per docs.kie.ai/market/ltx/2-5-fast-audio-to-video.md, omit optional `duration`
+            // so the generated video automatically matches the input audio length instead of
+            // failing with "The audio is too short... no shorter than the requested duration."
+            if let Some(aud) = clean_aud {
+                input.insert("audio_url".to_string(), Value::String(aud.to_string()));
+            }
+            if let Some(img) = clean_ref {
+                input.insert("image_url".to_string(), Value::String(img.to_string()));
+            }
+        } else {
+            let clamped = dur.clamp(6, 20);
+            let ltx_dur = ((clamped + 1) / 2 * 2).min(20);
+            input.insert("duration".to_string(), json!(ltx_dur));
+            if let Some(img) = clean_ref {
+                input.insert("image_url".to_string(), Value::String(img.to_string()));
+            } else {
+                input.insert("aspect_ratio".to_string(), Value::String(ratio));
+            }
         }
     } else {
         wire_model = effective_model;
@@ -1049,7 +1274,7 @@ pub fn sanitize_shorts_project(mut project: ShortsProject) -> ShortsProject {
     }
     project.aspect_ratio = normalize_video_aspect_ratio(&project.aspect_ratio);
     project.model = normalize_kie_video_model_alias(&project.model);
-    project.duration_sec = project.duration_sec.clamp(4, 15);
+    project.duration_sec = project.duration_sec.clamp(2, 60);
     project.business_id = project
         .business_id
         .map(|s| s.trim().to_string())
@@ -1075,8 +1300,9 @@ pub fn sanitize_shorts_project(mut project: ShortsProject) -> ShortsProject {
                 "body".to_string()
             };
         }
-        sc.duration_sec = sc.duration_sec.clamp(4, 15);
+        sc.duration_sec = sc.duration_sec.clamp(2, 60);
         sc.narration = sc.narration.trim().to_string();
+        sc.audio_prompt = sc.audio_prompt.trim().to_string();
         sc.on_screen_text = sc.on_screen_text.trim().to_string();
         sc.camera_motion = sc.camera_motion.trim().to_string();
         sc.visual_prompt = sc.visual_prompt.trim().to_string();
@@ -1219,7 +1445,7 @@ struct CliJsonEnvelope {
 pub fn build_shorts_plan_prompt(req: &PlanShortsRequest) -> String {
     let scene_count = req.scene_count.clamp(1, 4);
     let ratio = normalize_video_aspect_ratio(&req.aspect_ratio);
-    let dur = req.duration_sec.clamp(4, 15);
+    let dur = req.duration_sec.clamp(2, 60);
 
     let mut prompt = format!(
         "당신은 바이럴 숏폼(YouTube Shorts / Instagram Reels / TikTok) 전문 영상 감독이자 카피라이터입니다.\n\
@@ -1292,7 +1518,11 @@ pub fn build_shorts_plan_prompt(req: &PlanShortsRequest) -> String {
         0..=5 => "공백 포함 15~22자",
         6..=8 => "공백 포함 25~36자",
         9..=11 => "공백 포함 35~46자",
-        _ => "공백 포함 50~68자",
+        12..=15 => "공백 포함 50~68자",
+        16..=20 => "공백 포함 70~95자",
+        21..=30 => "공백 포함 100~140자",
+        31..=45 => "공백 포함 150~210자",
+        _ => "공백 포함 210~280자",
     };
 
     prompt.push_str(&format!(
@@ -1304,11 +1534,12 @@ pub fn build_shorts_plan_prompt(req: &PlanShortsRequest) -> String {
 2. **부정 표현 금지 (매우 중요)**: `visual_prompt` 안에 `without fear`, `not scary`, `no darkness`, `not creepy` 같은 부정 문구를 절대 쓰지 마세요 (영상 모델은 부정어를 무시하고 해당 공포/어두운 이미지를 그대로 생성합니다!). 원하는 밝고 긍정적인 시각 요소만 직접 쓰세요.
 3. **기괴함/공포 연출 방지 (매우 중요)**: 사용자가 명시적으로 공포·호러·다크 분위기를 요청하지 않은 한, `deep charcoal shadows`, `single flickering candle in a dark room`, `eerie incense smoke`, `dark shaman shrine/altar`, 그리고 **의자·제단 위에 놓인 빈 옷/접힌 한복/빈 의상(empty/folded clothes)**을 절대 묘사하지 마세요 (AI 영상 모델이 목 없는 사람·기괴한 형상으로 왜곡합니다!). 전통·상담·명상·사주·신점·웰니스 업종이라도 기본적으로 **밝고 따뜻한 현대적·전통적 환대 공간**(햇살 가득한 원목 찻상, 따뜻한 도자기 찻잔에서 피어오르는 은은한 김, 자연광이 드는 밝은 한지 창호, 단정한 꽃병, 편안하고 밝은 실내)으로 연출하세요.
 4. `on_screen_text`는 **리모션(Remotion) 에디터**가 영상 위에 깔끔한 모션 자막으로 렌더링합니다. 줄바꿈(`\n`)으로 1~2줄(총 12~26자 내외)로 간결하게 작성하세요.
-5. `narration`은 **영상 생성 모델의 오디오 트랙으로 직접 말하도록** 프롬프트에 함께 전달됩니다. 각 클립 길이({dur}초)에 맞게 끝까지 자연스럽게 발화되도록 {narr_budget} 이내로 간결하게 작성하세요.
-6. `title`, `hook_line`, `caption`, `narration`, `on_screen_text`, `hashtags`는 자연스러운 한국어로 작성하세요.
-7. 첫 씬(role: "hook")은 첫 2초 안에 시선을 사로잡는 밝고 선명한 시각적 훅으로 설계하세요.
-8. `scenes` 배열은 정확히 {scene_count}개 항목을 포함하세요.
-9. 아래 JSON 객체 1개만 출력하고 다른 설명이나 마크다운 문구는 넣지 마세요.
+5. `narration`은 **Seed Audio 1.5 음성 모델**이 그대로 낭독할 대사입니다. 각 클립 길이({dur}초)에 맞게 끝까지 자연스럽게 발화되도록 {narr_budget} 이내로 간결하게 작성하세요.
+6. `audio_prompt`는 **Seed Audio 1.5 (`bytedance/seed-audio-1-5-text-to-audio`)**의 화자 캐스팅·감정·배경 사운드 디렉팅입니다. 반드시 **영어(English)**로 `Voice: <Korean narrator gender/age, vocal timbre, emotion, speaking pace>; Background: <ambient soundscape, subtle SFX/music matching the scene mood, low volume>` 형식으로 작성하고, 요청된 장르·분위기와 정확히 맞추세요 (예: 공포·스릴러 -> low, hushed, eerie, slow suspenseful Korean narrator + quiet dark ambience, faint creaks, very low ominous rumble, no upbeat music; 진지한 다큐/사건 -> grounded composed documentary voice; 밝은 토크쇼/경쾌한 MC 톤을 어두운 장면에 절대 쓰지 마세요).
+7. `title`, `hook_line`, `caption`, `narration`, `on_screen_text`, `hashtags`는 자연스러운 한국어로 작성하세요.
+8. 첫 씬(role: "hook")은 첫 2초 안에 시선을 사로잡는 강렬하고 선명한 시각적 훅 (요청된 분위기에 맞춰 연출)으로 설계하세요.
+9. `scenes` 배열은 정확히 {scene_count}개 항목을 포함하세요.
+10. 아래 JSON 객체 1개만 출력하고 다른 설명이나 마크다운 문구는 넣지 마세요.
 
 {{
   "title": "쇼츠 프로젝트 제목",
@@ -1322,6 +1553,7 @@ pub fn build_shorts_plan_prompt(req: &PlanShortsRequest) -> String {
       "role": "hook",
       "duration_sec": {dur},
       "narration": "한국어 내레이션 대사 ({narr_budget})",
+      "audio_prompt": "Voice: Korean narrator in their late 20s to 30s, <timbre, emotion, pace>; Background: <scene-matched ambient soundscape, low volume>",
       "on_screen_text": "첫 줄 자막\n둘째 줄 자막",
       "camera_motion": "예: 슬로우 푸시인 / 클로즈업 팬",
       "image_guidance": "이 씬의 첫 프레임으로 적합한 이미지 설명(한국어, 사용자가 직접 업로드하거나 AI 생성 시 참고)",
@@ -1462,10 +1694,16 @@ pub fn parse_shorts_plan_json(raw: &str, req: &PlanShortsRequest) -> Result<Shor
                         duration_sec: item
                             .get("duration_sec")
                             .and_then(Value::as_u64)
-                            .map(|v| (v as u32).clamp(4, 15))
-                            .unwrap_or(req.duration_sec.clamp(4, 15)),
+                            .map(|v| (v as u32).clamp(2, 60))
+                            .unwrap_or(req.duration_sec.clamp(2, 60)),
                         narration: item
                             .get("narration")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string(),
+                        audio_prompt: item
+                            .get("audio_prompt")
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .trim()
@@ -1532,7 +1770,7 @@ pub fn parse_shorts_plan_json(raw: &str, req: &PlanShortsRequest) -> Result<Shor
         } else {
             req.model.trim().to_string()
         },
-        duration_sec: req.duration_sec.clamp(4, 15),
+        duration_sec: req.duration_sec.clamp(2, 60),
         with_audio: req.with_audio,
         business_id: req.business_id.clone(),
         image_provider: req.image_provider.clone(),
@@ -1802,9 +2040,10 @@ pub fn compose_kie_video_prompt(scene: &ShortsScene, with_audio: bool) -> String
     let narration = scene.narration.trim();
 
     if with_audio && !narration.is_empty() && !prompt.contains(narration) {
+        let dir = resolve_voice_direction(&scene.audio_prompt, &scene.visual_prompt, "", "");
         prompt.push_str(&format!(
-            " Synchronized spoken Korean voiceover narration in a warm, calm, clear, natural Korean voice speaking: \"{}\".",
-            narration
+            " Synchronized spoken Korean voiceover narration ({}) speaking: \"{}\".",
+            dir.delivery_cue, narration
         ));
     }
 
@@ -1971,7 +2210,7 @@ pub async fn render_shorts_remotion(
             ));
         }
         sc.raw_video_path = Some(src_path_str.clone());
-        let dur_sec = probe_video_duration_sec(&src_path).unwrap_or(sc.duration_sec.max(4) as f64);
+        let dur_sec = probe_video_duration_sec(&src_path).unwrap_or(sc.duration_sec.max(2) as f64);
         let cues_json: Vec<Value> = sc
             .subtitle_cues
             .iter()
@@ -2252,7 +2491,19 @@ pub async fn generate_shorts_videos(
                 total
             ));
             let audio_file = project_dir.join(format!("scene_{:02}_{}_voice.mp3", scene_idx + 1, stamp));
-            let aud_payload = build_seed_audio_payload(&scene.narration);
+            let audio_target_dur = if updated.model == "wan/2-7-r2v" {
+                scene.duration_sec.clamp(2, 10)
+            } else {
+                scene.duration_sec.clamp(2, 60)
+            };
+            let aud_payload = build_seed_audio_payload(
+                &scene.narration,
+                audio_target_dur,
+                &scene.audio_prompt,
+                &scene.visual_prompt,
+                &updated.style_direction,
+                &updated.topic,
+            );
             let scene_label = format!("씬 {}/{} 음성", step + 1, total);
             let aud_cb = |msg: &str| {
                 on_progress(&format!("{} · {}", scene_label, msg));
@@ -2300,7 +2551,7 @@ pub async fn generate_shorts_videos(
             &updated.model,
             &prompt,
             &updated.aspect_ratio,
-            scene.duration_sec.max(4),
+            scene.duration_sec.max(2),
             updated.with_audio,
             ref_url.as_deref(),
             ref_audio_url.as_deref(),
@@ -2425,12 +2676,17 @@ pub fn export_shorts_project_to(
     );
     for (i, sc) in project.scenes.iter().enumerate() {
         script_doc.push_str(&format!(
-            "\n--- 씬 {} ({}, {}초) ---\n자막: {}\n내레이션: {}\n카메라: {}\n프롬프트: {}\n",
+            "\n--- 씬 {} ({}, {}초) ---\n자막: {}\n내레이션: {}\n{}카메라: {}\n프롬프트: {}\n",
             i + 1,
             sc.role,
             sc.duration_sec,
             sc.on_screen_text,
             sc.narration,
+            if sc.audio_prompt.trim().is_empty() {
+                String::new()
+            } else {
+                format!("음성 연출: {}\n", sc.audio_prompt.trim())
+            },
             sc.camera_motion,
             sc.visual_prompt
         ));
@@ -2524,12 +2780,102 @@ mod tests {
 
     #[test]
     fn build_kie_video_payload_covers_models_and_refs() {
-        // Seed Audio 1.5 TTS payload
-        let aud = build_seed_audio_payload("안녕하세요 \"반갑습니다\"");
+        // Seed Audio 1.5 TTS payload (default/neutral)
+        let aud = build_seed_audio_payload("안녕하세요 \"반갑습니다\"", 8, "", "", "", "");
         assert_eq!(aud["model"], "bytedance/seed-audio-1-5-text-to-audio");
         assert_eq!(aud["input"]["output_format"], "mp3");
-        assert!(aud["input"]["prompt"].as_str().unwrap().contains("\"안녕하세요 '반갑습니다'\""));
+        let aud_prompt = aud["input"]["prompt"].as_str().unwrap();
+        assert!(aud_prompt.contains("[Speakers]"));
+        assert!(aud_prompt.contains("[Timeline]"));
+        assert!(aud_prompt.contains("Only speak the quoted Korean lines"));
+        assert!(aud_prompt.contains("\"안녕하세요 '반갑습니다'\""));
         assert!(aud["input"].get("audio_url").is_none());
+
+        // Seed Audio 1.5 custom Voice/Background format
+        let aud_custom = build_seed_audio_payload(
+            "조용히 들어보세요.",
+            10,
+            "Voice: Korean male narrator in his 40s, gravelly whispered tone, slow pace; Background: distant rain on glass, low volume",
+            "",
+            "",
+            "",
+        );
+        let custom_prompt = aud_custom["input"]["prompt"].as_str().unwrap();
+        assert!(custom_prompt.contains("Korean male narrator in his 40s"));
+        assert!(custom_prompt.contains("distant rain on glass"));
+        assert!(custom_prompt.contains("00:01-00:09"));
+
+        // Seed Audio 1.5 horror fallback inferred from visual_prompt
+        let aud_horror = build_seed_audio_payload(
+            "다들 그냥 빈 집인 줄 알았습니다.",
+            12,
+            "",
+            "Vertical 9:16 first-person POV cinematic horror movie trailer shot, trembling flashlight in abandoned house hallway",
+            "",
+            "",
+        );
+        let horror_prompt = aud_horror["input"]["prompt"].as_str().unwrap();
+        assert!(horror_prompt.contains("hushed"));
+        assert!(horror_prompt.contains("suspenseful"));
+        assert!(horror_prompt.contains("No upbeat music"));
+        assert!(horror_prompt.contains("00:01-00:11"));
+
+        // Seed Audio 1.5 supports 30s+ timelines (no longer clamped at 20s)
+        let aud_30 = build_seed_audio_payload("긴 나레이션 테스트입니다.", 30, "", "", "", "");
+        let p30 = aud_30["input"]["prompt"].as_str().unwrap();
+        assert!(p30.contains("00:00-00:30"));
+        assert!(p30.contains("00:01-00:29"));
+
+        // Seedance 2.0 Fast clamps 30s -> 15s, Seedance 2.5 allows 30s
+        let sd2_30 = build_kie_video_create_task_payload(
+            "bytedance/seedance-2-fast",
+            "City night",
+            "9:16",
+            30,
+            true,
+            None,
+            None,
+        );
+        assert_eq!(sd2_30["input"]["duration"], 15);
+        let sd25_30 = build_kie_video_create_task_payload(
+            "bytedance/seedance-2-5",
+            "City night",
+            "9:16",
+            30,
+            true,
+            None,
+            None,
+        );
+        assert_eq!(sd25_30["input"]["duration"], 30);
+
+        // Muse 2.0 allows 30s, HappyWan allows 45s, PixVerse V7 allows 60s, Kling 4.0 allows 30s, Wan 2.7 clamps to 10s
+        assert_eq!(
+            build_kie_video_create_task_payload("muse/video-2-0", "Story", "9:16", 30, true, None, None)["input"]["duration"],
+            30
+        );
+        assert_eq!(
+            build_kie_video_create_task_payload("happywan/video", "Story", "9:16", 45, true, None, None)["input"]["duration"],
+            45
+        );
+        assert_eq!(
+            build_kie_video_create_task_payload("pixverse-v7/reference-to-video", "Story", "9:16", 60, true, Some("https://cdn.example/a.png"), None)["input"]["duration"],
+            60
+        );
+        assert_eq!(
+            build_kie_video_create_task_payload("kling-4.0/reference-to-video", "Story", "9:16", 30, true, None, None)["input"]["duration"],
+            30
+        );
+        assert_eq!(
+            build_kie_video_create_task_payload("wan/2-7-r2v", "Story", "9:16", 15, true, None, None)["input"]["duration"],
+            10
+        );
+
+        let all_models = kie_video_models();
+        let find_m = |id: &str| all_models.iter().find(|m| m.id == id).unwrap();
+        assert!(find_m("muse/video-2-0").durations.contains(&30));
+        assert!(find_m("happywan/video").durations.contains(&45));
+        assert!(find_m("pixverse-v7/reference-to-video").durations.contains(&60));
+        assert_eq!(*find_m("wan/2-7-r2v").durations.iter().max().unwrap(), 10);
 
         // Seedance 2.x with BOTH image + audio MUST use reference_image_urls (NOT first_frame_url)
         let seedance_both = build_kie_video_create_task_payload(
@@ -2614,12 +2960,12 @@ mod tests {
         assert_eq!(wan27["input"]["first_frame"], "https://cdn.example/tea.png");
         assert_eq!(wan27["input"]["reference_voice"], "https://cdn.example/voice.mp3");
 
-        // LTX 2.5 Fast Audio-to-Video
+        // LTX 2.5 Fast Audio-to-Video omits `duration` so video matches audio length automatically
         let ltx = build_kie_video_create_task_payload(
             "ltx/2-5-fast-audio-to-video",
             "Bakery host talking",
             "9:16",
-            6,
+            12,
             true,
             Some("https://cdn.example/bread.jpg"),
             Some("https://cdn.example/voice.mp3"),
@@ -2627,6 +2973,21 @@ mod tests {
         assert_eq!(ltx["model"], "ltx/2-5-fast-audio-to-video");
         assert_eq!(ltx["input"]["image_url"], "https://cdn.example/bread.jpg");
         assert_eq!(ltx["input"]["audio_url"], "https://cdn.example/voice.mp3");
+        assert!(ltx["input"].get("duration").is_none());
+
+        // LTX 2.5 Fast Image-to-Video (no audio_url) keeps even `duration`
+        let ltx_i2v = build_kie_video_create_task_payload(
+            "ltx/2-5-fast-audio-to-video",
+            "Bakery interior pan",
+            "9:16",
+            7,
+            false,
+            Some("https://cdn.example/bread.jpg"),
+            None,
+        );
+        assert_eq!(ltx_i2v["model"], "ltx/2-5-fast-image-to-video");
+        assert_eq!(ltx_i2v["input"]["duration"], 8);
+        assert!(ltx_i2v["input"].get("audio_url").is_none());
 
         // Every model in kie_video_models() supports BOTH image + audio reference
         let models = kie_video_models();
@@ -2754,7 +3115,7 @@ mod tests {
         let envelope = r##"Loaded cached credentials.
 {
   "status": "SUCCESS",
-  "response": "```json\n{\"title\":\"성수 브루잉 카페 소개\",\"hook_line\":\"성수동 로스터리 숨은 맛집\",\"caption\":\"수제 말차라떼 한 잔\",\"hashtags\":[\"#성수브루잉\",\"말차라떼\"],\"scenes\":[{\"role\":\"hook\",\"duration_sec\":8,\"narration\":\"직접 볶은 원두 향 가득\",\"on_screen_text\":\"성수 브루잉 카페\",\"camera_motion\":\"slow push-in\",\"visual_prompt\":\"Vertical 9:16 warm morning shot of specialty coffee bar in Seongsu\"}]}\n```",
+  "response": "```json\n{\"title\":\"성수 브루잉 카페 소개\",\"hook_line\":\"성수동 로스터리 숨은 맛집\",\"caption\":\"수제 말차라떼 한 잔\",\"hashtags\":[\"#성수브루잉\",\"말차라떼\"],\"scenes\":[{\"role\":\"hook\",\"duration_sec\":8,\"narration\":\"직접 볶은 원두 향 가득\",\"audio_prompt\":\"Voice: Korean narrator in late 20s, calm cozy tone; Background: quiet morning cafe ambience\",\"on_screen_text\":\"성수 브루잉 카페\",\"camera_motion\":\"slow push-in\",\"visual_prompt\":\"Vertical 9:16 warm morning shot of specialty coffee bar in Seongsu\"}]}\n```",
   "stats": {}
 }"##;
         let parsed = parse_shorts_plan_json(envelope, &req).expect("should unwrap CLI envelope");
@@ -2763,6 +3124,10 @@ mod tests {
         assert_eq!(parsed.caption, "수제 말차라떼 한 잔");
         assert_eq!(parsed.hashtags, vec!["성수브루잉", "말차라떼"]);
         assert_eq!(parsed.scenes.len(), 1);
+        assert_eq!(
+            parsed.scenes[0].audio_prompt,
+            "Voice: Korean narrator in late 20s, calm cozy tone; Background: quiet morning cafe ambience"
+        );
         assert!(parsed.scenes[0].visual_prompt.contains("specialty coffee bar"));
 
         let no_scenes = r#"{"status":"SUCCESS","response":"{\"title\":\"빈 응답\"}","stats":{}}"#;
@@ -2774,6 +3139,7 @@ mod tests {
         assert!(prompt.contains("빈 옷/접힌 한복"));
         assert!(prompt.contains("on_screen_text"));
         assert!(prompt.contains("narration"));
+        assert!(prompt.contains("audio_prompt"));
     }
 
     #[test]
@@ -2798,6 +3164,16 @@ mod tests {
         let muted = compose_kie_video_prompt(&sc, false);
         assert!(!muted.contains("Synchronized spoken Korean voiceover"));
         assert!(muted.to_ascii_lowercase().contains("no text"));
+
+        let horror_sc = ShortsScene {
+            visual_prompt: "Vertical 9:16 horror hallway with trembling flashlight".to_string(),
+            narration: "다들 그냥 빈 집인 줄 알았습니다.".to_string(),
+            ..sc.clone()
+        };
+        let horror_prompt = compose_kie_video_prompt(&horror_sc, true);
+        assert!(horror_prompt.contains("hushed"));
+        assert!(horror_prompt.contains("suspenseful"));
+        assert!(!horror_prompt.contains("warm, calm"));
 
         let cfg = RemotionEditorConfig {
             hook_style: "banner".to_string(),

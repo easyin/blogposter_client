@@ -1207,7 +1207,7 @@ pub fn normalize_job(mut job: ScheduleJob, now_ms: i64) -> ScheduleJob {
         .auto_image_count
         .min(gemini::MAX_AUTO_BLOG_IMAGES);
     job.cardnews_config.slide_count = job.cardnews_config.slide_count.clamp(3, 10);
-    job.shorts_config.duration_sec = job.shorts_config.duration_sec.clamp(4, 15);
+    job.shorts_config.duration_sec = job.shorts_config.duration_sec.clamp(2, 60);
     job.shorts_config.scene_count = job.shorts_config.scene_count.clamp(1, 4);
     job.shorts_config.aspect_ratio =
         crate::shorts::normalize_video_aspect_ratio(&job.shorts_config.aspect_ratio);

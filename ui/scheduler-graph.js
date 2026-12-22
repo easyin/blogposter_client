@@ -1590,7 +1590,7 @@
       shorts_config: {
         model: String(gsData.model || "").trim() || "bytedance/seedance-2-fast",
         aspect_ratio: gsData.aspect_ratio || "9:16",
-        duration_sec: Math.min(15, Math.max(4, parseInt(gsData.duration_sec ?? 8, 10) || 8)),
+        duration_sec: Math.min(60, Math.max(2, parseInt(gsData.duration_sec ?? 8, 10) || 8)),
         scene_count: Math.min(4, Math.max(1, parseInt(gsData.scene_count ?? 1, 10) || 1)),
         with_audio: gsData.with_audio !== false,
         text_model: fallbackModel,

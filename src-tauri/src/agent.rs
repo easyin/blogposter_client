@@ -685,7 +685,7 @@ pub fn normalize_agent_config(mut cfg: AgentConfig) -> AgentConfig {
         .or_else(|| Some(crate::shorts::DEFAULT_SHORTS_MODEL.to_string()));
     cfg.shorts_aspect_ratio =
         crate::shorts::normalize_video_aspect_ratio(&cfg.shorts_aspect_ratio);
-    cfg.shorts_duration_sec = cfg.shorts_duration_sec.clamp(4, 15);
+    cfg.shorts_duration_sec = cfg.shorts_duration_sec.clamp(2, 60);
     cfg.shorts_scene_count = cfg.shorts_scene_count.clamp(1, 4);
     cfg.cardnews_publish_platforms =
         crate::platforms::sns::normalize_sns_platforms_list(&cfg.cardnews_publish_platforms);
@@ -5402,7 +5402,7 @@ async fn tool_manage_scheduler(
                         job.shorts_config.model = Some(sm.to_string());
                     }
                     if let Some(dur) = args_c.get("shorts_duration_sec").and_then(Value::as_u64) {
-                        job.shorts_config.duration_sec = (dur as u32).clamp(4, 15);
+                        job.shorts_config.duration_sec = (dur as u32).clamp(2, 60);
                     }
                     if let Some(sc) = args_c.get("shorts_scene_count").and_then(Value::as_u64) {
                         job.shorts_config.scene_count = (sc as usize).clamp(1, 4);
@@ -6654,7 +6654,7 @@ async fn tool_generate_shorts(
     let duration_sec = args_obj
         .get("duration_sec")
         .and_then(Value::as_u64)
-        .map(|v| (v as u32).clamp(4, 15))
+        .map(|v| (v as u32).clamp(2, 60))
         .unwrap_or(agent.config.shorts_duration_sec);
     let scene_count = args_obj
         .get("scene_count")
@@ -7457,7 +7457,7 @@ async fn dispatch_agent_tool(
                 agent.config.shorts_aspect_ratio = crate::shorts::normalize_video_aspect_ratio(ar);
             }
             if let Some(d) = args_obj.get("shorts_duration_sec").and_then(Value::as_u64) {
-                agent.config.shorts_duration_sec = (d as u32).clamp(4, 15);
+                agent.config.shorts_duration_sec = (d as u32).clamp(2, 60);
             }
             if let Some(sc) = args_obj.get("shorts_scene_count").and_then(Value::as_u64) {
                 agent.config.shorts_scene_count = (sc as usize).clamp(1, 4);
