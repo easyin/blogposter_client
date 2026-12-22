@@ -2417,6 +2417,59 @@ fn find_bin_with_fallbacks(name: &str, fallbacks: &[&str]) -> Option<PathBuf> {
     None
 }
 
+const MANAGED_NODE_VERSION: &str = "v22.14.0";
+
+static RUNTIME_INSTALL_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+fn runtime_install_lock() -> &'static tokio::sync::Mutex<()> {
+    RUNTIME_INSTALL_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn managed_node_spec() -> Option<(&'static str, &'static str, &'static str)> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return Some((
+        "node-v22.14.0-darwin-arm64.tar.gz",
+        "node-v22.14.0-darwin-arm64",
+        "bin/node",
+    ));
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    return Some((
+        "node-v22.14.0-darwin-x64.tar.gz",
+        "node-v22.14.0-darwin-x64",
+        "bin/node",
+    ));
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    return Some((
+        "node-v22.14.0-win-x64.zip",
+        "node-v22.14.0-win-x64",
+        "node.exe",
+    ));
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    return Some((
+        "node-v22.14.0-win-arm64.zip",
+        "node-v22.14.0-win-arm64",
+        "node.exe",
+    ));
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    return Some((
+        "node-v22.14.0-linux-x64.tar.gz",
+        "node-v22.14.0-linux-x64",
+        "bin/node",
+    ));
+    #[allow(unreachable_code)]
+    None
+}
+
+pub(crate) fn managed_node_bin_path() -> Option<PathBuf> {
+    let (_, dir_name, node_rel) = managed_node_spec()?;
+    Some(
+        env_check::app_data_dir()
+            .join("node-runtime")
+            .join(dir_name)
+            .join(node_rel),
+    )
+}
+
 pub(crate) fn find_node_bin() -> Option<PathBuf> {
     let mut fallbacks: Vec<String> = vec![
         "/opt/homebrew/bin/node".to_string(),
@@ -2443,16 +2496,156 @@ pub(crate) fn find_node_bin() -> Option<PathBuf> {
         }
     }
     let fb_refs: Vec<&str> = fallbacks.iter().map(String::as_str).collect();
-    find_bin_with_fallbacks(if cfg!(windows) { "node.exe" } else { "node" }, &fb_refs)
+    if let Some(found) =
+        find_bin_with_fallbacks(if cfg!(windows) { "node.exe" } else { "node" }, &fb_refs)
+    {
+        return Some(found);
+    }
+    managed_node_bin_path().filter(|p| p.is_file())
+}
+
+/// Returns an existing system or managed Node.js binary, or downloads and extracts
+/// the official portable Node.js LTS archive into `app_data_dir()/node-runtime` once.
+pub(crate) async fn ensure_node_bin(
+    on_progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<PathBuf, String> {
+    if let Some(p) = find_node_bin() {
+        return Ok(p);
+    }
+    let _guard = runtime_install_lock().lock().await;
+    if let Some(p) = find_node_bin() {
+        return Ok(p);
+    }
+
+    let (archive_name, dir_name, node_rel) = managed_node_spec().ok_or_else(|| {
+        "NODE_NOT_FOUND|이 운영체제/아키텍처용 Node.js 자동 설치를 지원하지 않습니다. Node.js를 직접 설치해 주세요."
+            .to_string()
+    })?;
+    let runtime_root = env_check::app_data_dir().join("node-runtime");
+    std::fs::create_dir_all(&runtime_root)
+        .map_err(|e| format!("NODE_INSTALL_ERROR|Node.js 런타임 폴더 생성 실패: {}", e))?;
+
+    let download_url = format!("https://nodejs.org/dist/{}/{}", MANAGED_NODE_VERSION, archive_name);
+    let tmp_archive = runtime_root.join(format!("{}.tmp", archive_name));
+
+    on_progress("Node.js 런타임 최초 1회 자동 다운로드 중...");
+    let dl_res = async {
+        let client = build_video_http_client(300)?;
+        let resp = client
+            .get(&download_url)
+            .send()
+            .await
+            .map_err(|e| format!("NODE_INSTALL_ERROR|Node.js 다운로드 요청 실패.|{}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "NODE_INSTALL_ERROR|Node.js 다운로드 실패 (HTTP {}).",
+                resp.status().as_u16()
+            ));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("NODE_INSTALL_ERROR|Node.js 데이터 수신 실패.|{}", e))?;
+        if bytes.is_empty() {
+            return Err("NODE_INSTALL_ERROR|다운로드한 Node.js 파일이 비어 있습니다.".to_string());
+        }
+        std::fs::write(&tmp_archive, &bytes)
+            .map_err(|e| format!("NODE_INSTALL_ERROR|Node.js 압축 파일 저장 실패: {}", e))?;
+
+        on_progress("Node.js 런타임 압축 해제 중...");
+        let extract_ok = if archive_name.ends_with(".zip") {
+            let mut tar_cmd = tokio::process::Command::new("tar");
+            tar_cmd
+                .arg("-xf")
+                .arg(&tmp_archive)
+                .arg("-C")
+                .arg(&runtime_root);
+            #[cfg(windows)]
+            tar_cmd.creation_flags(0x0800_0000);
+            let tar_ok = tar_cmd
+                .status()
+                .await
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if tar_ok {
+                true
+            } else {
+                let zip_esc = tmp_archive.to_string_lossy().replace('\'', "''");
+                let dst_esc = runtime_root.to_string_lossy().replace('\'', "''");
+                let ps_script = format!(
+                    "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                    zip_esc, dst_esc
+                );
+                let mut ps_cmd = tokio::process::Command::new("powershell");
+                ps_cmd
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script]);
+                #[cfg(windows)]
+                ps_cmd.creation_flags(0x0800_0000);
+                ps_cmd
+                    .status()
+                    .await
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            }
+        } else {
+            tokio::process::Command::new("tar")
+                .arg("-xzf")
+                .arg(&tmp_archive)
+                .arg("-C")
+                .arg(&runtime_root)
+                .status()
+                .await
+                .map(|s| s.success())
+                .unwrap_or(false)
+        };
+
+        if !extract_ok {
+            return Err(
+                "NODE_INSTALL_ERROR|Node.js 압축 해제에 실패했습니다. 인터넷 연결과 디스크 공간을 확인해 주세요."
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+    .await;
+
+    let _ = std::fs::remove_file(&tmp_archive);
+    dl_res?;
+
+    let node_path = runtime_root.join(dir_name).join(node_rel);
+    if !node_path.is_file() {
+        return Err(
+            "NODE_INSTALL_ERROR|Node.js 자동 설치 후 실행 파일을 찾지 못했습니다.".to_string(),
+        );
+    }
+    Ok(node_path)
 }
 
 fn find_npm_command(node_bin: &Path) -> Option<(PathBuf, Vec<String>)> {
     if let Some(dir) = node_bin.parent() {
-        let cli_js = dir.join("node_modules").join("npm").join("bin").join("npm-cli.js");
-        if cli_js.is_file() {
+        let win_cli_js = dir
+            .join("node_modules")
+            .join("npm")
+            .join("bin")
+            .join("npm-cli.js");
+        if win_cli_js.is_file() {
             return Some((
                 node_bin.to_path_buf(),
-                vec![cli_js.to_string_lossy().to_string()],
+                vec![win_cli_js.to_string_lossy().to_string()],
+            ));
+        }
+        let unix_cli_js = dir
+            .join("..")
+            .join("lib")
+            .join("node_modules")
+            .join("npm")
+            .join("bin")
+            .join("npm-cli.js");
+        if unix_cli_js.is_file() {
+            let resolved = unix_cli_js.canonicalize().unwrap_or(unix_cli_js);
+            return Some((
+                node_bin.to_path_buf(),
+                vec![resolved.to_string_lossy().to_string()],
             ));
         }
         let sibling = dir.join(if cfg!(windows) { "npm.cmd" } else { "npm" });
@@ -2730,13 +2923,22 @@ pub(crate) async fn ensure_remotion_runtime(
     }
 
     let runtime_root = env_check::app_data_dir().join("remotion-runtime");
-    let render_script = sync_embedded_remotion_files(&runtime_root)?;
     let marker = runtime_root.join("node_modules/.blogposter-remotion-ver");
-    let marker_ok = std::fs::read_to_string(&marker)
-        .map(|s| s.trim() == REMOTION_RUNTIME_VERSION)
-        .unwrap_or(false);
+    let is_ready = |root: &Path| -> bool {
+        let marker_ok = std::fs::read_to_string(&marker)
+            .map(|s| s.trim() == REMOTION_RUNTIME_VERSION)
+            .unwrap_or(false);
+        has_installed_remotion_modules(root) && marker_ok
+    };
 
-    if has_installed_remotion_modules(&runtime_root) && marker_ok {
+    let render_script = sync_embedded_remotion_files(&runtime_root)?;
+    if is_ready(&runtime_root) {
+        return Ok((render_script, runtime_root));
+    }
+
+    let _guard = runtime_install_lock().lock().await;
+    let render_script = sync_embedded_remotion_files(&runtime_root)?;
+    if is_ready(&runtime_root) {
         return Ok((render_script, runtime_root));
     }
 
@@ -2777,6 +2979,19 @@ pub(crate) async fn ensure_remotion_runtime(
     Ok((render_script, runtime_root))
 }
 
+/// Silently ensures Node.js and Remotion runtime are ready in the background on first launch.
+pub fn spawn_runtime_warmup_if_needed() {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        if locate_remotion_render_script().is_ok() {
+            return;
+        }
+        if let Ok(node_bin) = ensure_node_bin(&|_| {}).await {
+            let _ = ensure_remotion_runtime(&node_bin, &|_| {}).await;
+        }
+    });
+}
+
 /// Renders either a single scene (`Some(idx)`) or all scenes stitched together (`None`)
 /// via Remotion 4 using the project's `remotion_config` style/effects/subtitle/placement settings.
 pub async fn render_shorts_remotion(
@@ -2785,10 +3000,7 @@ pub async fn render_shorts_remotion(
     chrome_path: Option<&str>,
     on_progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<ShortsProject, String> {
-    let node_bin = find_node_bin().ok_or_else(|| {
-        "NODE_NOT_FOUND|Node.js를 찾을 수 없습니다. 리모션 렌더링을 위해 Node.js를 설치해 주세요."
-            .to_string()
-    })?;
+    let node_bin = ensure_node_bin(on_progress).await?;
     let (render_script, work_root) = ensure_remotion_runtime(&node_bin, on_progress).await?;
     let mut updated = sanitize_shorts_project(project.clone());
     let cfg = updated.remotion_config.clone().unwrap_or_default();
@@ -4026,5 +4238,42 @@ mod tests {
         assert_eq!(script2, script);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn managed_node_spec_and_npm_cli_resolution_work() {
+        let (archive, dir_name, node_rel) = managed_node_spec().expect("current platform spec");
+        assert!(archive.contains(MANAGED_NODE_VERSION));
+        assert!(dir_name.contains(MANAGED_NODE_VERSION));
+        assert!(!node_rel.is_empty());
+
+        let base = std::env::temp_dir().join(format!("bp_node_resolve_test_{}", now_epoch_ms()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // Windows layout: node.exe + node_modules/npm/bin/npm-cli.js
+        let win_node = base.join("win").join("node.exe");
+        let win_cli = base.join("win").join("node_modules/npm/bin/npm-cli.js");
+        std::fs::create_dir_all(win_cli.parent().unwrap()).unwrap();
+        std::fs::write(&win_node, "").unwrap();
+        std::fs::write(&win_cli, "").unwrap();
+        let (bin, args) = find_npm_command(&win_node).expect("windows npm-cli");
+        assert_eq!(bin, win_node);
+        assert_eq!(args, vec![win_cli.to_string_lossy().to_string()]);
+
+        // Unix layout: bin/node + lib/node_modules/npm/bin/npm-cli.js
+        let unix_node = base.join("unix").join("bin/node");
+        let unix_cli = base.join("unix").join("lib/node_modules/npm/bin/npm-cli.js");
+        std::fs::create_dir_all(unix_node.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(unix_cli.parent().unwrap()).unwrap();
+        std::fs::write(&unix_node, "").unwrap();
+        std::fs::write(&unix_cli, "").unwrap();
+        let (bin2, args2) = find_npm_command(&unix_node).expect("unix npm-cli");
+        assert_eq!(bin2, unix_node);
+        assert_eq!(
+            PathBuf::from(&args2[0]).canonicalize().unwrap(),
+            unix_cli.canonicalize().unwrap()
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -3675,6 +3675,7 @@ pub fn run() {
             tray_builder.build(app)?;
 
             scheduler::spawn_scheduler_loop(app.handle().clone());
+            shorts::spawn_runtime_warmup_if_needed();
             Ok(())
         })
         .on_window_event(|window, event| {

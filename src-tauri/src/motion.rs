@@ -1,7 +1,7 @@
 use crate::gemini::BusinessContext;
 use crate::image_gen::{self, ImagePromptInput, ImageSettings};
 use crate::env_check;
-use crate::shorts::{ensure_remotion_runtime, find_node_bin};
+use crate::shorts::{ensure_node_bin, ensure_remotion_runtime};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -1297,8 +1297,7 @@ pub async fn render_motion_project(
     on_progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<MotionProject, String> {
     let mut updated = sanitize_motion_project(project.clone());
-    let node_bin = find_node_bin()
-        .ok_or_else(|| "NODE_NOT_FOUND|Node.js를 찾을 수 없습니다. Node.js를 설치해 주세요.".to_string())?;
+    let node_bin = ensure_node_bin(on_progress).await?;
     let (render_script, work_root) = ensure_remotion_runtime(&node_bin, on_progress).await?;
 
     let project_dir = env_check::motion_videos_dir()
