@@ -4,7 +4,9 @@ use crate::gemini::{
     strip_code_fences, BusinessContext,
 };
 use crate::image_fetch::encode_base64;
-use crate::image_gen::{self, upload_kie_reference_image, ImagePromptInput, ImageSettings};
+use crate::image_gen::{
+    self, upload_kie_reference_audio, upload_kie_reference_image, ImagePromptInput, ImageSettings,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -46,6 +48,20 @@ fn default_scene_status() -> String {
 
 fn default_scene_role() -> String {
     "hook".to_string()
+}
+
+fn default_audio_mode() -> String {
+    "auto".to_string()
+}
+
+pub fn normalize_audio_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "narration" => "narration".to_string(),
+        "dialogue" => "dialogue".to_string(),
+        "sfx_only" | "sfx" | "ambience" | "no_voice" => "sfx_only".to_string(),
+        "silent" | "mute" | "muted" | "none" => "silent".to_string(),
+        _ => "auto".to_string(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -273,6 +289,8 @@ pub struct ShortsScene {
     pub duration_sec: u32,
     #[serde(default)]
     pub narration: String,
+    #[serde(default = "default_audio_mode")]
+    pub audio_mode: String,
     #[serde(default)]
     pub audio_prompt: String,
     #[serde(default)]
@@ -885,11 +903,156 @@ fn resolve_voice_direction(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DialogueTurn {
+    speaker: String,
+    line: String,
+}
+
+fn parse_dialogue_lines(raw: &str) -> Vec<DialogueTurn> {
+    let mut turns = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let colon_pos = t.find(':').or_else(|| t.find('：'));
+        let Some(pos) = colon_pos else {
+            continue;
+        };
+        let sep_len = t[pos..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        let sp = t[..pos].trim();
+        let spoken = t[pos + sep_len..]
+            .trim()
+            .trim_matches('"')
+            .replace('"', "'")
+            .trim()
+            .to_string();
+        let sp_len = sp.chars().count();
+        if sp_len == 0
+            || sp_len > 20
+            || sp.contains('.')
+            || sp.contains('?')
+            || sp.contains('!')
+            || spoken.is_empty()
+        {
+            continue;
+        }
+        turns.push(DialogueTurn {
+            speaker: sp.to_string(),
+            line: spoken,
+        });
+    }
+    turns
+}
+
+pub fn resolve_scene_audio_mode(scene: &ShortsScene, with_audio: bool) -> &'static str {
+    if !with_audio {
+        return "silent";
+    }
+    match normalize_audio_mode(&scene.audio_mode).as_str() {
+        "silent" => "silent",
+        "sfx_only" => "sfx_only",
+        "dialogue" => {
+            if scene.narration.trim().is_empty() {
+                "sfx_only"
+            } else {
+                "dialogue"
+            }
+        }
+        "narration" => {
+            if scene.narration.trim().is_empty() {
+                "sfx_only"
+            } else {
+                "narration"
+            }
+        }
+        _ => {
+            let narr = scene.narration.trim();
+            if narr.is_empty() {
+                return "sfx_only";
+            }
+            let turns = parse_dialogue_lines(narr);
+            if turns.len() >= 2
+                || (turns.len() == 1 && turns[0].speaker.chars().count() <= 16)
+            {
+                "dialogue"
+            } else {
+                "narration"
+            }
+        }
+    }
+}
+
+fn parse_dialogue_casting_hints(audio_prompt: &str) -> (Vec<(String, String)>, Option<String>) {
+    let mut speakers = Vec::new();
+    let mut bg = None;
+    for segment in audio_prompt.split([';', '\n']) {
+        let seg = segment.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let lower = seg.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("speakers:") {
+            let offset = seg.len() - rest.len();
+            let raw_list = seg[offset..].trim();
+            for pair in raw_list.split('|') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    let kk = k.trim();
+                    let vv = v.trim();
+                    if !kk.is_empty() && !vv.is_empty() {
+                        speakers.push((kk.to_string(), vv.to_string()));
+                    }
+                }
+            }
+        } else if let Some(rest) = lower
+            .strip_prefix("background:")
+            .or_else(|| lower.strip_prefix("soundscape:"))
+            .or_else(|| lower.strip_prefix("ambience:"))
+        {
+            let offset = seg.len() - rest.len();
+            let val = seg[offset..].trim();
+            if !val.is_empty() {
+                bg = Some(val.to_string());
+            }
+        } else if let Some((k, v)) = seg.split_once('=') {
+            let kk = k.trim();
+            let vv = v.trim();
+            if !kk.is_empty() && kk.chars().count() <= 20 && !vv.is_empty() {
+                speakers.push((kk.to_string(), vv.to_string()));
+            }
+        }
+    }
+    (speakers, bg)
+}
+
+pub fn kie_model_audio_duration_bounds(raw_model: &str) -> (f64, f64) {
+    let m = normalize_kie_video_model_alias(raw_model).to_ascii_lowercase();
+    if m.starts_with("bytedance/seedance-2-5") || m.starts_with("bytedance/seedance-2-6") {
+        (2.0, 29.5)
+    } else if m.starts_with("bytedance/seedance-2") {
+        // Seedance 2.0 server enforces <= 15.2s; stay safely under 14.8s
+        (2.0, 14.8)
+    } else if m.starts_with("happywan/") {
+        (2.0, 44.5)
+    } else if m.starts_with("pixverse-v7/") {
+        (3.0, 29.5)
+    } else if m == "wan/2-7-r2v" {
+        (1.0, 9.8)
+    } else if m.starts_with("ltx/2-5-fast-") {
+        (2.0, 19.8)
+    } else {
+        (2.0, 29.5)
+    }
+}
+
 /// Builds a Seed Audio 1.5 TTS payload verified against `docs.kie.ai/market/bytedance/seed-audio-1-5-text-to-audio.md`.
+/// Supports both single-narrator (`narration`) and multi-speaker (`dialogue`) scripts.
 /// Spoken words MUST be enclosed in quotes, and unused fields MUST be omitted.
 pub fn build_seed_audio_payload(
     narration: &str,
     duration_sec: u32,
+    audio_mode: &str,
     audio_prompt: &str,
     visual_prompt: &str,
     style_direction: &str,
@@ -902,12 +1065,121 @@ pub fn build_seed_audio_payload(
         .to_string();
     let dur = duration_sec.clamp(2, 60);
     let trimmed_audio = audio_prompt.trim();
+    let norm_mode = normalize_audio_mode(audio_mode);
 
     let prompt = if trimmed_audio.contains("[Timeline]") {
         if !cleaned.is_empty() && !trimmed_audio.contains(&format!("\"{}\"", cleaned)) {
             format!("{}\nNarrator: \"{}\"", trimmed_audio, cleaned)
         } else {
             trimmed_audio.to_string()
+        }
+    } else if norm_mode == "dialogue" {
+        let turns = parse_dialogue_lines(narration);
+        if !turns.is_empty() {
+            let dir = resolve_voice_direction(trimmed_audio, visual_prompt, style_direction, topic);
+            let (hints, bg_hint) = parse_dialogue_casting_hints(trimmed_audio);
+            let bg = bg_hint.unwrap_or_else(|| dir.background.clone());
+            let mut distinct_speakers: Vec<String> = Vec::new();
+            for t in &turns {
+                if !distinct_speakers.iter().any(|s| s == &t.speaker) {
+                    distinct_speakers.push(t.speaker.clone());
+                }
+            }
+            let speakers_block = distinct_speakers
+                .iter()
+                .enumerate()
+                .map(|(i, sp)| {
+                    let desc = hints
+                        .iter()
+                        .find(|(k, _)| k == sp)
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_else(|| {
+                            if i % 2 == 0 {
+                                format!("Korean character, {}", dir.delivery_cue)
+                            } else {
+                                format!("Korean character with a distinct natural vocal timbre, {}", dir.delivery_cue)
+                            }
+                        });
+                    format!("{}: {}", sp, desc)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            let end_ts = format_mmss(dur);
+            let win_start = if dur >= 6 { 1u32 } else { 0u32 };
+            let win_end = if dur >= 6 { dur - 1 } else { dur };
+            let span = (win_end.saturating_sub(win_start)).max(1);
+            let count = turns.len() as u32;
+            let timeline_turns = turns
+                .iter()
+                .enumerate()
+                .map(|(i, turn)| {
+                    let i_u = i as u32;
+                    let s = win_start + (span * i_u) / count;
+                    let mut e = win_start + (span * (i_u + 1)) / count;
+                    if e <= s {
+                        e = (s + 1).min(dur);
+                    }
+                    format!(
+                        "{}-{} {}: \"{}\"",
+                        format_mmss(s),
+                        format_mmss(e),
+                        turn.speaker,
+                        turn.line
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            if dur >= 6 {
+                format!(
+                    "Film scene, about {dur} seconds. Only speak the quoted Korean lines verbatim.\n\n\
+                     [Speakers]\n\
+                     {speakers_block}\n\n\
+                     [Timeline]\n\
+                     00:00-{end_ts} [Background] {bg}\n\
+                     {timeline_turns}\n\
+                     {speech_end_ts}-{end_ts} [Ending] {ending}",
+                    dur = dur,
+                    speakers_block = speakers_block,
+                    end_ts = end_ts,
+                    bg = bg,
+                    timeline_turns = timeline_turns,
+                    speech_end_ts = format_mmss(win_end),
+                    ending = dir.ending,
+                )
+            } else {
+                format!(
+                    "Film scene, about {dur} seconds. Only speak the quoted Korean lines verbatim.\n\n\
+                     [Speakers]\n\
+                     {speakers_block}\n\n\
+                     [Timeline]\n\
+                     00:00-{end_ts} [Background] {bg}\n\
+                     {timeline_turns}",
+                    dur = dur,
+                    speakers_block = speakers_block,
+                    end_ts = end_ts,
+                    bg = bg,
+                    timeline_turns = timeline_turns,
+                )
+            }
+        } else {
+            let dir = resolve_voice_direction(trimmed_audio, visual_prompt, style_direction, topic);
+            let end_ts = format_mmss(dur);
+            format!(
+                "Film scene, about {dur} seconds. Only speak the quoted Korean lines verbatim.\n\n\
+                 [Speakers]\n\
+                 Character: {speaker}\n\n\
+                 [Timeline]\n\
+                 00:00-{end_ts} [Background] {bg}\n\
+                 00:00-{end_ts} Character ({cue}): \"{cleaned}\"",
+                dur = dur,
+                speaker = dir.speaker,
+                end_ts = end_ts,
+                bg = dir.background,
+                cue = dir.delivery_cue,
+                cleaned = cleaned,
+            )
         }
     } else {
         let dir = resolve_voice_direction(trimmed_audio, visual_prompt, style_direction, topic);
@@ -1302,6 +1574,7 @@ pub fn sanitize_shorts_project(mut project: ShortsProject) -> ShortsProject {
         }
         sc.duration_sec = sc.duration_sec.clamp(2, 60);
         sc.narration = sc.narration.trim().to_string();
+        sc.audio_mode = normalize_audio_mode(&sc.audio_mode);
         sc.audio_prompt = sc.audio_prompt.trim().to_string();
         sc.on_screen_text = sc.on_screen_text.trim().to_string();
         sc.camera_motion = sc.camera_motion.trim().to_string();
@@ -1534,8 +1807,12 @@ pub fn build_shorts_plan_prompt(req: &PlanShortsRequest) -> String {
 2. **부정 표현 금지 (매우 중요)**: `visual_prompt` 안에 `without fear`, `not scary`, `no darkness`, `not creepy` 같은 부정 문구를 절대 쓰지 마세요 (영상 모델은 부정어를 무시하고 해당 공포/어두운 이미지를 그대로 생성합니다!). 원하는 밝고 긍정적인 시각 요소만 직접 쓰세요.
 3. **기괴함/공포 연출 방지 (매우 중요)**: 사용자가 명시적으로 공포·호러·다크 분위기를 요청하지 않은 한, `deep charcoal shadows`, `single flickering candle in a dark room`, `eerie incense smoke`, `dark shaman shrine/altar`, 그리고 **의자·제단 위에 놓인 빈 옷/접힌 한복/빈 의상(empty/folded clothes)**을 절대 묘사하지 마세요 (AI 영상 모델이 목 없는 사람·기괴한 형상으로 왜곡합니다!). 전통·상담·명상·사주·신점·웰니스 업종이라도 기본적으로 **밝고 따뜻한 현대적·전통적 환대 공간**(햇살 가득한 원목 찻상, 따뜻한 도자기 찻잔에서 피어오르는 은은한 김, 자연광이 드는 밝은 한지 창호, 단정한 꽃병, 편안하고 밝은 실내)으로 연출하세요.
 4. `on_screen_text`는 **리모션(Remotion) 에디터**가 영상 위에 깔끔한 모션 자막으로 렌더링합니다. 줄바꿈(`\n`)으로 1~2줄(총 12~26자 내외)로 간결하게 작성하세요.
-5. `narration`은 **Seed Audio 1.5 음성 모델**이 그대로 낭독할 대사입니다. 각 클립 길이({dur}초)에 맞게 끝까지 자연스럽게 발화되도록 {narr_budget} 이내로 간결하게 작성하세요.
-6. `audio_prompt`는 **Seed Audio 1.5 (`bytedance/seed-audio-1-5-text-to-audio`)**의 화자 캐스팅·감정·배경 사운드 디렉팅입니다. 반드시 **영어(English)**로 `Voice: <Korean narrator gender/age, vocal timbre, emotion, speaking pace>; Background: <ambient soundscape, subtle SFX/music matching the scene mood, low volume>` 형식으로 작성하고, 요청된 장르·분위기와 정확히 맞추세요 (예: 공포·스릴러 -> low, hushed, eerie, slow suspenseful Korean narrator + quiet dark ambience, faint creaks, very low ominous rumble, no upbeat music; 진지한 다큐/사건 -> grounded composed documentary voice; 밝은 토크쇼/경쾌한 MC 톤을 어두운 장면에 절대 쓰지 마세요).
+5. **오디오 연출 자동 판단 (`audio_mode`) — 매우 중요**: 모든 씬을 내레이션으로 고정하지 마세요. 주제·장면·분위기에 가장 어울리는 모드를 **AI 감독이 씬마다 직접 선택**하세요(멀티 씬이면 씬별로 다르게 섞어도 됩니다):
+   - `"narration"`: 성우 1인 해설/스토리텔링이 어울릴 때 → `narration`에 한국어 대사({narr_budget}), `audio_prompt`에 `Voice: <Korean narrator gender/age, vocal timbre, emotion, speaking pace>; Background: <ambient soundscape, subtle SFX/music, low volume>`.
+   - `"dialogue"`: 현장 인물 대사나 2인 대화가 몰입감을 높일 때 → `narration`에 줄바꿈으로 `화자: 대사` 형식(예: `민수: 저기 소리 들렸어?\n지영: 잠깐, 문이 닫혔어.`), `audio_prompt`에 `Speakers: 민수=<voice desc> | 지영=<voice desc>; Background: <ambient soundscape>`.
+   - `"sfx_only"`: 음성/내레이션 없이 현장음·ASMR·효과음·분위기 사운드만으로 연출하는 편이 더 좋을 때 → `narration`은 빈 문자열(`""`), `audio_prompt`에 `Soundscape: <detailed English SFX/ambience/music mood>`.
+   - `"silent"`: 오디오 미포함 또는 의도적 무음일 때 → `narration`은 `""`, `audio_prompt`는 `""`.
+6. `audio_prompt`는 반드시 **영어(English)**로 작성하고 요청된 장르·분위기와 정확히 맞추세요 (예: 공포·스릴러 -> low, hushed, eerie, slow suspenseful tone + quiet dark ambience, faint creaks, very low ominous rumble, no upbeat music; 밝은 토크쇼/경쾌한 MC 톤을 어두운 장면에 절대 쓰지 마세요).
 7. `title`, `hook_line`, `caption`, `narration`, `on_screen_text`, `hashtags`는 자연스러운 한국어로 작성하세요.
 8. 첫 씬(role: "hook")은 첫 2초 안에 시선을 사로잡는 강렬하고 선명한 시각적 훅 (요청된 분위기에 맞춰 연출)으로 설계하세요.
 9. `scenes` 배열은 정확히 {scene_count}개 항목을 포함하세요.
@@ -1552,8 +1829,9 @@ pub fn build_shorts_plan_prompt(req: &PlanShortsRequest) -> String {
       "index": 0,
       "role": "hook",
       "duration_sec": {dur},
-      "narration": "한국어 내레이션 대사 ({narr_budget})",
-      "audio_prompt": "Voice: Korean narrator in their late 20s to 30s, <timbre, emotion, pace>; Background: <scene-matched ambient soundscape, low volume>",
+      "audio_mode": "narration|dialogue|sfx_only|silent",
+      "narration": "narration은 해설 대사({narr_budget}), dialogue는 '화자: 대사' 줄바꿈, sfx_only/silent는 빈 문자열",
+      "audio_prompt": "English audio direction matching audio_mode (Voice:/Speakers:/Soundscape: + Background:)",
       "on_screen_text": "첫 줄 자막\n둘째 줄 자막",
       "camera_motion": "예: 슬로우 푸시인 / 클로즈업 팬",
       "image_guidance": "이 씬의 첫 프레임으로 적합한 이미지 설명(한국어, 사용자가 직접 업로드하거나 AI 생성 시 참고)",
@@ -1702,6 +1980,11 @@ pub fn parse_shorts_plan_json(raw: &str, req: &PlanShortsRequest) -> Result<Shor
                             .unwrap_or("")
                             .trim()
                             .to_string(),
+                        audio_mode: item
+                            .get("audio_mode")
+                            .and_then(Value::as_str)
+                            .map(normalize_audio_mode)
+                            .unwrap_or_else(|| "auto".to_string()),
                         audio_prompt: item
                             .get("audio_prompt")
                             .and_then(Value::as_str)
@@ -2038,13 +2321,61 @@ async fn download_video_to_path(
 pub fn compose_kie_video_prompt(scene: &ShortsScene, with_audio: bool) -> String {
     let mut prompt = scene.visual_prompt.trim().to_string();
     let narration = scene.narration.trim();
+    let mode = resolve_scene_audio_mode(scene, with_audio);
 
-    if with_audio && !narration.is_empty() && !prompt.contains(narration) {
-        let dir = resolve_voice_direction(&scene.audio_prompt, &scene.visual_prompt, "", "");
-        prompt.push_str(&format!(
-            " Synchronized spoken Korean voiceover narration ({}) speaking: \"{}\".",
-            dir.delivery_cue, narration
-        ));
+    match mode {
+        "narration" => {
+            if !narration.is_empty() && !prompt.contains(narration) {
+                let dir = resolve_voice_direction(&scene.audio_prompt, &scene.visual_prompt, "", "");
+                prompt.push_str(&format!(
+                    " Synchronized spoken Korean voiceover narration ({}) speaking: \"{}\".",
+                    dir.delivery_cue, narration
+                ));
+            }
+        }
+        "dialogue" => {
+            if !narration.is_empty() && !prompt.contains(narration) {
+                let dir = resolve_voice_direction(&scene.audio_prompt, &scene.visual_prompt, "", "");
+                let turns = parse_dialogue_lines(narration);
+                let dialogue_str = if !turns.is_empty() {
+                    turns
+                        .iter()
+                        .map(|t| format!("{}: \"{}\"", t.speaker, t.line))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                } else {
+                    format!("\"{}\"", narration.replace('"', "'"))
+                };
+                prompt.push_str(&format!(
+                    " Synchronized Korean on-screen character dialogue ({}): {}.",
+                    dir.delivery_cue, dialogue_str
+                ));
+            }
+        }
+        "sfx_only" => {
+            let dir = resolve_voice_direction(&scene.audio_prompt, &scene.visual_prompt, "", "");
+            let raw_ap = scene.audio_prompt.trim();
+            let sfx_desc = if !raw_ap.is_empty() {
+                let lower = raw_ap.to_ascii_lowercase();
+                if let Some(rest) = lower
+                    .strip_prefix("soundscape:")
+                    .or_else(|| lower.strip_prefix("background:"))
+                    .or_else(|| lower.strip_prefix("ambience:"))
+                {
+                    let offset = raw_ap.len() - rest.len();
+                    raw_ap[offset..].trim()
+                } else {
+                    raw_ap
+                }
+            } else {
+                dir.background.as_str()
+            };
+            prompt.push_str(&format!(
+                " Natural ambient sound and SFX only: {}. No spoken voiceover or narration.",
+                sfx_desc.trim_end_matches('.')
+            ));
+        }
+        _ => {}
     }
 
     let lower = prompt.to_ascii_lowercase();
@@ -2095,6 +2426,124 @@ pub(crate) fn find_node_bin() -> Option<PathBuf> {
             "/usr/bin/node",
         ],
     )
+}
+
+pub(crate) fn find_ffmpeg_bin() -> Option<PathBuf> {
+    find_bin_with_fallbacks(
+        if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" },
+        &[
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/usr/bin/ffmpeg",
+        ],
+    )
+}
+
+/// Ensures generated MP3 reference audio fits inside `[min_sec, max_sec]` using `ffmpeg`:
+/// - Too short: pads trailing silence via `apad`.
+/// - Too long: trims trailing silence first; if still over, crops with fade-out (<=0.35s over)
+///   or gently speeds up with `atempo` (up to 1.35x) plus a hard `atrim` ceiling.
+/// Returns `Ok(Some((before_sec, after_sec)))` when the file was modified.
+pub(crate) fn fit_audio_to_duration_bounds(
+    audio_path: &Path,
+    min_sec: f64,
+    max_sec: f64,
+) -> Result<Option<(f64, f64)>, String> {
+    let Some(actual_sec) = probe_video_duration_sec(audio_path) else {
+        return Ok(None);
+    };
+    if actual_sec >= min_sec && actual_sec <= max_sec {
+        return Ok(None);
+    }
+    let Some(ffmpeg) = find_ffmpeg_bin() else {
+        return Ok(None);
+    };
+
+    let fit_tmp = audio_path.with_file_name(format!(
+        "{}_fit.mp3",
+        audio_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("voice")
+    ));
+    let trim_tmp = audio_path.with_file_name(format!(
+        "{}_trim.mp3",
+        audio_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("voice")
+    ));
+
+    let run_ffmpeg_filter = |src: &Path, dst: &Path, filter: &str| -> Result<bool, String> {
+        let out = std::process::Command::new(&ffmpeg)
+            .args(["-y", "-i"])
+            .arg(src)
+            .args(["-af", filter, "-c:a", "libmp3lame", "-q:a", "2"])
+            .arg(dst)
+            .output()
+            .map_err(|e| format!("ffmpeg 실행 실패: {}", e))?;
+        Ok(out.status.success() && dst.is_file())
+    };
+
+    let result = (|| -> Result<Option<(f64, f64)>, String> {
+        if actual_sec < min_sec {
+            let pad_target = (min_sec + 0.25).min(max_sec);
+            let filter = format!("apad=whole_dur={:.2}", pad_target);
+            if run_ffmpeg_filter(audio_path, &fit_tmp, &filter)? {
+                let after = probe_video_duration_sec(&fit_tmp).unwrap_or(pad_target);
+                std::fs::rename(&fit_tmp, audio_path)
+                    .map_err(|e| format!("보정 음성 파일 교체 실패: {}", e))?;
+                return Ok(Some((actual_sec, after)));
+            }
+            return Ok(None);
+        }
+
+        // First try stripping trailing silence without altering playback speed.
+        let mut work_src = audio_path;
+        let mut work_sec = actual_sec;
+        if run_ffmpeg_filter(
+            audio_path,
+            &trim_tmp,
+            "areverse,silenceremove=start_periods=1:start_silence=0.05:start_threshold=-40dB,areverse",
+        )? {
+            if let Some(trimmed_sec) = probe_video_duration_sec(&trim_tmp) {
+                if trimmed_sec >= min_sec && trimmed_sec <= max_sec {
+                    std::fs::rename(&trim_tmp, audio_path)
+                        .map_err(|e| format!("무음 제거 음성 교체 실패: {}", e))?;
+                    return Ok(Some((actual_sec, trimmed_sec)));
+                }
+                if trimmed_sec >= min_sec && trimmed_sec < actual_sec {
+                    work_src = &trim_tmp;
+                    work_sec = trimmed_sec;
+                }
+            }
+        }
+
+        let fade_st = (max_sec - 0.12).max(0.0);
+        let filter = if work_sec - max_sec <= 0.35 {
+            format!(
+                "atrim=0:{:.2},afade=t=out:st={:.2}:d=0.12",
+                max_sec, fade_st
+            )
+        } else {
+            let tempo = (work_sec / (max_sec - 0.08).max(min_sec)).clamp(1.02, 1.35);
+            format!(
+                "atempo={:.4},atrim=0:{:.2},afade=t=out:st={:.2}:d=0.12",
+                tempo, max_sec, fade_st
+            )
+        };
+        if run_ffmpeg_filter(work_src, &fit_tmp, &filter)? {
+            let after = probe_video_duration_sec(&fit_tmp).unwrap_or(max_sec);
+            std::fs::rename(&fit_tmp, audio_path)
+                .map_err(|e| format!("배속/크롭 음성 교체 실패: {}", e))?;
+            return Ok(Some((actual_sec, after)));
+        }
+        Ok(None)
+    })();
+
+    let _ = std::fs::remove_file(&fit_tmp);
+    let _ = std::fs::remove_file(&trim_tmp);
+    result
 }
 
 pub(crate) fn probe_video_duration_sec(path: &Path) -> Option<f64> {
@@ -2479,26 +2928,37 @@ pub async fn generate_shorts_videos(
                 scene_idx + 1
             ));
         }
-        let prompt = compose_kie_video_prompt(&scene, updated.with_audio);
+        let effective_audio_mode = resolve_scene_audio_mode(&scene, updated.with_audio);
+        let scene_with_audio = updated.with_audio && effective_audio_mode != "silent";
+        let prompt = compose_kie_video_prompt(&scene, scene_with_audio);
         let stamp = now_epoch_ms();
 
-        // Step A: Generate narration voice via Seed Audio 1.5 when narration exists
+        // Step A: Generate speech via Seed Audio 1.5 only for narration/dialogue scenes
         let mut ref_audio_url: Option<String> = None;
-        if updated.with_audio && !scene.narration.trim().is_empty() {
+        if matches!(effective_audio_mode, "narration" | "dialogue")
+            && !scene.narration.trim().is_empty()
+        {
+            let (min_aud, max_aud) = kie_model_audio_duration_bounds(&updated.model);
             on_progress(&format!(
-                "씬 {}/{} Seed Audio 1.5 음성 생성 중...",
+                "씬 {}/{} Seed Audio 1.5 {} 생성 중...",
                 step + 1,
-                total
+                total,
+                if effective_audio_mode == "dialogue" {
+                    "대사"
+                } else {
+                    "음성"
+                }
             ));
             let audio_file = project_dir.join(format!("scene_{:02}_{}_voice.mp3", scene_idx + 1, stamp));
-            let audio_target_dur = if updated.model == "wan/2-7-r2v" {
-                scene.duration_sec.clamp(2, 10)
+            let audio_target_dur = if (scene.duration_sec as f64) >= max_aud {
+                (max_aud - 0.8).floor().max(min_aud) as u32
             } else {
-                scene.duration_sec.clamp(2, 60)
+                scene.duration_sec.clamp(min_aud.ceil() as u32, max_aud.floor().max(min_aud) as u32)
             };
             let aud_payload = build_seed_audio_payload(
                 &scene.narration,
                 audio_target_dur,
+                effective_audio_mode,
                 &scene.audio_prompt,
                 &scene.visual_prompt,
                 &updated.style_direction,
@@ -2510,10 +2970,40 @@ pub async fn generate_shorts_videos(
             };
             match submit_and_poll_kie_video_task(&client, &api_key, &aud_payload, &audio_file, &aud_cb).await {
                 Ok((_task_id, aud_url)) => {
+                    let wire_preview = resolve_kie_video_model_id(
+                        &updated.model,
+                        scene.ref_image_path.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()),
+                        true,
+                    );
+                    let effective_max = if wire_preview == "ltx/2-5-fast-audio-to-video" {
+                        max_aud
+                    } else {
+                        max_aud.min((scene.duration_sec as f64).max(min_aud))
+                    };
+                    let af_clone = audio_file.clone();
+                    let fitted = tokio::task::spawn_blocking(move || {
+                        fit_audio_to_duration_bounds(&af_clone, min_aud, effective_max)
+                    })
+                    .await
+                    .map_err(|e| format!("음성 길이 보정 작업 오류: {}", e))?;
+
+                    let final_aud_url = if let Some((before_sec, after_sec)) = fitted? {
+                        on_progress(&format!(
+                            "씬 {}/{} 음성 길이 자동 보정 ({:.1}초 → {:.1}초) · 업로드 중...",
+                            step + 1,
+                            total,
+                            before_sec,
+                            after_sec
+                        ));
+                        upload_kie_reference_audio(&client, &api_key, &audio_file).await?
+                    } else {
+                        aud_url
+                    };
+
                     let sc = &mut updated.scenes[scene_idx];
                     sc.audio_path = Some(audio_file.to_string_lossy().to_string());
-                    sc.audio_url = Some(aud_url.clone());
-                    ref_audio_url = Some(aud_url);
+                    sc.audio_url = Some(final_aud_url.clone());
+                    ref_audio_url = Some(final_aud_url);
                 }
                 Err(err) => {
                     let sc = &mut updated.scenes[scene_idx];
@@ -2552,7 +3042,7 @@ pub async fn generate_shorts_videos(
             &prompt,
             &updated.aspect_ratio,
             scene.duration_sec.max(2),
-            updated.with_audio,
+            scene_with_audio,
             ref_url.as_deref(),
             ref_audio_url.as_deref(),
         );
@@ -2676,10 +3166,11 @@ pub fn export_shorts_project_to(
     );
     for (i, sc) in project.scenes.iter().enumerate() {
         script_doc.push_str(&format!(
-            "\n--- 씬 {} ({}, {}초) ---\n자막: {}\n내레이션: {}\n{}카메라: {}\n프롬프트: {}\n",
+            "\n--- 씬 {} ({}, {}초, 오디오: {}) ---\n자막: {}\n내레이션/대사: {}\n{}카메라: {}\n프롬프트: {}\n",
             i + 1,
             sc.role,
             sc.duration_sec,
+            if sc.audio_mode.trim().is_empty() { "auto" } else { sc.audio_mode.trim() },
             sc.on_screen_text,
             sc.narration,
             if sc.audio_prompt.trim().is_empty() {
@@ -2781,7 +3272,7 @@ mod tests {
     #[test]
     fn build_kie_video_payload_covers_models_and_refs() {
         // Seed Audio 1.5 TTS payload (default/neutral)
-        let aud = build_seed_audio_payload("안녕하세요 \"반갑습니다\"", 8, "", "", "", "");
+        let aud = build_seed_audio_payload("안녕하세요 \"반갑습니다\"", 8, "narration", "", "", "", "");
         assert_eq!(aud["model"], "bytedance/seed-audio-1-5-text-to-audio");
         assert_eq!(aud["input"]["output_format"], "mp3");
         let aud_prompt = aud["input"]["prompt"].as_str().unwrap();
@@ -2795,6 +3286,7 @@ mod tests {
         let aud_custom = build_seed_audio_payload(
             "조용히 들어보세요.",
             10,
+            "narration",
             "Voice: Korean male narrator in his 40s, gravelly whispered tone, slow pace; Background: distant rain on glass, low volume",
             "",
             "",
@@ -2809,6 +3301,7 @@ mod tests {
         let aud_horror = build_seed_audio_payload(
             "다들 그냥 빈 집인 줄 알았습니다.",
             12,
+            "narration",
             "",
             "Vertical 9:16 first-person POV cinematic horror movie trailer shot, trembling flashlight in abandoned house hallway",
             "",
@@ -2820,11 +3313,36 @@ mod tests {
         assert!(horror_prompt.contains("No upbeat music"));
         assert!(horror_prompt.contains("00:01-00:11"));
 
+        // Seed Audio 1.5 multi-speaker dialogue format
+        let aud_dlg = build_seed_audio_payload(
+            "민수: 저기 소리 들렸어?\n지영: 잠깐, 문이 닫혔어.",
+            10,
+            "dialogue",
+            "Speakers: 민수=Korean male 20s tense whisper | 지영=Korean female 20s scared breathy; Background: dark abandoned hallway",
+            "",
+            "",
+            "",
+        );
+        let dlg_prompt = aud_dlg["input"]["prompt"].as_str().unwrap();
+        assert!(dlg_prompt.contains("민수: Korean male 20s tense whisper"));
+        assert!(dlg_prompt.contains("지영: Korean female 20s scared breathy"));
+        assert!(dlg_prompt.contains("dark abandoned hallway"));
+        assert!(dlg_prompt.contains("민수: \"저기 소리 들렸어?\""));
+        assert!(dlg_prompt.contains("지영: \"잠깐, 문이 닫혔어.\""));
+
         // Seed Audio 1.5 supports 30s+ timelines (no longer clamped at 20s)
-        let aud_30 = build_seed_audio_payload("긴 나레이션 테스트입니다.", 30, "", "", "", "");
+        let aud_30 = build_seed_audio_payload("긴 나레이션 테스트입니다.", 30, "narration", "", "", "", "");
         let p30 = aud_30["input"]["prompt"].as_str().unwrap();
         assert!(p30.contains("00:00-00:30"));
         assert!(p30.contains("00:01-00:29"));
+
+        // Per-model reference audio bounds
+        assert_eq!(kie_model_audio_duration_bounds("bytedance/seedance-2-fast"), (2.0, 14.8));
+        assert_eq!(kie_model_audio_duration_bounds("bytedance/seedance-2-5"), (2.0, 29.5));
+        assert_eq!(kie_model_audio_duration_bounds("wan/2-7-r2v"), (1.0, 9.8));
+        assert_eq!(kie_model_audio_duration_bounds("ltx/2-5-fast-audio-to-video"), (2.0, 19.8));
+        assert_eq!(kie_model_audio_duration_bounds("pixverse-v7/reference-to-video"), (3.0, 29.5));
+        assert_eq!(kie_model_audio_duration_bounds("happywan/video"), (2.0, 44.5));
 
         // Seedance 2.0 Fast clamps 30s -> 15s, Seedance 2.5 allows 30s
         let sd2_30 = build_kie_video_create_task_payload(
@@ -3140,6 +3658,14 @@ mod tests {
         assert!(prompt.contains("on_screen_text"));
         assert!(prompt.contains("narration"));
         assert!(prompt.contains("audio_prompt"));
+        assert!(prompt.contains("audio_mode"));
+        assert!(prompt.contains("sfx_only"));
+        assert!(prompt.contains("dialogue"));
+
+        let sfx_env = r#"{"status":"SUCCESS","response":"{\"title\":\"문 닫히는 공포\",\"scenes\":[{\"role\":\"hook\",\"duration_sec\":8,\"audio_mode\":\"sfx_only\",\"narration\":\"\",\"audio_prompt\":\"Soundscape: rusted metal door slamming shut, dust falling, low ominous rumble\",\"on_screen_text\":\"문을 열지 마\",\"visual_prompt\":\"Vertical 9:16 abandoned hallway\"}]}","stats":{}}"#;
+        let parsed_sfx = parse_shorts_plan_json(sfx_env, &req).unwrap();
+        assert_eq!(parsed_sfx.scenes[0].audio_mode, "sfx_only");
+        assert!(parsed_sfx.scenes[0].narration.is_empty());
     }
 
     #[test]
@@ -3174,6 +3700,29 @@ mod tests {
         assert!(horror_prompt.contains("hushed"));
         assert!(horror_prompt.contains("suspenseful"));
         assert!(!horror_prompt.contains("warm, calm"));
+
+        // Auto audio mode detection & non-narration prompt composition
+        let dlg_sc = ShortsScene {
+            audio_mode: "auto".to_string(),
+            narration: "민수: 저기 소리 들렸어?\n지영: 잠깐 멈춰.".to_string(),
+            ..sc.clone()
+        };
+        assert_eq!(resolve_scene_audio_mode(&dlg_sc, true), "dialogue");
+        let dlg_prompt = compose_kie_video_prompt(&dlg_sc, true);
+        assert!(dlg_prompt.contains("on-screen character dialogue"));
+        assert!(!dlg_prompt.contains("voiceover narration"));
+
+        let sfx_sc = ShortsScene {
+            audio_mode: "sfx_only".to_string(),
+            narration: String::new(),
+            audio_prompt: "Soundscape: heavy rain and distant thunder".to_string(),
+            ..sc.clone()
+        };
+        assert_eq!(resolve_scene_audio_mode(&sfx_sc, true), "sfx_only");
+        let sfx_prompt = compose_kie_video_prompt(&sfx_sc, true);
+        assert!(sfx_prompt.contains("heavy rain and distant thunder"));
+        assert!(sfx_prompt.contains("No spoken voiceover or narration"));
+        assert_eq!(resolve_scene_audio_mode(&sfx_sc, false), "silent");
 
         let cfg = RemotionEditorConfig {
             hook_style: "banner".to_string(),
@@ -3218,5 +3767,60 @@ mod tests {
         let sc_json = serde_json::to_string(&sc_pro).unwrap();
         let sc_round: ShortsScene = serde_json::from_str(&sc_json).unwrap();
         assert_eq!(sc_round, sc_pro);
+    }
+
+    #[test]
+    fn fit_audio_to_duration_bounds_trims_and_pads_mp3() {
+        let Some(ffmpeg) = find_ffmpeg_bin() else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("bp_audio_fit_test_{}", now_epoch_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let long_mp3 = dir.join("long.mp3");
+        let gen_long = std::process::Command::new(&ffmpeg)
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=16",
+                "-c:a",
+                "libmp3lame",
+                "-q:a",
+                "2",
+            ])
+            .arg(&long_mp3)
+            .output()
+            .unwrap();
+        assert!(gen_long.status.success());
+        let fit_long = fit_audio_to_duration_bounds(&long_mp3, 2.0, 14.8).unwrap();
+        assert!(fit_long.is_some());
+        let new_long = probe_video_duration_sec(&long_mp3).unwrap();
+        assert!(new_long <= 14.9 && new_long >= 2.0, "expected <= 14.9s, got {}", new_long);
+
+        let short_mp3 = dir.join("short.mp3");
+        let gen_short = std::process::Command::new(&ffmpeg)
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "libmp3lame",
+                "-q:a",
+                "2",
+            ])
+            .arg(&short_mp3)
+            .output()
+            .unwrap();
+        assert!(gen_short.status.success());
+        let fit_short = fit_audio_to_duration_bounds(&short_mp3, 2.0, 14.8).unwrap();
+        assert!(fit_short.is_some());
+        let new_short = probe_video_duration_sec(&short_mp3).unwrap();
+        assert!(new_short >= 2.0, "expected >= 2.0s, got {}", new_short);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

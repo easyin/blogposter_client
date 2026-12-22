@@ -212,6 +212,68 @@ function getSelectableBrowserProfiles(businessId, platformId = null) {
   ];
 }
 
+const CHANNEL_PROFILE_PLATFORMS = {
+  blog: ["naver", "tistory"],
+  cardnews: ["instagram", "facebook", "threads"],
+  shorts: ["youtube", "tiktok", "instagram", "threads", "naver_tv"],
+  motion: ["youtube", "tiktok", "instagram", "threads", "naver_tv"],
+};
+
+function getSelectableBrowserProfilesForChannel(businessId, channel) {
+  const cleanBiz = String(businessId || "").trim();
+  const biz = cleanBiz ? state.businesses.find((b) => b.id === cleanBiz) : null;
+  const defLabel = biz ? `${biz.name} 기본 프로필` : "공용 기본 프로필";
+  const allowed = CHANNEL_PROFILE_PLATFORMS[channel] || [];
+  const allExtras = cleanBiz
+    ? biz?.extra_profiles || []
+    : Array.isArray(state.defaultExtraProfiles)
+      ? state.defaultExtraProfiles
+      : [];
+  const filtered = allowed.length
+    ? allExtras.filter((ep) => {
+        const pp = String(ep.platform || "all").trim().toLowerCase();
+        return pp === "all" || allowed.includes(pp);
+      })
+    : allExtras;
+  return [
+    {
+      id: "",
+      isDefault: true,
+      platform: "all",
+      label: defLabel,
+      displayLabel: `${defLabel} (기본)`,
+      note: "",
+    },
+    ...filtered.map((ep) => {
+      const scope =
+        ep.platform === "all"
+          ? "범용"
+          : ALL_UPLOAD_PLATFORMS.find((x) => x.id === ep.platform)?.short || ep.platform;
+      return {
+        id: ep.id,
+        isDefault: false,
+        platform: ep.platform || "all",
+        label: ep.label,
+        displayLabel: ep.account ? `${ep.label} (${ep.account})` : `${ep.label} [${scope}]`,
+        note: ep.note || "",
+        account: ep.account || null,
+      };
+    }),
+  ];
+}
+
+function getDefaultBrowserProfileForChannel(businessId, channel, platformId = null) {
+  const cleanBiz = String(businessId || "").trim();
+  if (!cleanBiz) return "";
+  const biz = state.businesses.find((b) => b.id === cleanBiz);
+  const rawId = String(biz?.default_profiles?.[channel] || "").trim();
+  if (!rawId) return "";
+  const candidates = platformId
+    ? getSelectableBrowserProfiles(cleanBiz, platformId)
+    : getSelectableBrowserProfilesForChannel(cleanBiz, channel);
+  return candidates.some((p) => p.id === rawId) ? rawId : "";
+}
+
 function loadInitialProfileMap(perProfileKey, legacyLoader) {
   const map = loadJsonStorage(perProfileKey, null);
   if (map && typeof map === "object" && !Array.isArray(map)) {
@@ -436,6 +498,10 @@ const els = {
   bizExtraProfileLabel: document.getElementById("biz-extra-profile-label"),
   bizExtraProfileNote: document.getElementById("biz-extra-profile-note"),
   bizAddExtraProfileBtn: document.getElementById("biz-add-extra-profile-btn"),
+  bizDefaultProfBlog: document.getElementById("biz-default-prof-blog"),
+  bizDefaultProfCardnews: document.getElementById("biz-default-prof-cardnews"),
+  bizDefaultProfShorts: document.getElementById("biz-default-prof-shorts"),
+  bizDefaultProfMotion: document.getElementById("biz-default-prof-motion"),
   bizDefaultPresetSelect: document.getElementById("biz-default-preset-select"),
   bizPresetsList: document.getElementById("biz-presets-list"),
   bizNewPresetName: document.getElementById("biz-new-preset-name"),
@@ -1652,15 +1718,26 @@ function syncActiveProfileState(businessId) {
 async function refreshActiveBrowserProfileInfo() {
   const biz = getSelectedBusiness();
   const bizId = state.selectedBusinessId || null;
+  const blogProfId = getDefaultBrowserProfileForChannel(bizId, "blog") || null;
+  const blogProf = blogProfId
+    ? (biz?.extra_profiles || []).find((ep) => ep.id === blogProfId) || null
+    : null;
   if (els.activeBrowserProfilePill) {
     setPillState(
       els.activeBrowserProfilePill,
       biz ? "accent" : "neutral",
-      biz ? `프로필: ${biz.name}` : "프로필: 미지정 (기본)"
+      biz
+        ? blogProf
+          ? `프로필: ${biz.name} · ${blogProf.label}`
+          : `프로필: ${biz.name}`
+        : "프로필: 미지정 (기본)"
     );
   }
   try {
-    const info = await invoke("get_browser_profile_info", { businessId: bizId });
+    const info = await invoke("get_browser_profile_info", {
+      businessId: bizId,
+      profileId: blogProfId,
+    });
     if (els.profileDirText && info?.profile_dir) {
       els.profileDirText.textContent = info.profile_dir;
     }
@@ -1678,11 +1755,56 @@ function getTargetPref(key) {
       presetId: typeof existing.presetId === "string" ? existing.presetId : "",
     };
   }
+  const blogProfId = getDefaultBrowserProfileForChannel(state.selectedBusinessId, "blog");
+  if (blogProfId) {
+    const biz = getSelectedBusiness();
+    const ep = (biz?.extra_profiles || []).find((p) => p.id === blogProfId);
+    const defaultKey =
+      ep && ep.platform === "tistory"
+        ? `tistory:profile:${blogProfId}:auto`
+        : `naver:profile:${blogProfId}`;
+    return {
+      checked: key === defaultKey,
+      category: "",
+      presetId: "",
+    };
+  }
   return {
     checked: key === "naver:default",
     category: "",
     presetId: "",
   };
+}
+
+function applyBlogDefaultProfilePref(bizId, prevProfId, nextProfId) {
+  const key = getProfileKey(bizId);
+  if (!state.targetPrefsByProfile[key] || typeof state.targetPrefsByProfile[key] !== "object") {
+    state.targetPrefsByProfile[key] = {};
+  }
+  const prefs = state.targetPrefsByProfile[key];
+  const biz = state.businesses.find((b) => b.id === bizId);
+  const keyForProf = (pid) => {
+    if (!pid) return "naver:default";
+    const ep = (biz?.extra_profiles || []).find((p) => p.id === pid);
+    return ep && ep.platform === "tistory"
+      ? `tistory:profile:${pid}:auto`
+      : `naver:profile:${pid}`;
+  };
+  const oldKey = keyForProf(prevProfId);
+  const newKey = keyForProf(nextProfId);
+  if (oldKey !== newKey && prefs[oldKey]) {
+    prefs[oldKey] = { ...prefs[oldKey], checked: false };
+  }
+  prefs[newKey] = {
+    ...(prefs[newKey] || { category: "", presetId: "" }),
+    checked: true,
+  };
+  if (getProfileKey(state.selectedBusinessId) === key) {
+    state.targetPrefs = prefs;
+    persistTargetPrefs();
+  } else {
+    localStorage.setItem(STORAGE_KEYS.targetPrefsByProfile, JSON.stringify(state.targetPrefsByProfile));
+  }
 }
 
 function updateTargetPref(key, patch) {
@@ -4716,6 +4838,7 @@ function resetBusinessForm() {
   renderBusinessList();
   renderEditingBusinessImages();
   renderBusinessProfileSection();
+  renderBusinessDefaultProfilesSection(null);
   renderBusinessPresetsSection();
 }
 
@@ -4741,6 +4864,7 @@ function selectBusinessForEdit(id) {
   renderBusinessList();
   renderEditingBusinessImages();
   renderBusinessProfileSection();
+  renderBusinessDefaultProfilesSection(found);
   renderBusinessPresetsSection(found.default_preset_id || "");
 
   const paths = state.editingBusinessImages.map((i) => i.path);
@@ -4749,6 +4873,39 @@ function selectBusinessForEdit(id) {
       renderEditingBusinessImages();
     }
   });
+}
+
+function renderBusinessDefaultProfilesSection(bizOverride = undefined) {
+  const bizId = state.editingBusinessId;
+  const hasSavedBiz = Boolean(bizId);
+  const biz =
+    bizOverride !== undefined
+      ? bizOverride
+      : hasSavedBiz
+        ? state.businesses.find((b) => b.id === bizId) || null
+        : null;
+  const map = [
+    ["blog", els.bizDefaultProfBlog],
+    ["cardnews", els.bizDefaultProfCardnews],
+    ["shorts", els.bizDefaultProfShorts],
+    ["motion", els.bizDefaultProfMotion],
+  ];
+  for (const [ch, sel] of map) {
+    if (!sel) continue;
+    const prevVal = bizOverride !== undefined ? biz?.default_profiles?.[ch] || "" : sel.value || biz?.default_profiles?.[ch] || "";
+    sel.disabled = !hasSavedBiz;
+    sel.innerHTML = "";
+    const opts = hasSavedBiz
+      ? getSelectableBrowserProfilesForChannel(bizId, ch)
+      : [{ id: "", displayLabel: "업체 저장 후 선택 가능" }];
+    for (const pr of opts) {
+      const opt = document.createElement("option");
+      opt.value = pr.id;
+      opt.textContent = pr.displayLabel;
+      sel.appendChild(opt);
+    }
+    sel.value = hasSavedBiz && opts.some((o) => o.id === prevVal) ? prevVal : "";
+  }
 }
 
 async function renderBusinessProfileSection() {
@@ -4936,6 +5093,7 @@ async function renderBusinessProfileSection() {
     card.appendChild(platWrap);
     board.appendChild(card);
   }
+  renderBusinessDefaultProfilesSection();
 }
 
 function renderBusinessPresetsSection(selectedDefaultId = undefined) {
@@ -5080,20 +5238,39 @@ async function saveBusinessForm() {
     })),
     default_preset_id: els.bizDefaultPresetSelect?.value.trim() || null,
     extra_profiles: existing?.extra_profiles || [],
+    default_profiles: {
+      blog: els.bizDefaultProfBlog?.value.trim() || null,
+      cardnews: els.bizDefaultProfCardnews?.value.trim() || null,
+      shorts: els.bizDefaultProfShorts?.value.trim() || null,
+      motion: els.bizDefaultProfMotion?.value.trim() || null,
+    },
     created_at: existing?.created_at || now,
     updated_at: now,
   };
 
+  const prevBlogProf = existing?.default_profiles?.blog || "";
   els.bizSaveBtn.disabled = true;
   try {
     const saved = await invoke("upsert_business", { profile });
     const rest = state.businesses.filter((b) => b.id !== saved.id);
     state.businesses = [saved, ...rest];
+    const nextBlogProf = saved.default_profiles?.blog || "";
+    if (prevBlogProf !== nextBlogProf) {
+      applyBlogDefaultProfilePref(saved.id, prevBlogProf, nextBlogProf);
+    }
     if (!state.selectedBusinessId) {
       setSelectedBusinessId(saved.id);
     } else {
       syncBusinessSelectors();
+      if (state.selectedBusinessId === saved.id) {
+        void refreshActiveBrowserProfileInfo();
+        renderPlatformList();
+        syncSelectionUi();
+      }
     }
+    window.CardNewsStudio?.onSharedStateChanged?.();
+    window.ShortsStudio?.onSharedStateChanged?.();
+    window.MotionStudio?.onSharedStateChanged?.();
     selectBusinessForEdit(saved.id);
     setBusinessDirty(false);
     showToast(`'${saved.name}' 업체정보가 저장되었습니다.`);
@@ -7506,6 +7683,12 @@ els.bizSaveBtn?.addEventListener("click", saveBusinessForm);
 els.bizDeleteBtn?.addEventListener("click", handleDeleteBusinessClick);
 els.bizPickImagesBtn?.addEventListener("click", pickAndImportBusinessImages);
 els.bizDefaultPresetSelect?.addEventListener("change", () => setBusinessDirty(true));
+[
+  els.bizDefaultProfBlog,
+  els.bizDefaultProfCardnews,
+  els.bizDefaultProfShorts,
+  els.bizDefaultProfMotion,
+].forEach((sel) => sel?.addEventListener("change", () => setBusinessDirty(true)));
 els.bizOpenNaverLoginBtn?.addEventListener("click", () => {
   if (state.editingBusinessId) void triggerPlatformLogin("naver", state.editingBusinessId);
 });
@@ -7777,6 +7960,10 @@ window.BlogPosterBridge = {
     getExtraProfilesFor(businessId || null, platformId),
   getSelectableBrowserProfiles: (businessId, platformId = null) =>
     getSelectableBrowserProfiles(businessId || null, platformId),
+  getSelectableBrowserProfilesForChannel: (businessId, channel) =>
+    getSelectableBrowserProfilesForChannel(businessId || null, channel),
+  getDefaultBrowserProfileForChannel: (businessId, channel, platformId = null) =>
+    getDefaultBrowserProfileForChannel(businessId || null, channel, platformId),
   addExtraBrowserProfile: (businessId, platformId, label, note = "") =>
     addExtraProfile(businessId || null, platformId || "all", label, note),
   openBrowserProfileManager(businessId = null) {

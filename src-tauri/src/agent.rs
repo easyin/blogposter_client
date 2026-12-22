@@ -7382,6 +7382,7 @@ async fn dispatch_agent_tool(
                         images: Vec::new(),
                         default_preset_id: None,
                         extra_profiles: Vec::new(),
+                        default_profiles: Default::default(),
                         created_at: now_b,
                         updated_at: now_b,
                     }

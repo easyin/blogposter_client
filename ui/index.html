@@ -822,6 +822,31 @@
                       <button id="biz-add-extra-profile-btn" type="button" class="btn btn-primary btn-sm">+ 프로필 추가</button>
                     </div>
                   </div>
+
+                  <div class="biz-channel-profiles-wrap">
+                    <div class="biz-extra-profiles-head">
+                      <strong>채널별 기본 브라우저 프로필 미리 설정</strong>
+                      <span class="hint">각 스튜디오(블로그·카드뉴스·영상·모션그래픽)에서 이 업체를 선택하면 지정된 브라우저 프로필이 자동으로 적용됩니다.</span>
+                    </div>
+                    <div class="biz-channel-profiles-grid">
+                      <div class="field">
+                        <label for="biz-default-prof-blog">블로그</label>
+                        <select id="biz-default-prof-blog" aria-label="블로그 기본 브라우저 프로필"></select>
+                      </div>
+                      <div class="field">
+                        <label for="biz-default-prof-cardnews">카드뉴스</label>
+                        <select id="biz-default-prof-cardnews" aria-label="카드뉴스 기본 브라우저 프로필"></select>
+                      </div>
+                      <div class="field">
+                        <label for="biz-default-prof-shorts">영상 (쇼츠)</label>
+                        <select id="biz-default-prof-shorts" aria-label="영상 기본 브라우저 프로필"></select>
+                      </div>
+                      <div class="field">
+                        <label for="biz-default-prof-motion">모션그래픽</label>
+                        <select id="biz-default-prof-motion" aria-label="모션그래픽 기본 브라우저 프로필"></select>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="biz-subpanel">
@@ -2081,6 +2106,8 @@
                   <p id="motion-studio-meta" class="hint"></p>
                 </div>
                 <div class="row-actions">
+                  <select id="motion-browser-profile-select" class="upload-target-profile-select" aria-label="모션그래픽 브라우저 프로필" title="모션그래픽에 사용할 브라우저 프로필"></select>
+                  <button id="motion-open-chrome-btn" type="button" class="btn btn-ghost btn-sm" title="선택한 브라우저 프로필로 Chrome 열기">Chrome 열기</button>
                   <button id="motion-render-btn" type="button" class="btn btn-primary btn-sm">✦ 리모션 MP4 렌더링 (0원)</button>
                   <button id="motion-export-btn" type="button" class="btn btn-secondary btn-sm">MP4 내보내기</button>
                   <button id="motion-open-folder-btn" type="button" class="btn btn-ghost btn-sm">폴더 열기</button>

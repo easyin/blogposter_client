@@ -1810,6 +1810,83 @@ pub(crate) async fn upload_kie_reference_image(
         })
 }
 
+pub(crate) async fn upload_kie_reference_audio(
+    client: &reqwest::Client,
+    api_key: &str,
+    audio_path: &Path,
+) -> Result<String, String> {
+    let mp3_bytes = std::fs::read(audio_path)
+        .map_err(|e| format!("음성 파일을 읽지 못했습니다: {}", e))?;
+    if mp3_bytes.is_empty() {
+        return Err("음성 파일이 비어 있습니다.".to_string());
+    }
+    let data_url = format!("data:audio/mpeg;base64,{}", encode_base64(&mp3_bytes));
+    let upload_url = format!("{}/api/file-base64-upload", KIE_UPLOAD_BASE_URL);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seq = KIE_UPLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
+    let raw_stem = audio_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let safe_stem: String = raw_stem
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(24)
+        .collect();
+    let stem = if safe_stem.is_empty() {
+        "voice".to_string()
+    } else {
+        safe_stem
+    };
+    let file_name = format!("aud_{}_{}_{}.mp3", now_ms, seq, stem);
+    let payload = build_kie_upload_payload(&data_url, &file_name);
+
+    let resp = client
+        .post(&upload_url)
+        .bearer_auth(api_key)
+        .header("Content-Type", "application/json")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("NETWORK_ERROR|Kie.ai 보정 음성 업로드 실패.|{}", e))?;
+
+    let status = resp.status();
+    let body_text = resp.text().await.unwrap_or_default();
+    if status.as_u16() == 401 {
+        return Err("INVALID_API_KEY|Kie.ai API 키가 올바르지 않습니다. 설정에서 확인해 주세요.".to_string());
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "VIDEO_GEN_ERROR|Kie.ai 보정 음성 업로드 오류 (HTTP {}).|{}",
+            status.as_u16(),
+            body_text
+        ));
+    }
+
+    let json: Value = serde_json::from_str(&body_text).map_err(|e| {
+        format!(
+            "PARSE_ERROR|Kie.ai 음성 업로드 응답 JSON 파싱 실패.|{}: {}",
+            e, body_text
+        )
+    })?;
+
+    json.pointer("/data/downloadUrl")
+        .and_then(Value::as_str)
+        .or_else(|| json.pointer("/data/fileUrl").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!(
+                "PARSE_ERROR|Kie.ai 음성 업로드 응답에 downloadUrl이 없습니다.|{}",
+                body_text
+            )
+        })
+}
+
 async fn submit_and_poll_kie_task(
     client: &reqwest::Client,
     api_key: &str,

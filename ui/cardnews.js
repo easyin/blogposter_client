@@ -4033,6 +4033,7 @@
     if (!cnState.deck) return;
     cnState.deck.business_id = els.businessSelect.value || null;
     syncQualityBar();
+    renderSnsPublishUi();
     void renderPreview();
   });
   els.qualityManageBtn?.addEventListener("click", () => {
@@ -4253,6 +4254,7 @@
   ];
 
   let snsPublishBusy = false;
+  let lastAppliedSnsBizProfKey = "";
   let snsUploadTargets = [
     { id: "cn_t_1", enabled: true, platform: "instagram", profile_id: "", target_url: "", authText: "미확인", authCls: "pill-neutral" },
     { id: "cn_t_2", enabled: false, platform: "facebook", profile_id: "", target_url: "", authText: "미확인", authCls: "pill-neutral" },
@@ -4270,6 +4272,17 @@
     }
 
     const bizId = deck.business_id || els.businessSelect?.value || null;
+    const defaultProf = bridge.getDefaultBrowserProfileForChannel?.(bizId, "cardnews") || "";
+    const bizProfKey = `${bizId || ""}|${defaultProf}`;
+    if (bizProfKey !== lastAppliedSnsBizProfKey) {
+      lastAppliedSnsBizProfKey = bizProfKey;
+      for (const rowData of snsUploadTargets) {
+        rowData.profile_id =
+          bridge.getDefaultBrowserProfileForChannel?.(bizId, "cardnews", rowData.platform) || "";
+        rowData.authText = "미확인";
+        rowData.authCls = "pill-neutral";
+      }
+    }
     if (els.snsTargetsList) {
       els.snsTargetsList.innerHTML = "";
       for (const rowData of snsUploadTargets) {
@@ -4535,11 +4548,12 @@
   els.snsPublishBox?.querySelectorAll(".cn-sns-add-target-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const plat = btn.dataset.platform || "instagram";
+      const bizId = cnState.deck?.business_id || els.businessSelect?.value || null;
       snsUploadTargets.push({
         id: `cn_t_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         enabled: true,
         platform: plat,
-        profile_id: "",
+        profile_id: bridge.getDefaultBrowserProfileForChannel?.(bizId, "cardnews", plat) || "",
         target_url: "",
         authText: "미확인",
         authCls: "pill-neutral",

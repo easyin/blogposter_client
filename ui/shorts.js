@@ -230,6 +230,7 @@
           role: "hook",
           duration_sec: Math.min(60, Math.max(2, Number(durationSec) || 8)),
           narration: "",
+          audio_mode: "auto",
           audio_prompt: "",
           on_screen_text: "",
           camera_motion: "",
@@ -788,6 +789,7 @@
     publishBusy: false,
     videoUrlCache: new Map(),
     saveTimer: null,
+    lastAppliedBizProfKey: "",
     uploadTargets: [
       { id: "sh_t_1", enabled: true, platform: "youtube", profile_id: "", visibility: "public", authText: "미확인", authCls: "pill-neutral" },
       { id: "sh_t_2", enabled: false, platform: "tiktok", profile_id: "", visibility: "public", authText: "미확인", authCls: "pill-neutral" },
@@ -815,6 +817,17 @@
     }
 
     const bizId = proj.business_id || els.businessSelect?.value || null;
+    const defaultProf = bridge.getDefaultBrowserProfileForChannel?.(bizId, "shorts") || "";
+    const bizProfKey = `${bizId || ""}|${defaultProf}`;
+    if (bizProfKey !== sState.lastAppliedBizProfKey) {
+      sState.lastAppliedBizProfKey = bizProfKey;
+      for (const rowData of sState.uploadTargets) {
+        rowData.profile_id =
+          bridge.getDefaultBrowserProfileForChannel?.(bizId, "shorts", rowData.platform) || "";
+        rowData.authText = "미확인";
+        rowData.authCls = "pill-neutral";
+      }
+    }
     if (els.uploadTargetsList) {
       els.uploadTargetsList.innerHTML = "";
       for (const rowData of sState.uploadTargets) {
@@ -2311,13 +2324,22 @@
                 <textarea rows="2" class="shorts-sc-text" placeholder="영상에 함께 나오도록 유도할 짧은 한글 자막 (비워두면 자막 없음)"></textarea>
               </div>
               <div class="field">
-                <label>내레이션 (Seed Audio 1.5 음성 레퍼런스)</label>
-                <textarea rows="2" class="shorts-sc-narr" placeholder="내레이션 입력 시 Seed Audio 1.5로 음성 생성 후 영상에 레퍼런스로 전달"></textarea>
+                <div class="label-row">
+                  <label>대사 / 내레이션</label>
+                  <select class="shorts-sc-audio-mode" aria-label="오디오 모드">
+                    <option value="auto">자동 판단</option>
+                    <option value="narration">내레이션 (성우)</option>
+                    <option value="dialogue">대사 · 대화 (인물)</option>
+                    <option value="sfx_only">음성 없음 (효과음·배경음)</option>
+                    <option value="silent">무음</option>
+                  </select>
+                </div>
+                <textarea rows="2" class="shorts-sc-narr" placeholder="내레이션 또는 '화자: 대사' 줄바꿈 입력 (비워두면 효과음·배경음 전용)"></textarea>
               </div>
             </div>
             <div class="field">
-              <label>음성·사운드 연출 (Seed Audio 1.5 — 비워두면 영상 분위기 자동 반영)</label>
-              <textarea rows="2" class="shorts-sc-audio-prompt" placeholder="Voice: Korean narrator..., timbre, emotion, pace; Background: scene-matched ambient soundscape, low volume"></textarea>
+              <label>음성·사운드 연출 (영문 권장 · 비워두면 영상 분위기 자동 반영)</label>
+              <textarea rows="2" class="shorts-sc-audio-prompt" placeholder="Voice: ... / Speakers: A=... | B=... / Soundscape: ...; Background: ..."></textarea>
             </div>
             <div class="field">
               <label>Kie.ai 영상 프롬프트 (영문 권장)</label>
@@ -2335,6 +2357,7 @@
       `;
 
       const textEl = card.querySelector(".shorts-sc-text");
+      const audioModeEl = card.querySelector(".shorts-sc-audio-mode");
       const narrEl = card.querySelector(".shorts-sc-narr");
       const audioPromptEl = card.querySelector(".shorts-sc-audio-prompt");
       const promptEl = card.querySelector(".shorts-sc-prompt");
@@ -2345,8 +2368,24 @@
       const frameEmpty = card.querySelector(".shorts-first-frame-empty");
 
       textEl.value = sc.on_screen_text || "";
+      if (audioModeEl) audioModeEl.value = sc.audio_mode || "auto";
       narrEl.value = sc.narration || "";
       if (audioPromptEl) audioPromptEl.value = sc.audio_prompt || "";
+      const syncAudioModeUi = () => {
+        const m = audioModeEl?.value || "auto";
+        const noSpeech = m === "sfx_only" || m === "silent";
+        narrEl.disabled = noSpeech;
+        if (m === "dialogue") {
+          narrEl.placeholder = "예:\n민수: 저기 소리 들렸어?\n지영: 잠깐, 문이 닫혔어.";
+        } else if (m === "sfx_only") {
+          narrEl.placeholder = "음성 없음 — 효과음·배경음만 생성합니다.";
+        } else if (m === "silent") {
+          narrEl.placeholder = "무음으로 생성합니다.";
+        } else {
+          narrEl.placeholder = "내레이션 또는 '화자: 대사' 줄바꿈 입력 (비워두면 효과음·배경음 전용)";
+        }
+      };
+      syncAudioModeUi();
       promptEl.value = sc.visual_prompt || "";
       if (sc.image_guidance && guidanceEl) {
         guidanceEl.textContent = `필요한 이미지: ${sc.image_guidance}`;
@@ -2380,6 +2419,11 @@
 
       textEl.addEventListener("input", () => {
         sc.on_screen_text = textEl.value;
+        scheduleProjectAutoSave();
+      });
+      audioModeEl?.addEventListener("change", () => {
+        sc.audio_mode = audioModeEl.value || "auto";
+        syncAudioModeUi();
         scheduleProjectAutoSave();
       });
       narrEl.addEventListener("input", () => {
@@ -3311,11 +3355,12 @@
   els.videoPublishBox?.querySelectorAll(".shorts-add-target-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const plat = btn.dataset.platform || "youtube";
+      const bizId = sState.activeProject?.business_id || els.businessSelect?.value || null;
       sState.uploadTargets.push({
         id: `sh_t_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         enabled: true,
         platform: plat,
-        profile_id: "",
+        profile_id: bridge.getDefaultBrowserProfileForChannel?.(bizId, "shorts", plat) || "",
         visibility: "public",
         authText: "미확인",
         authCls: "pill-neutral",

@@ -601,6 +601,8 @@
 
     studioHeading: document.getElementById("motion-studio-heading"),
     studioMeta: document.getElementById("motion-studio-meta"),
+    browserProfileSelect: document.getElementById("motion-browser-profile-select"),
+    openChromeBtn: document.getElementById("motion-open-chrome-btn"),
     renderBtn: document.getElementById("motion-render-btn"),
     exportBtn: document.getElementById("motion-export-btn"),
     openFolderBtn: document.getElementById("motion-open-folder-btn"),
@@ -666,6 +668,7 @@
 
   const mState = {
     initialized: false,
+    lastAppliedBizProfKey: "",
     templates: pure.DEFAULT_MOTION_TEMPLATES,
     selectedTemplateId: "hero_reveal",
     projects: [],
@@ -949,6 +952,33 @@
     }
   }
 
+  function syncMotionBrowserProfileUi() {
+    const sel = els.browserProfileSelect;
+    if (!sel) return;
+    const bizId = mState.activeProject?.business_id || els.businessSelect?.value || null;
+    const profiles = bridge.getSelectableBrowserProfilesForChannel?.(bizId, "motion") || [
+      { id: "", displayLabel: "공용 기본 프로필 (기본)" },
+    ];
+    const defaultProf = bridge.getDefaultBrowserProfileForChannel?.(bizId, "motion") || "";
+    const bizProfKey = `${bizId || ""}|${defaultProf}`;
+    const prevVal = sel.value;
+    sel.innerHTML = "";
+    for (const pr of profiles) {
+      const opt = document.createElement("option");
+      opt.value = pr.id;
+      opt.textContent = pr.displayLabel;
+      sel.appendChild(opt);
+    }
+    if (bizProfKey !== mState.lastAppliedBizProfKey) {
+      mState.lastAppliedBizProfKey = bizProfKey;
+      sel.value = profiles.some((p) => p.id === defaultProf) ? defaultProf : "";
+    } else if (profiles.some((p) => p.id === prevVal)) {
+      sel.value = prevVal;
+    } else {
+      sel.value = profiles.some((p) => p.id === defaultProf) ? defaultProf : "";
+    }
+  }
+
   function selectProject(id) {
     const found = mState.projects.find((p) => p.id === id);
     if (!found) return;
@@ -980,6 +1010,7 @@
       }
     }
     renderSetupAssets();
+    syncMotionBrowserProfileUi();
     setStep("studio");
     renderSidebar();
   }
@@ -1904,6 +1935,7 @@
 
     els.modeLive?.classList.toggle("active", mState.previewMode === "live");
     els.modeRendered?.classList.toggle("active", mState.previewMode === "rendered");
+    syncMotionBrowserProfileUi();
     renderNeededImagesSection();
     renderScenesStrip();
     renderDynamicTemplateFields();
@@ -1985,7 +2017,24 @@
   els.imgProviderSelect?.addEventListener("change", () => {
     void loadMotionImageModels(els.imgProviderSelect.value);
   });
-  els.businessSelect?.addEventListener("change", renderSetupAssets);
+  els.businessSelect?.addEventListener("change", () => {
+    renderSetupAssets();
+    syncMotionBrowserProfileUi();
+  });
+  els.openChromeBtn?.addEventListener("click", async () => {
+    const bizId = mState.activeProject?.business_id || els.businessSelect?.value || null;
+    const profileId = els.browserProfileSelect?.value || null;
+    try {
+      const msg = await invoke("open_browser_profile_window", {
+        businessId: bizId,
+        profileId,
+        url: null,
+      });
+      showToast(msg || "선택한 브라우저 프로필로 Chrome 창을 열었습니다.");
+    } catch (err) {
+      presentParsedError(err, "Chrome 프로필 열기 실패");
+    }
+  });
   els.pickSrcImagesBtn?.addEventListener("click", async () => {
     try {
       const paths = await invoke("pick_images");
@@ -2337,11 +2386,13 @@
     async onActivate() {
       await initIfNeeded();
       syncBusinessSelect();
+      syncMotionBrowserProfileUi();
       renderSidebar();
     },
     onSharedStateChanged() {
       if (!mState.initialized) return;
       syncBusinessSelect();
+      syncMotionBrowserProfileUi();
       renderSidebar();
     },
     async openProject(id) {

@@ -45,6 +45,18 @@ pub fn is_valid_browser_profile_platform(plat: &str) -> bool {
     )
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ChannelDefaultProfiles {
+    #[serde(default)]
+    pub blog: Option<String>,
+    #[serde(default)]
+    pub cardnews: Option<String>,
+    #[serde(default)]
+    pub shorts: Option<String>,
+    #[serde(default)]
+    pub motion: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BusinessProfile {
     pub id: String,
@@ -59,6 +71,8 @@ pub struct BusinessProfile {
     pub default_preset_id: Option<String>,
     #[serde(default)]
     pub extra_profiles: Vec<ExtraBrowserProfile>,
+    #[serde(default)]
+    pub default_profiles: ChannelDefaultProfiles,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -178,6 +192,17 @@ pub fn upsert_business_in(
     }
     incoming.extra_profiles = cleaned_profiles;
 
+    let clean_def = |opt: Option<String>| {
+        opt.map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && seen_prof_ids.contains(s))
+    };
+    incoming.default_profiles = ChannelDefaultProfiles {
+        blog: clean_def(incoming.default_profiles.blog),
+        cardnews: clean_def(incoming.default_profiles.cardnews),
+        shorts: clean_def(incoming.default_profiles.shorts),
+        motion: clean_def(incoming.default_profiles.motion),
+    };
+
     let mut items = load_businesses_from(path)?;
     if let Some(existing) = items.iter_mut().find(|b| b.id == incoming.id) {
         existing.name = incoming.name;
@@ -186,6 +211,7 @@ pub fn upsert_business_in(
         existing.images = incoming.images;
         existing.default_preset_id = incoming.default_preset_id;
         existing.extra_profiles = incoming.extra_profiles;
+        existing.default_profiles = incoming.default_profiles;
         existing.updated_at = incoming.updated_at;
         incoming = existing.clone();
     } else {
@@ -341,6 +367,12 @@ mod tests {
                         accounts: HashMap::new(),
                     },
                 ],
+                default_profiles: ChannelDefaultProfiles {
+                    blog: Some(" acc_1 ".to_string()),
+                    cardnews: Some("acc_all".to_string()),
+                    shorts: Some("nonexistent_prof".to_string()),
+                    motion: Some("acc_all".to_string()),
+                },
                 created_at: 1000,
                 updated_at: 1000,
             },
@@ -356,6 +388,10 @@ mod tests {
         assert_eq!(created.extra_profiles[0].account.as_deref(), Some("sub_id"));
         assert_eq!(created.extra_profiles[1].id, "acc_all");
         assert_eq!(created.extra_profiles[1].platform, "all");
+        assert_eq!(created.default_profiles.blog.as_deref(), Some("acc_1"));
+        assert_eq!(created.default_profiles.cardnews.as_deref(), Some("acc_all"));
+        assert_eq!(created.default_profiles.shorts, None);
+        assert_eq!(created.default_profiles.motion.as_deref(), Some("acc_all"));
 
         let updated = upsert_business_in(
             &file,
@@ -367,6 +403,12 @@ mod tests {
                 images: vec![],
                 default_preset_id: Some("   ".to_string()),
                 extra_profiles: vec![],
+                default_profiles: ChannelDefaultProfiles {
+                    blog: Some("acc_1".to_string()),
+                    cardnews: None,
+                    shorts: None,
+                    motion: None,
+                },
                 created_at: 2000,
                 updated_at: 2000,
             },
@@ -376,14 +418,16 @@ mod tests {
         assert_eq!(updated.name, "연남동 로스터리");
         assert_eq!(updated.default_preset_id, None);
         assert!(updated.extra_profiles.is_empty());
+        assert_eq!(updated.default_profiles, ChannelDefaultProfiles::default());
 
-        // Legacy JSON without default_preset_id / extra_profiles should deserialize cleanly.
+        // Legacy JSON without default_preset_id / extra_profiles / default_profiles should deserialize cleanly.
         let legacy: BusinessProfile = serde_json::from_str(
             r#"{"id":"legacy","name":"구버전","created_at":1,"updated_at":1}"#,
         )
         .unwrap();
         assert_eq!(legacy.default_preset_id, None);
         assert!(legacy.extra_profiles.is_empty());
+        assert_eq!(legacy.default_profiles, ChannelDefaultProfiles::default());
 
         let remaining = delete_business_in(&file, &imgs_root, "biz-1").unwrap();
         assert!(remaining.is_empty());
