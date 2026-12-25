@@ -23,6 +23,9 @@
         <span id="onboarding-os-badge" class="pill pill-neutral">확인 중</span>
       </div>
 
+      <!-- AI CLI Engine Picker (select among installed CLIs) -->
+      <div id="onboarding-cli-picker" class="onboarding-cli-picker" role="group" aria-label="기반 AI CLI 선택"></div>
+
       <!-- Icon-First A → B → C Pipeline (Monochrome → Color) -->
       <div id="onboarding-checklist" class="env-pipeline" aria-label="환경 점검 단계">
         <!-- Step A: Google Chrome -->
@@ -66,7 +69,7 @@
             </svg>
             <span class="check-icon" aria-hidden="true"></span>
           </div>
-          <div class="env-node-label">Antigravity</div>
+          <div class="env-node-label" id="check-step-cli-label">AI CLI</div>
           <span class="check-step-badge env-node-status pill pill-loading">확인 중</span>
         </div>
 
@@ -90,7 +93,7 @@
             </svg>
             <span class="check-icon" aria-hidden="true"></span>
           </div>
-          <div class="env-node-label">Google 인증</div>
+          <div class="env-node-label" id="check-step-auth-label">계정 인증</div>
           <span class="check-step-badge env-node-status pill pill-loading">대기 중</span>
         </div>
       </div>
@@ -156,12 +159,12 @@
             </svg>
             <span class="rail-label">카드뉴스</span>
           </button>
-          <button id="nav-studio-shorts" type="button" class="rail-btn rail-nav-btn" title="쇼츠 영상 스튜디오 (Kie.ai 전용)" aria-label="쇼츠 영상">
+          <button id="nav-studio-shorts" type="button" class="rail-btn rail-nav-btn" title="영상 생성 스튜디오 (Kie.ai 전용)" aria-label="영상 생성">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="6" y="2.5" width="12" height="19" rx="3"/>
               <polygon points="10.5 9 15.5 12 10.5 15 10.5 9"/>
             </svg>
-            <span class="rail-label">쇼츠 영상</span>
+            <span class="rail-label">영상 생성</span>
           </button>
           <button id="nav-studio-motion" type="button" class="rail-btn rail-nav-btn" title="리모션 모션그래픽 스튜디오 (렌더링 비용 0원)" aria-label="모션그래픽">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -307,17 +310,17 @@
         <div id="shorts-sidebar-pane" class="sidebar-pane hidden">
           <div class="sidebar-head" data-tauri-drag-region>
             <div class="sidebar-title-wrap" data-tauri-drag-region>
-              <h2 data-tauri-drag-region>쇼츠 영상</h2>
+              <h2 data-tauri-drag-region>영상 생성</h2>
               <span id="shorts-projects-count" class="count-badge">0</span>
             </div>
           </div>
 
-          <button id="shorts-new-project-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 쇼츠 영상 만들기" aria-label="새 쇼츠 만들기">
+          <button id="shorts-new-project-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 영상 프로젝트 만들기" aria-label="새 영상 만들기">
             <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
               <line x1="12" y1="5" x2="12" y2="19"/>
               <line x1="5" y1="12" x2="19" y2="12"/>
             </svg>
-            <span>새 쇼츠 만들기</span>
+            <span>새 영상 만들기</span>
           </button>
 
           <div class="sidebar-search">
@@ -325,7 +328,7 @@
               <circle cx="11" cy="11" r="8"/>
               <line x1="21" y1="21" x2="16.65" y2="16.65"/>
             </svg>
-            <input id="shorts-search-input" type="text" placeholder="제목·주제·모델 검색..." aria-label="저장된 쇼츠 검색" />
+            <input id="shorts-search-input" type="text" placeholder="제목·주제·모델 검색..." aria-label="저장된 영상 프로젝트 검색" />
           </div>
 
           <div id="shorts-projects-list" class="posts-list"></div>
@@ -366,21 +369,24 @@
             <span id="topbar-section-title" class="topbar-section-title" data-tauri-drag-region>블로그 스튜디오</span>
           </div>
           <div class="topbar-center" data-tauri-drag-region>
+            <div class="model-chip model-chip-select" id="topbar-ai-cli-pill" title="기반 AI CLI 프로그램 선택 (Antigravity · Gemini CLI · Claude CLI · GPT CLI)">
+              <span class="model-chip-spark" aria-hidden="true">⚡</span>
+              <select id="topbar-ai-cli-select" class="topbar-model-select" aria-label="기반 AI CLI 선택">
+                <option value="antigravity">Antigravity</option>
+                <option value="gemini">Gemini CLI</option>
+                <option value="claude">Claude CLI</option>
+                <option value="gpt">GPT CLI</option>
+              </select>
+            </div>
             <div class="model-chip model-chip-select" id="topbar-model-pill" title="글·기획 AI 모델 (블로그·카드뉴스 공통 적용)">
               <span class="model-chip-spark" aria-hidden="true">✦</span>
               <select id="topbar-model-select" class="topbar-model-select" aria-label="글·기획 AI 모델 선택">
                 <option value="">기본 모델 (자동)</option>
-                <option value="gemini-helium-low">gemini-helium-low (추천)</option>
-                <option value="gemini-helium-medium">gemini-helium-medium</option>
-                <option value="gemini-4-carbon-low">gemini-4-carbon-low (균형)</option>
-                <option value="gemini-4-neon-low">gemini-4-neon-low (고품질)</option>
-                <option value="claude-sonnet-5-5-low">claude-sonnet-5-5-low</option>
-                <option value="gemini-4-hydrogen-low">gemini-4-hydrogen-low</option>
               </select>
             </div>
             <button type="button" class="model-chip model-chip-btn" id="topbar-image-pill" title="이미지 생성 플랫폼 및 API 설정">
               <span class="model-chip-spark" aria-hidden="true">🖼</span>
-              <span id="topbar-image-label">Antigravity CLI</span>
+              <span id="topbar-image-label">이미지 API 미설정</span>
             </button>
           </div>
           <div class="topbar-right" data-tauri-drag-region>
@@ -405,15 +411,15 @@
                 <span class="cn-step-num">1</span>
                 <span>기획 · 작성 설정</span>
               </button>
-              <button id="blog-step-tab-targets" type="button" class="cn-step-tab" data-open-step="1" role="tab" aria-selected="false">
+              <button id="blog-step-tab-editor" type="button" class="cn-step-tab" data-open-step="1" role="tab" aria-selected="false">
                 <span class="cn-step-num">2</span>
-                <span>발행 블로그 · 방식</span>
-                <span id="blog-step-targets-badge" class="pill pill-neutral hidden">0곳</span>
-              </button>
-              <button id="blog-step-tab-editor" type="button" class="cn-step-tab" data-open-step="2" role="tab" aria-selected="false">
-                <span class="cn-step-num">3</span>
-                <span>글 편집 · 발행</span>
+                <span>글 생성 · 편집</span>
                 <span id="blog-step-editor-badge" class="pill pill-neutral hidden">작성됨</span>
+              </button>
+              <button id="blog-step-tab-targets" type="button" class="cn-step-tab" data-open-step="2" role="tab" aria-selected="false">
+                <span class="cn-step-num">3</span>
+                <span>블로그 업로드</span>
+                <span id="blog-step-targets-badge" class="pill pill-neutral hidden">0곳</span>
               </button>
             </div>
 
@@ -422,7 +428,6 @@
               <select id="image-provider-select" class="cn-engine-select" aria-label="이미지 생성 플랫폼 선택">
                 <option value="deapi">deAPI (설정에서 API 키 필요)</option>
                 <option value="kie">Kie.ai (설정에서 API 키 필요)</option>
-                <option value="antigravity">Antigravity CLI (내장)</option>
                 <option value="web">웹 이미지 검색 (Bing/Wikimedia)</option>
               </select>
               <div id="image-model-row" class="blog-engine-model-wrap">
@@ -433,6 +438,29 @@
                 <span id="image-price-text" class="image-price-badge">단가 확인 중...</span>
                 <span id="image-price-note" class="image-price-note"></span>
               </div>
+            </div>
+
+            <div id="progress-panel" class="progress-panel" data-state="idle">
+              <div class="progress-meta-row">
+                <span id="progress-stage" class="progress-label">대기 중 — 글을 생성한 뒤 3단계에서 블로그에 업로드할 수 있습니다.</span>
+                <div class="progress-right">
+                  <span id="progress-pct" class="progress-pct">0%</span>
+                  <button id="cancel-btn" type="button" class="btn btn-danger-soft btn-sm hidden">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <rect x="6" y="6" width="12" height="12" rx="2"/>
+                    </svg>
+                    <span id="cancel-btn-label">중단</span>
+                  </button>
+                  <button id="toggle-log-btn" type="button" class="btn btn-ghost btn-sm" aria-expanded="false">로그 보기</button>
+                </div>
+              </div>
+              <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div id="progress-fill" class="progress-fill"></div>
+              </div>
+              <div id="result-banner" class="result-banner hidden">
+                <div id="result-list" class="result-list"></div>
+              </div>
+              <div id="progress-log" class="log-box hidden">진행 상태가 여기에 표시됩니다.</div>
             </div>
 
             <!-- STEP 0: Setup (Topic, Business, Prompt/Tone, Images) -->
@@ -548,114 +576,20 @@
               <p id="error-step-topic" class="funnel-error hidden" role="status"></p>
 
               <div class="cn-action-row">
-                <button id="next-step-topic-btn" type="button" class="btn btn-primary btn-lg">다음: 발행 블로그 · 방식 →</button>
-                <button id="blog-setup-generate-btn" type="button" class="btn btn-secondary btn-lg">글만 바로 생성</button>
+                <button id="next-step-topic-btn" type="button" class="btn btn-primary btn-lg">다음: 글 생성 · 편집 →</button>
+                <button id="blog-setup-generate-btn" type="button" class="btn btn-secondary btn-lg">글 바로 생성</button>
               </div>
             </section>
 
-            <!-- STEP 1: Target Platforms, Blogs & Publish Options -->
-            <section id="blog-step-targets" class="cn-card hidden" data-flip-item>
-              <div class="cn-card-head">
-                <div>
-                  <h2 class="cn-card-title">발행 블로그 및 공개 설정</h2>
-                  <p class="hint">포스팅할 블로그 계정과 발행 방식을 선택하세요.</p>
-                </div>
-                <div class="row-actions">
-                  <span id="active-browser-profile-pill" class="pill pill-neutral" title="현재 선택된 업체에 연결된 전용 Chrome 프로필">프로필: 미지정 (기본)</span>
-                  <button id="check-all-login-btn" type="button" class="btn btn-secondary btn-sm">전체 로그인 확인</button>
-                </div>
-              </div>
-
-              <div id="platform-accounts-list" class="platform-list"></div>
-
-              <details class="profile-disclosure">
-                <summary>전용 Chrome 프로필 경로 및 로그인 안내</summary>
-                <div class="profile-disclosure-body">
-                  <div class="path-box" id="profile-dir-text">확인 중...</div>
-                  <p class="hint">
-                    플랫폼별로 최초 1회 전용 Chrome에서 <strong>로그인 상태 유지</strong>를 체크해 로그인한 뒤 확인을 누르면 계정과 블로그 목록이 불러와집니다.
-                  </p>
-                </div>
-              </details>
-
-              <div class="cn-controls-grid cn-controls-essential">
-                <div class="field">
-                  <label>발행 방식</label>
-                  <div class="seg-group">
-                    <label class="seg-pill"><input type="radio" name="pub-mode" value="draft" checked /> <span>임시저장</span></label>
-                    <label class="seg-pill"><input type="radio" name="pub-mode" value="publish" /> <span>바로 발행</span></label>
-                  </div>
-                </div>
-                <div id="publish-extra" class="field hidden">
-                  <label>공개 설정</label>
-                  <div class="seg-group">
-                    <label class="seg-pill"><input type="radio" name="visibility" value="public" checked /> <span>전체</span></label>
-                    <label class="seg-pill naver-only-vis"><input type="radio" name="visibility" value="buddy" /> <span>이웃</span></label>
-                    <label class="seg-pill naver-only-vis"><input type="radio" name="visibility" value="mutual_buddy" /> <span>서로이웃</span></label>
-                    <label class="seg-pill"><input type="radio" name="visibility" value="private" /> <span>비공개</span></label>
-                  </div>
-                  <p id="tistory-vis-hint" class="hint hidden">티스토리는 '이웃/서로이웃' 선택 시 전체공개로 적용됩니다.</p>
-                </div>
-              </div>
-
-              <div id="blog-scope-bar" class="blog-scope-bar hidden">
-                <span class="blog-scope-label">멀티 블로그 생성 방식</span>
-                <div class="seg-group" role="radiogroup" aria-label="멀티 블로그 생성 방식">
-                  <label class="seg-pill"><input type="radio" name="blog-scope" value="per_blog" checked /> <span>블로그마다 새 글 생성 (추천)</span></label>
-                  <label class="seg-pill"><input type="radio" name="blog-scope" value="shared" /> <span>같은 글 1개로 모두 진행</span></label>
-                </div>
-              </div>
-
-              <p id="error-step-targets" class="funnel-error hidden" role="status"></p>
-
-              <div class="cn-action-row">
-                <button id="next-step-targets-btn" type="button" class="btn btn-primary btn-lg">다음: 글 편집 · 발행 →</button>
-              </div>
-            </section>
-
-            <!-- STEP 2: Execute & Editor -->
+            <!-- STEP 1: Generate & WYSIWYG Editor -->
             <div id="blog-step-editor" class="blog-step-editor hidden" data-flip-item>
               <section class="cn-card">
                 <div class="cn-card-head">
                   <div>
-                    <h2 class="cn-card-title">자동 생성 및 포스팅</h2>
-                    <p class="hint">AI로 글을 생성한 뒤 아래 에디터에서 다듬고 바로 업로드하세요.</p>
+                    <h2 class="cn-card-title">AI 글 생성 및 편집</h2>
+                    <p class="hint">AI로 본문을 생성한 뒤 아래 에디터에서 내용을 다듬고, 마지막 단계에서 블로그에 업로드하세요.</p>
                   </div>
-                  <span id="publish-platform-badge" class="pill pill-neutral">선택 1개</span>
-                </div>
-
-                <div class="action-bar">
-                  <button id="start-btn" type="button" class="btn btn-primary btn-lg">
-                    <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <polygon points="6 4 20 12 6 20 6 4"/>
-                    </svg>
-                    <span id="start-btn-label">시작하기 (생성 · 포스팅)</span>
-                  </button>
-                  <button id="generate-only-btn" type="button" class="btn btn-secondary btn-lg">글만 먼저 생성</button>
-                  <button id="cancel-btn" type="button" class="btn btn-danger-soft btn-lg hidden">
-                    <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <rect x="6" y="6" width="12" height="12" rx="2"/>
-                    </svg>
-                    <span id="cancel-btn-label">중단</span>
-                  </button>
-                  <span id="publish-status" class="status-inline"></span>
-                </div>
-
-                <div id="progress-panel" class="progress-panel" data-state="idle">
-                  <div class="progress-meta-row">
-                    <span id="progress-stage" class="progress-label">대기 중 — 시작하기를 누르면 AI 글 생성과 포스팅이 순서대로 진행됩니다.</span>
-                    <div class="progress-right">
-                      <span id="progress-pct" class="progress-pct">0%</span>
-                      <button id="toggle-log-btn" type="button" class="btn btn-ghost btn-sm" aria-expanded="false">로그 보기</button>
-                    </div>
-                  </div>
-                  <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                    <div id="progress-fill" class="progress-fill"></div>
-                  </div>
-                  <div id="result-banner" class="result-banner hidden">
-                    <div id="result-list" class="result-list"></div>
-                  </div>
-                  <div id="progress-log" class="log-box hidden">진행 상태가 여기에 표시됩니다.</div>
+                  <button id="generate-only-btn" type="button" class="btn btn-primary btn-sm">AI 글 생성</button>
                 </div>
               </section>
 
@@ -731,7 +665,79 @@
                   </div>
                 </div>
               </section>
+
+              <div class="cn-action-row">
+                <button id="next-step-editor-btn" type="button" class="btn btn-primary btn-lg">다음: 블로그 업로드 →</button>
+              </div>
             </div>
+
+            <!-- STEP 2: Target Platforms, Blogs & Publish Options (Final Upload Step) -->
+            <section id="blog-step-targets" class="cn-card hidden" data-flip-item>
+              <div class="cn-card-head">
+                <div>
+                  <h2 class="cn-card-title">블로그 업로드 (네이버 · 티스토리)</h2>
+                  <p class="hint">포스팅할 블로그 계정과 브라우저 프로필, 발행 방식을 선택하고 업로드하세요.</p>
+                </div>
+                <div class="row-actions">
+                  <span id="active-browser-profile-pill" class="pill pill-neutral" title="현재 선택된 업체에 연결된 전용 Chrome 프로필">프로필: 미지정 (기본)</span>
+                  <button id="check-all-login-btn" type="button" class="btn btn-secondary btn-sm">전체 로그인 확인</button>
+                  <button id="blog-manage-profiles-btn" type="button" class="btn btn-ghost btn-sm">브라우저 프로필 관리 ↗</button>
+                </div>
+              </div>
+
+              <div id="platform-accounts-list" class="platform-list"></div>
+
+              <details class="profile-disclosure">
+                <summary>전용 Chrome 프로필 경로 및 로그인 안내</summary>
+                <div class="profile-disclosure-body">
+                  <div class="path-box" id="profile-dir-text">확인 중...</div>
+                  <p class="hint">
+                    플랫폼별로 최초 1회 전용 Chrome에서 <strong>로그인 상태 유지</strong>를 체크해 로그인한 뒤 확인을 누르면 계정과 블로그 목록이 불러와집니다.
+                  </p>
+                </div>
+              </details>
+
+              <div class="cn-controls-grid cn-controls-essential">
+                <div class="field">
+                  <label>발행 방식</label>
+                  <div class="seg-group">
+                    <label class="seg-pill"><input type="radio" name="pub-mode" value="draft" checked /> <span>임시저장</span></label>
+                    <label class="seg-pill"><input type="radio" name="pub-mode" value="publish" /> <span>바로 발행</span></label>
+                  </div>
+                </div>
+                <div id="publish-extra" class="field hidden">
+                  <label>공개 설정</label>
+                  <div class="seg-group">
+                    <label class="seg-pill"><input type="radio" name="visibility" value="public" checked /> <span>전체</span></label>
+                    <label class="seg-pill naver-only-vis"><input type="radio" name="visibility" value="buddy" /> <span>이웃</span></label>
+                    <label class="seg-pill naver-only-vis"><input type="radio" name="visibility" value="mutual_buddy" /> <span>서로이웃</span></label>
+                    <label class="seg-pill"><input type="radio" name="visibility" value="private" /> <span>비공개</span></label>
+                  </div>
+                  <p id="tistory-vis-hint" class="hint hidden">티스토리는 '이웃/서로이웃' 선택 시 전체공개로 적용됩니다.</p>
+                </div>
+              </div>
+
+              <div id="blog-scope-bar" class="blog-scope-bar hidden">
+                <span class="blog-scope-label">멀티 블로그 생성 방식</span>
+                <div class="seg-group" role="radiogroup" aria-label="멀티 블로그 생성 방식">
+                  <label class="seg-pill"><input type="radio" name="blog-scope" value="per_blog" checked /> <span>블로그마다 새 글 생성 (추천)</span></label>
+                  <label class="seg-pill"><input type="radio" name="blog-scope" value="shared" /> <span>같은 글 1개로 모두 진행</span></label>
+                </div>
+              </div>
+
+              <p id="error-step-targets" class="funnel-error hidden" role="status"></p>
+
+              <div class="action-bar">
+                <button id="start-btn" type="button" class="btn btn-primary btn-lg">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <polygon points="6 4 20 12 6 20 6 4"/>
+                  </svg>
+                  <span id="start-btn-label">선택한 블로그에 업로드</span>
+                </button>
+                <span id="publish-platform-badge" class="pill pill-neutral">선택 1개</span>
+                <span id="publish-status" class="status-inline"></span>
+              </div>
+            </section>
           </main>
 
           <!-- Business Profiles Management View -->
@@ -838,7 +844,7 @@
                         <select id="biz-default-prof-cardnews" aria-label="카드뉴스 기본 브라우저 프로필"></select>
                       </div>
                       <div class="field">
-                        <label for="biz-default-prof-shorts">영상 (쇼츠)</label>
+                        <label for="biz-default-prof-shorts">영상 생성</label>
                         <select id="biz-default-prof-shorts" aria-label="영상 기본 브라우저 프로필"></select>
                       </div>
                       <div class="field">
@@ -902,7 +908,7 @@
               </button>
               <button id="cn-step-tab-preview" type="button" class="cn-step-tab" data-cn-step="preview" role="tab" aria-selected="false" disabled>
                 <span class="cn-step-num">3</span>
-                <span>미리보기 · 내보내기</span>
+                <span>미리보기 · 업로드</span>
                 <span id="cn-step-preview-badge" class="pill pill-neutral hidden">0/0</span>
               </button>
             </div>
@@ -1205,28 +1211,27 @@
                 <input id="cn-hashtags-input" type="text" placeholder="해시태그 (쉼표 또는 공백 구분, 예: 카드뉴스, 직장인툰, 커피)" />
               </div>
 
-              <!-- SNS Direct Upload Panel (Instagram · Facebook · Threads — Explicit Multi-Profile Targets) -->
+              <!-- SNS Direct Upload Panel (Blog-style unified platform cards) -->
               <div id="cn-sns-publish-box" class="cn-sns-publish-box">
                 <div class="cn-card-head">
                   <div>
                     <h3 class="cn-sns-title">SNS 바로 업로드 (인스타그램 · 페이스북 · 쓰레드)</h3>
-                    <p class="hint">업로드할 플랫폼마다 사용할 <strong>전용 브라우저 프로필</strong>을 명시적으로 선택합니다. 같은 플랫폼에 다른 브라우저 프로필을 추가해 여러 계정에 한 번에 올릴 수 있습니다.</p>
+                    <p class="hint">업로드할 계정·브라우저 프로필을 체크하고 한 번에 발행하세요.</p>
                   </div>
                   <div class="row-actions">
+                    <span id="cn-active-profile-pill" class="pill pill-neutral">프로필: 미지정 (기본)</span>
+                    <button id="cn-check-all-login-btn" type="button" class="btn btn-secondary btn-sm">전체 로그인 확인</button>
                     <button id="cn-sns-manage-profiles-btn" type="button" class="btn btn-ghost btn-sm">브라우저 프로필 관리 ↗</button>
-                    <button id="cn-sns-publish-btn" type="button" class="btn btn-primary btn-sm">선택한 SNS에 업로드</button>
                   </div>
                 </div>
 
                 <div id="cn-sns-upload-history" class="cn-sns-history hidden"></div>
 
-                <div id="cn-sns-targets-list" class="upload-targets-list"></div>
+                <div id="cn-sns-targets-list" class="platform-list"></div>
 
-                <div class="upload-targets-add-bar">
-                  <span class="hint">대상 추가 (같은 플랫폼 멀티 계정 가능):</span>
-                  <button type="button" class="btn btn-secondary btn-sm cn-sns-add-target-btn" data-platform="instagram">+ 인스타그램</button>
-                  <button type="button" class="btn btn-secondary btn-sm cn-sns-add-target-btn" data-platform="facebook">+ 페이스북</button>
-                  <button type="button" class="btn btn-secondary btn-sm cn-sns-add-target-btn" data-platform="threads">+ 쓰레드</button>
+                <div class="action-bar">
+                  <button id="cn-sns-publish-btn" type="button" class="btn btn-primary btn-lg">선택한 SNS에 업로드</button>
+                  <span id="cn-sns-selected-badge" class="pill pill-neutral">선택 0곳</span>
                 </div>
 
                 <div id="cn-sns-progress-row" class="cn-sns-progress-row hidden">
@@ -1237,13 +1242,13 @@
             </section>
           </section>
 
-          <!-- Shorts Video Generation Studio (Kie.ai Exclusive) -->
-          <section id="shorts-view" class="shorts-view cardnews-view hidden" aria-label="쇼츠 영상 스튜디오">
+          <!-- Video Generation Studio (Short-form & Long-form Storyboard, Kie.ai Exclusive) -->
+          <section id="shorts-view" class="shorts-view cardnews-view hidden" aria-label="영상 생성 스튜디오">
             <!-- Kie.ai API Key Required Gate Banner -->
             <div id="shorts-no-key-banner" class="shorts-key-gate hidden" role="alert">
               <div class="shorts-key-gate-head">
                 <div>
-                  <strong>🔑 Kie.ai API 키가 필요합니다 (쇼츠 영상은 Kie.ai 전용)</strong>
+                  <strong>🔑 Kie.ai API 키가 필요합니다 (영상 생성은 Kie.ai 전용)</strong>
                   <p class="hint">영상 생성은 Antigravity CLI에서 지원하지 않으며 <strong>Kie.ai 전용</strong>으로 동작합니다. 아래에 Kie.ai API 키를 바로 입력하거나 API 설정에서 등록해 주세요.</p>
                 </div>
                 <div class="row-actions">
@@ -1257,8 +1262,8 @@
               </div>
             </div>
 
-            <!-- 4-Step Shorts Tab Bar + Unified Engine Bar + Shared Status/Progress Strip -->
-            <div id="shorts-step-nav" class="cn-step-nav" role="tablist" aria-label="쇼츠 제작 단계">
+            <!-- 4-Step Video Studio Tab Bar + Unified Engine Bar + Shared Status/Progress Strip -->
+            <div id="shorts-step-nav" class="cn-step-nav" role="tablist" aria-label="영상 제작 단계">
               <button id="shorts-step-tab-setup" type="button" class="cn-step-tab active" data-shorts-step="setup" role="tab" aria-selected="true">
                 <span class="cn-step-num">1</span>
                 <span>기획 · 작성 설정</span>
@@ -1280,20 +1285,21 @@
               </button>
             </div>
 
-            <div id="shorts-engine-bar" class="cn-engine-bar" aria-label="쇼츠 영상 엔진 및 모델">
+            <div id="shorts-engine-bar" class="cn-engine-bar" aria-label="영상 생성 엔진 및 모델">
               <label for="shorts-model-select" class="cn-engine-label">영상 엔진 (Kie.ai)</label>
               <select id="shorts-model-select" class="cn-engine-model-select" aria-label="Kie.ai 영상 모델 선택"></select>
               <div id="shorts-custom-model-wrap" class="shorts-custom-model-inline hidden">
                 <input id="shorts-custom-model-input" type="text" placeholder="직접 모델 ID 입력 (예: bytedance/seedance-2-fast)" aria-label="커스텀 모델 ID 입력" />
               </div>
+              <label for="shorts-resolution-select" class="cn-engine-label">해상도</label>
+              <select id="shorts-resolution-select" class="cn-engine-select shorts-res-select" aria-label="영상 해상도 선택"></select>
               <span class="cn-engine-sep" aria-hidden="true">|</span>
               <label for="shorts-img-provider-select" class="cn-engine-label">이미지 모델</label>
-              <select id="shorts-img-provider-select" class="cn-engine-provider-select" aria-label="첫 프레임 이미지 생성 공급자">
-                <option value="gemini" selected>Gemini</option>
-                <option value="kie">Kie.ai</option>
+              <select id="shorts-img-provider-select" class="cn-engine-provider-select" aria-label="바이블·콘티 이미지 생성 공급자">
+                <option value="kie" selected>Kie.ai</option>
                 <option value="deapi">deAPI</option>
               </select>
-              <select id="shorts-img-model-select" class="cn-engine-model-select" aria-label="첫 프레임 이미지 생성 모델"></select>
+              <select id="shorts-img-model-select" class="cn-engine-model-select" aria-label="바이블·콘티 이미지 생성 모델"></select>
               <span id="shorts-price-badge" class="image-price-badge">예상 크레딧</span>
               <div class="shorts-engine-right">
                 <span id="shorts-kie-status-pill" class="pill pill-neutral">Kie.ai 미설정</span>
@@ -1314,42 +1320,64 @@
               </div>
             </div>
 
-            <!-- STEP 1: Shorts Planning & Settings Card -->
+            <!-- STEP 1: Video Planning & Settings Card -->
             <section id="shorts-step-setup" class="cn-card">
               <div class="cn-card-head">
                 <div>
-                  <h2 class="cn-card-title">쇼츠 영상 기획 및 작성</h2>
-                  <p class="hint">주제와 업체정보를 고르면 AI가 대본·장면 프롬프트·캡션을 기획하고, Kie.ai 모델로 세로 영상을 생성합니다.</p>
+                  <h2 class="cn-card-title">AI 영상 기획 및 작성</h2>
+                  <p class="hint">숏폼부터 장편 스토리보드 영상까지 기획할 수 있습니다. 비주얼 바이블과 연출 콘티로 각 씬을 생성하며, 화면이 이어지는 씬만 직전 영상의 마지막 프레임을 자동 연결합니다.</p>
                 </div>
               </div>
 
+              <div id="shorts-sequel-banner" class="cn-sequel-banner hidden">
+                <div class="cn-sequel-banner-info">
+                  <strong id="shorts-sequel-banner-title">후속편 이어쓰기 모드</strong>
+                  <span id="shorts-sequel-banner-desc" class="hint"></span>
+                  <div id="shorts-sequel-thumbs" class="shorts-sequel-thumbs"></div>
+                </div>
+                <div class="cn-sequel-banner-actions">
+                  <button id="shorts-sync-sequel-btn" type="button" class="btn btn-secondary btn-sm" title="이전 화에서 새로 생성된 캐릭터 이미지·음성 레퍼런스를 다시 수집합니다.">🔄 이전 화 외모·음성 갱신</button>
+                  <button id="shorts-clear-sequel-btn" type="button" class="btn btn-ghost btn-sm" title="후속편 연결을 해제하고 단독 프로젝트로 전환합니다.">연결 해제</button>
+                </div>
+              </div>
+
+              <div class="shorts-format-bar">
+                <div class="seg-group" role="group" aria-label="영상 포맷 선택">
+                  <button id="shorts-format-short" type="button" class="seg-pill active" data-video-format="short">숏폼 (1~4씬)</button>
+                  <button id="shorts-format-long" type="button" class="seg-pill" data-video-format="long">장편 영상 (5~12씬 스토리보드)</button>
+                </div>
+                <span id="shorts-total-duration-hint" class="pill pill-neutral">총 예상 길이 약 5초 · 1씬 × 5초</span>
+              </div>
+
               <div class="field">
-                <label for="shorts-topic-input">쇼츠 주제 또는 영상 프롬프트</label>
-                <textarea id="shorts-topic-input" rows="3" placeholder="예: 성수동 신메뉴 말차라떼를 얼음 위로 부드럽게 붓는 감성 숏폼 홍보 영상"></textarea>
+                <label for="shorts-topic-input">영상 주제 또는 프롬프트</label>
+                <textarea id="shorts-topic-input" rows="3" placeholder="예: 성수동 신메뉴 말차라떼를 얼음 위로 부드럽게 붓는 감성 홍보 영상 / 커피 농장에서 에스프레소 한 잔까지의 브랜드 스토리"></textarea>
                 <div class="composer-chips">
-                  <button type="button" class="chip-pill shorts-quick-topic-chip" data-topic="대표 신메뉴와 매장 분위기를 담은 숏폼 홍보 영상">☕ 신메뉴·매장 홍보</button>
-                  <button type="button" class="chip-pill shorts-quick-topic-chip" data-topic="우리 제품/서비스의 핵심 장점 3가지를 빠르게 보여주는 쇼츠">✨ 제품 핵심 장점 3가지</button>
-                  <button type="button" class="chip-pill shorts-quick-topic-chip" data-topic="처음 방문한 고객 시점으로 촬영한 생생한 브이로그 스타일 쇼츠">📍 방문 후기·브이로그</button>
+                  <button type="button" class="chip-pill shorts-quick-topic-chip" data-topic="대표 신메뉴와 매장 분위기를 담은 홍보 영상">☕ 신메뉴·매장 홍보</button>
+                  <button type="button" class="chip-pill shorts-quick-topic-chip" data-topic="우리 제품/서비스의 핵심 장점 3가지를 빠르게 보여주는 영상">✨ 제품 핵심 장점 3가지</button>
+                  <button type="button" class="chip-pill shorts-quick-topic-chip" data-topic="처음 방문한 고객 시점으로 촬영한 생생한 브이로그 스타일 영상">📍 방문 후기·브이로그</button>
+                  <button type="button" class="chip-pill shorts-quick-topic-chip" data-format="long" data-topic="우리 브랜드의 탄생 배경부터 제작 과정, 고객의 일상을 담은 6씬 장편 브랜드 필름">🎬 장편 브랜드 필름</button>
+                  <button type="button" class="chip-pill shorts-quick-topic-chip" data-format="long" data-topic="도입 후킹부터 문제 제기, 해결 과정, 클라이맥스, 마무리까지 이어지는 8씬 스토리 다큐 영상">📖 장편 스토리 다큐</button>
                 </div>
               </div>
 
               <div class="cn-controls-grid">
                 <div class="field">
                   <label for="shorts-business-select">기초자료 업체</label>
-                  <select id="shorts-business-select" aria-label="쇼츠 업체정보 연동">
+                  <select id="shorts-business-select" aria-label="영상 업체정보 연동">
                     <option value="">업체 미선택 (일반 주제)</option>
                   </select>
                 </div>
                 <div class="field">
                   <label for="shorts-aspect-select">화면 비율</label>
-                  <select id="shorts-aspect-select" aria-label="쇼츠 화면 비율">
+                  <select id="shorts-aspect-select" aria-label="영상 화면 비율">
                     <option value="9:16" selected>9:16 세로 (쇼츠 · 릴스 · 틱톡)</option>
-                    <option value="16:9">16:9 가로 (유튜브 일반)</option>
+                    <option value="16:9">16:9 가로 (유튜브 일반 · 장편)</option>
                     <option value="1:1">1:1 정사각 (피드)</option>
                   </select>
                 </div>
                 <div class="field">
-                  <label for="shorts-duration-select">클립 길이</label>
+                  <label for="shorts-duration-select">클립당 길이</label>
                   <select id="shorts-duration-select" aria-label="클립 길이">
                     <option value="5" selected>5초 (기본)</option>
                     <option value="6">6초</option>
@@ -1360,12 +1388,17 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label for="shorts-scenes-select">씬 개수</label>
-                  <select id="shorts-scenes-select" aria-label="쇼츠 씬 개수">
-                    <option value="1" selected>1씬 (단일 쇼츠 클립)</option>
+                  <label for="shorts-scenes-select">스토리보드 씬 개수</label>
+                  <select id="shorts-scenes-select" aria-label="스토리보드 씬 개수">
+                    <option value="1" selected>1씬 (단일 클립)</option>
                     <option value="2">2씬 (도입 → 핵심)</option>
                     <option value="3">3씬 (후킹 → 전개 → CTA)</option>
-                    <option value="4">4씬 (기승전결 멀티클립)</option>
+                    <option value="4">4씬 (기승전결 4컷)</option>
+                    <option value="5">5씬 (장편 미니 스토리)</option>
+                    <option value="6">6씬 (장편 기본 스토리보드)</option>
+                    <option value="8">8씬 (장편 표준 스토리보드)</option>
+                    <option value="10">10씬 (장편 확장 스토리보드)</option>
+                    <option value="12">12씬 (장편 풀 스토리보드)</option>
                   </select>
                 </div>
               </div>
@@ -1380,12 +1413,8 @@
                   <input id="shorts-audio-chk" type="checkbox" checked />
                   <span>내레이션 시 Seed Audio 1.5 음성 생성 후 레퍼런스 반영</span>
                 </label>
-                <label class="check-option check-option-sm">
-                  <input id="shorts-gen-first-frames-chk" type="checkbox" checked />
-                  <span>스토리보드 기획 시 첫 프레임 이미지 자동 생성</span>
-                </label>
                 <div class="si-ref-row">
-                  <button id="shorts-pick-ref-btn" type="button" class="btn btn-secondary btn-sm">+ 시작 이미지 첨부 (Image-to-Video)</button>
+                  <button id="shorts-pick-ref-btn" type="button" class="btn btn-secondary btn-sm">+ 1번 씬 시작 이미지 첨부 (Image-to-Video)</button>
                   <div id="shorts-ref-preview" class="si-ref-chip hidden">
                     <img id="shorts-ref-thumb" class="si-ref-thumb" alt="시작 이미지 미리보기" />
                     <span id="shorts-ref-name" class="si-ref-name"></span>
@@ -1400,29 +1429,44 @@
               </div>
 
               <div class="cn-action-row">
-                <button id="shorts-plan-btn" type="button" class="btn btn-primary btn-lg">✦ AI 쇼츠 기획하기</button>
+                <button id="shorts-plan-btn" type="button" class="btn btn-primary btn-lg">✦ AI 스토리보드 기획하기</button>
                 <button id="shorts-quick-gen-btn" type="button" class="btn btn-secondary btn-lg">▶ 프롬프트로 바로 영상 생성 (Kie.ai)</button>
               </div>
             </section>
 
             <!-- STEP 2: Storyboard & Video Generation Card -->
-            <section id="shorts-project-section" class="cn-card hidden" aria-label="쇼츠 스토리보드 및 영상 미리보기">
+            <section id="shorts-project-section" class="cn-card hidden" aria-label="영상 스토리보드 및 클립 생성">
               <div class="cn-card-head">
                 <div>
-                  <h2 id="shorts-project-heading" class="cn-card-title">쇼츠 스토리보드 &amp; 영상</h2>
+                  <h2 id="shorts-project-heading" class="cn-card-title">영상 스토리보드 &amp; 클립 생성</h2>
                   <p id="shorts-project-meta" class="hint"></p>
                 </div>
                 <div class="row-actions">
+                  <button id="shorts-sequel-btn" type="button" class="btn btn-secondary btn-sm" title="현재 화의 캐릭터 외모·의상·음성 레퍼런스를 계승해 다음 화 후속편을 만듭니다.">+ 다음 화 후속편</button>
+                  <button id="shorts-add-scene-btn" type="button" class="btn btn-secondary btn-sm">+ 씬 추가</button>
                   <button id="shorts-gen-all-btn" type="button" class="btn btn-primary btn-sm">▶ 전체 씬 영상 생성 (Kie.ai)</button>
+                  <button id="shorts-stitch-all-btn" type="button" class="btn btn-secondary btn-sm">🎬 전체 씬 이어붙이기 (최종 MP4)</button>
                   <button id="shorts-export-btn" type="button" class="btn btn-secondary btn-sm">MP4 일괄 내보내기</button>
                   <button id="shorts-go-editor-btn" type="button" class="btn btn-ghost btn-sm">다음: 리모션 편집 →</button>
                 </div>
               </div>
 
+              <div id="shorts-final-render-bar" class="shorts-final-render-bar hidden">
+                <div class="shorts-final-render-info">
+                  <strong>🎬 최종 완성 영상 (전체 씬 병합 완료)</strong>
+                  <p id="shorts-final-render-meta" class="hint"></p>
+                  <div class="row-actions">
+                    <button id="shorts-final-open-folder-btn" type="button" class="btn btn-ghost btn-sm">폴더 열기</button>
+                    <button id="shorts-final-go-publish-btn" type="button" class="btn btn-primary btn-sm">다음: 캡션 · 업로드 →</button>
+                  </div>
+                </div>
+                <video id="shorts-final-video-el" class="shorts-final-video-el" controls playsinline preload="metadata"></video>
+              </div>
+
               <div class="shorts-meta-fields">
                 <div class="field">
                   <label for="shorts-title-input">프로젝트 제목</label>
-                  <input id="shorts-title-input" type="text" placeholder="쇼츠 제목" />
+                  <input id="shorts-title-input" type="text" placeholder="영상 프로젝트 제목" />
                 </div>
                 <div class="field">
                   <label for="shorts-hook-input">첫 2초 후킹 문구</label>
@@ -1430,14 +1474,36 @@
                 </div>
               </div>
 
+              <div id="shorts-bibles-panel" class="shorts-bibles-panel">
+                <div class="shorts-bibles-head">
+                  <div>
+                    <strong>비주얼 바이블 (등장인물 1인 1시트 · 배경 콜라주)</strong>
+                    <p class="hint">기획 시 1회 생성됩니다. 각 씬에는 해당 씬에 등장하는 인물 시트와 배경 시트만 참조로 전달됩니다.</p>
+                  </div>
+                  <div class="row-actions">
+                    <button id="shorts-add-char-bible-btn" type="button" class="btn btn-secondary btn-sm">+ 인물 추가</button>
+                    <button id="shorts-add-bg-bible-btn" type="button" class="btn btn-secondary btn-sm">+ 배경 추가</button>
+                    <button id="shorts-gen-all-bibles-btn" type="button" class="btn btn-secondary btn-sm">✦ 바이블 일괄 생성</button>
+                  </div>
+                </div>
+                <div class="shorts-bible-section">
+                  <span class="shorts-bible-label">캐릭터 시트 (1인 1장 · 얼굴 클로즈업 + 머리 크롭 전신 앞/옆/뒤 · 중립 회색 배경)</span>
+                  <div id="shorts-char-bibles-list" class="shorts-bible-grid"></div>
+                </div>
+                <div class="shorts-bible-section">
+                  <span class="shorts-bible-label">배경/공간 시트 (인물 없는 멀티패널 콜라주)</span>
+                  <div id="shorts-bg-bibles-list" class="shorts-bible-grid"></div>
+                </div>
+              </div>
+
               <div id="shorts-scenes-list" class="shorts-scenes-list"></div>
             </section>
 
-            <!-- STEP 3: Interactive Remotion Shorts Editor (Simple + Premiere Pro NLE Mode) -->
-            <section id="shorts-step-editor" class="cn-card hidden" aria-label="리모션 쇼츠 에디터">
+            <!-- STEP 3: Interactive Remotion Video Editor (Simple + Premiere Pro NLE Mode) -->
+            <section id="shorts-step-editor" class="cn-card hidden" aria-label="리모션 영상 에디터">
               <div class="cn-card-head shorts-ed-head">
                 <div class="shorts-ed-head-left">
-                  <h2 class="cn-card-title">리모션 쇼츠 에디터</h2>
+                  <h2 class="cn-card-title">리모션 영상 에디터</h2>
                   <div class="seg-group shorts-ed-mode-switch" role="group" aria-label="편집기 모드">
                     <button id="shorts-ed-mode-simple" type="button" class="seg-pill shorts-ed-workspace-btn active">간편 편집</button>
                     <button id="shorts-ed-mode-pro" type="button" class="seg-pill shorts-ed-workspace-btn">고급 편집 (Pro)</button>
@@ -1922,48 +1988,45 @@
             </section>
 
             <!-- STEP 4: Caption, Hashtags & Multi-Platform Video Upload Card -->
-            <section id="shorts-step-publish" class="cn-card hidden" aria-label="쇼츠 캡션 및 업로드">
+            <section id="shorts-step-publish" class="cn-card hidden" aria-label="영상 캡션 및 업로드">
               <div class="cn-card-head">
                 <div>
                   <h2 class="cn-card-title">캡션 · 해시태그 및 멀티플랫폼 업로드</h2>
                   <p class="hint">업로드 문구를 확인하고 연결된 브라우저 프로필로 여러 영상 플랫폼에 한 번에 발행할 수 있습니다.</p>
                 </div>
-                <button id="shorts-confirm-toggle-btn" type="button" class="btn btn-secondary btn-sm" title="자동 스케줄러 쇼츠 순차 업로드 대상 승인">발행 승인</button>
+                <button id="shorts-confirm-toggle-btn" type="button" class="btn btn-secondary btn-sm" title="자동 스케줄러 영상 순차 업로드 대상 승인">발행 승인</button>
               </div>
 
               <div class="cn-caption-box">
                 <div class="label-row">
-                  <label for="shorts-caption-input">쇼츠 · 릴스 업로드 캡션 &amp; 해시태그</label>
+                  <label for="shorts-caption-input">영상 업로드 캡션 &amp; 해시태그</label>
                   <button id="shorts-copy-caption-btn" type="button" class="btn btn-secondary btn-sm">캡션 + 해시태그 복사</button>
                 </div>
                 <textarea id="shorts-caption-input" rows="3" placeholder="업로드용 본문 캡션"></textarea>
                 <input id="shorts-hashtags-input" type="text" placeholder="해시태그 (쉼표 또는 공백 구분)" />
               </div>
 
-              <!-- Video Direct Upload Panel (YouTube · TikTok · Instagram · Threads · Naver TV) -->
+              <!-- Video Direct Upload Panel (Blog-style unified platform cards) -->
               <div id="shorts-video-publish-box" class="cn-sns-publish-box">
                 <div class="cn-card-head">
                   <div>
-                    <h3 class="cn-sns-title">쇼츠 영상 바로 업로드 (유튜브 · 틱톡 · 인스타그램 · 쓰레드 · 네이버TV)</h3>
-                    <p class="hint">플랫폼별로 사용할 <strong>브라우저 프로필</strong>을 명시적으로 선택하세요. 같은 플랫폼에 다른 브라우저 프로필을 추가해 여러 채널/계정에 동시 업로드할 수 있습니다.</p>
+                    <h3 class="cn-sns-title">영상 바로 업로드 (유튜브 · 틱톡 · 인스타그램 · 쓰레드 · 네이버TV)</h3>
+                    <p class="hint">업로드할 플랫폼 계정·브라우저 프로필을 체크하고 한 번에 발행하세요.</p>
                   </div>
                   <div class="row-actions">
+                    <span id="shorts-active-profile-pill" class="pill pill-neutral">프로필: 미지정 (기본)</span>
+                    <button id="shorts-check-all-login-btn" type="button" class="btn btn-secondary btn-sm">전체 로그인 확인</button>
                     <button id="shorts-manage-profiles-btn" type="button" class="btn btn-ghost btn-sm">브라우저 프로필 관리 ↗</button>
-                    <button id="shorts-publish-btn" type="button" class="btn btn-primary btn-sm">선택한 플랫폼에 업로드</button>
                   </div>
                 </div>
 
                 <div id="shorts-upload-history" class="cn-sns-history hidden"></div>
 
-                <div id="shorts-upload-targets-list" class="upload-targets-list"></div>
+                <div id="shorts-upload-targets-list" class="platform-list"></div>
 
-                <div class="upload-targets-add-bar">
-                  <span class="hint">업로드 대상 추가 (멀티 계정/프로필 지원):</span>
-                  <button type="button" class="btn btn-secondary btn-sm shorts-add-target-btn" data-platform="youtube">+ 유튜브</button>
-                  <button type="button" class="btn btn-secondary btn-sm shorts-add-target-btn" data-platform="tiktok">+ 틱톡</button>
-                  <button type="button" class="btn btn-secondary btn-sm shorts-add-target-btn" data-platform="instagram">+ 인스타그램</button>
-                  <button type="button" class="btn btn-secondary btn-sm shorts-add-target-btn" data-platform="threads">+ 쓰레드</button>
-                  <button type="button" class="btn btn-secondary btn-sm shorts-add-target-btn" data-platform="naver_tv">+ 네이버TV</button>
+                <div class="action-bar">
+                  <button id="shorts-publish-btn" type="button" class="btn btn-primary btn-lg">선택한 플랫폼에 업로드</button>
+                  <span id="shorts-selected-badge" class="pill pill-neutral">선택 0곳</span>
                 </div>
 
                 <div id="shorts-upload-progress-row" class="cn-sns-progress-row hidden">
@@ -1983,9 +2046,8 @@
                 <span class="cn-engine-sep" aria-hidden="true">|</span>
                 <label for="motion-img-provider-select" class="cn-engine-label">이미지 모델</label>
                 <select id="motion-img-provider-select" class="cn-engine-provider-select" aria-label="모션그래픽 이미지 생성 공급자">
-                  <option value="gemini" selected>Gemini</option>
+                  <option value="deapi" selected>deAPI</option>
                   <option value="kie">Kie.ai</option>
-                  <option value="deapi">deAPI</option>
                 </select>
                 <select id="motion-img-model-select" class="cn-engine-model-select" aria-label="모션그래픽 이미지 생성 모델"></select>
               </div>
@@ -2001,6 +2063,11 @@
                 <span class="cn-step-num">2</span>
                 <span>AI 조합 편집 · 렌더링</span>
                 <span id="motion-step-studio-badge" class="pill pill-neutral hidden">편집</span>
+              </button>
+              <button id="motion-step-tab-publish" type="button" class="cn-step-tab" role="tab" aria-selected="false" disabled>
+                <span class="cn-step-num">3</span>
+                <span>캡션 · 업로드</span>
+                <span id="motion-step-publish-badge" class="pill pill-neutral hidden">업로드</span>
               </button>
             </div>
 
@@ -2106,11 +2173,10 @@
                   <p id="motion-studio-meta" class="hint"></p>
                 </div>
                 <div class="row-actions">
-                  <select id="motion-browser-profile-select" class="upload-target-profile-select" aria-label="모션그래픽 브라우저 프로필" title="모션그래픽에 사용할 브라우저 프로필"></select>
-                  <button id="motion-open-chrome-btn" type="button" class="btn btn-ghost btn-sm" title="선택한 브라우저 프로필로 Chrome 열기">Chrome 열기</button>
                   <button id="motion-render-btn" type="button" class="btn btn-primary btn-sm">✦ 리모션 MP4 렌더링 (0원)</button>
                   <button id="motion-export-btn" type="button" class="btn btn-secondary btn-sm">MP4 내보내기</button>
                   <button id="motion-open-folder-btn" type="button" class="btn btn-ghost btn-sm">폴더 열기</button>
+                  <button id="motion-go-publish-btn" type="button" class="btn btn-secondary btn-sm">업로드 →</button>
                 </div>
               </div>
 
@@ -2325,6 +2391,53 @@
                     <div id="motion-carousel-list" class="motion-carousel-list"></div>
                   </div>
                 </div>
+              </div>
+            </section>
+
+            <!-- STEP 3: Caption & Multi-Platform Video Upload (Blog-style unified cards) -->
+            <section id="motion-step-publish" class="cn-card hidden" aria-label="모션그래픽 캡션 및 업로드">
+              <div class="cn-card-head">
+                <div>
+                  <h2 class="cn-card-title">캡션 · 해시태그 및 멀티플랫폼 업로드</h2>
+                  <p class="hint">업로드 문구를 확인하고 연결된 브라우저 프로필로 여러 영상 플랫폼에 한 번에 발행할 수 있습니다.</p>
+                </div>
+              </div>
+
+              <div class="cn-caption-box">
+                <div class="label-row">
+                  <label for="motion-caption-input">영상 업로드 캡션 &amp; 해시태그</label>
+                  <button id="motion-copy-caption-btn" type="button" class="btn btn-secondary btn-sm">캡션 + 해시태그 복사</button>
+                </div>
+                <textarea id="motion-caption-input" rows="3" placeholder="업로드용 본문 캡션"></textarea>
+                <input id="motion-hashtags-input" type="text" placeholder="해시태그 (쉼표 또는 공백 구분)" />
+              </div>
+
+              <div id="motion-video-publish-box" class="cn-sns-publish-box">
+                <div class="cn-card-head">
+                  <div>
+                    <h3 class="cn-sns-title">모션그래픽 영상 바로 업로드 (유튜브 · 틱톡 · 인스타그램 · 쓰레드 · 네이버TV)</h3>
+                    <p class="hint">업로드할 플랫폼 계정·브라우저 프로필을 체크하고 한 번에 발행하세요.</p>
+                  </div>
+                  <div class="row-actions">
+                    <span id="motion-active-profile-pill" class="pill pill-neutral">프로필: 미지정 (기본)</span>
+                    <button id="motion-check-all-login-btn" type="button" class="btn btn-secondary btn-sm">전체 로그인 확인</button>
+                    <button id="motion-manage-profiles-btn" type="button" class="btn btn-ghost btn-sm">브라우저 프로필 관리 ↗</button>
+                  </div>
+                </div>
+
+                <div id="motion-upload-history" class="cn-sns-history hidden"></div>
+
+                <div id="motion-upload-targets-list" class="platform-list"></div>
+
+                <div class="action-bar">
+                  <button id="motion-publish-btn" type="button" class="btn btn-primary btn-lg">선택한 플랫폼에 업로드</button>
+                  <span id="motion-selected-badge" class="pill pill-neutral">선택 0곳</span>
+                </div>
+
+                <div id="motion-upload-progress-row" class="cn-sns-progress-row hidden">
+                  <span id="motion-upload-status-text" class="hint"></span>
+                </div>
+                <div id="motion-upload-results-list" class="cn-sns-results-list hidden"></div>
               </div>
             </section>
           </section>
@@ -3084,7 +3197,7 @@
                             </label>
                             <label class="check-option check-option-sm">
                               <input id="agent-cfg-enable-shorts" type="checkbox" />
-                              <span>쇼츠 (Kie.ai)</span>
+                              <span>영상 생성 (Kie.ai)</span>
                             </label>
                           </div>
                         </div>
@@ -3156,7 +3269,6 @@
                         <div class="field">
                           <label for="agent-cfg-img-provider">이미지 생성 엔진</label>
                           <select id="agent-cfg-img-provider">
-                            <option value="antigravity">Antigravity CLI (내장)</option>
                             <option value="deapi">deAPI</option>
                             <option value="kie">Kie.ai</option>
                             <option value="web">웹 이미지 검색 (블로그 전용)</option>
@@ -3219,9 +3331,9 @@
                         <div id="agent-cfg-cn-targets-list" class="upload-targets-list"></div>
                       </div>
 
-                      <div class="agent-2col">
+                      <div class="agent-3col">
                         <div class="field">
-                          <label for="agent-cfg-shorts-model">쇼츠 영상 모델 (Kie.ai 전용)</label>
+                          <label for="agent-cfg-shorts-model">영상 생성 모델 (Kie.ai 전용)</label>
                           <select id="agent-cfg-shorts-model">
                             <optgroup label="Seedance 2.x (이미지+오디오 레퍼런스)">
                               <option value="bytedance/seedance-2-fast" selected>Seedance 2.0 Fast (추천)</option>
@@ -3229,6 +3341,7 @@
                               <option value="bytedance/seedance-2">Seedance 2.0</option>
                               <option value="bytedance/seedance-2-5-flash">Seedance 2.5 Flash</option>
                               <option value="bytedance/seedance-2-5">Seedance 2.5</option>
+                              <option value="bytedance/seedance-2-6-flash">Seedance 2.6 Flash</option>
                               <option value="bytedance/seedance-2-6">Seedance 2.6</option>
                             </optgroup>
                             <optgroup label="레퍼런스 지원 기타 모델">
@@ -3243,7 +3356,13 @@
                           </select>
                         </div>
                         <div class="field">
-                          <label for="agent-cfg-shorts-duration">쇼츠 클립 길이 (초)</label>
+                          <label for="agent-cfg-shorts-resolution">영상 해상도</label>
+                          <select id="agent-cfg-shorts-resolution">
+                            <option value="720p" selected>720p (기본)</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="agent-cfg-shorts-duration">영상 클립 길이 (초)</label>
                           <select id="agent-cfg-shorts-duration">
                             <option value="5">5초</option>
                             <option value="6">6초</option>
@@ -3257,7 +3376,7 @@
 
                       <div class="field agent-targets-block">
                         <div class="label-row">
-                          <label>쇼츠 영상 자동 업로드 대상 (유튜브·틱톡·인스타·쓰레드·네이버TV + 브라우저 프로필)</label>
+                          <label>영상 자동 업로드 대상 (유튜브·틱톡·인스타·쓰레드·네이버TV + 브라우저 프로필)</label>
                           <button id="agent-cfg-shorts-add-target-btn" type="button" class="btn btn-secondary btn-sm">+ 영상 대상 추가</button>
                         </div>
                         <p class="hint">업로드할 플랫폼과 사용할 브라우저 프로필을 명시적으로 지정하세요.</p>
@@ -3381,9 +3500,9 @@
                   <option value="cardnews_auto">카드뉴스 자동 생성</option>
                   <option value="cardnews_sns_auto">카드뉴스 생성 → SNS 자동 업로드</option>
                   <option value="confirmed_cardnews_upload">승인 카드뉴스 → SNS 순차 업로드</option>
-                  <option value="shorts_auto">쇼츠 영상 자동 생성 (Kie.ai)</option>
-                  <option value="shorts_upload_auto">쇼츠 영상 생성 → 5개 플랫폼 자동 업로드</option>
-                  <option value="confirmed_shorts_upload">승인 쇼츠 영상 → 순차 업로드</option>
+                  <option value="shorts_auto">영상 자동 생성 (Kie.ai)</option>
+                  <option value="shorts_upload_auto">영상 생성 → 5개 플랫폼 자동 업로드</option>
+                  <option value="confirmed_shorts_upload">승인 영상 → 순차 업로드</option>
                   <option value="confirmed_upload">승인(Confirm) 글 순차 업로드</option>
                   <option value="trend_analyze_only">정기 트렌드 분석 · 리포트 저장</option>
                   <option value="trend_live_auto">실시간 트렌드 분석 → 블로그 자동 발행</option>
@@ -3497,26 +3616,34 @@
         <h2 id="settings-modal-title">AI · 이미지 API 설정</h2>
         <button id="settings-close-btn" type="button" class="btn btn-ghost btn-sm" aria-label="닫기">×</button>
       </div>
-      <p class="modal-desc">글 작성·카드뉴스 기획에 사용할 AI 모델과 이미지 생성 API 키를 설정합니다. (키가 없으면 Antigravity CLI만 사용)</p>
+      <p class="modal-desc">글 작성·카드뉴스 기획에 사용할 기반 AI CLI 프로그램·모델과 이미지 생성 API 키를 설정합니다.</p>
 
       <div class="modal-scroll-body">
       <div class="settings-provider-card">
         <div class="settings-provider-head">
           <div class="settings-provider-title">
-            <strong>글·기획 AI 모델 (Antigravity CLI)</strong>
+            <strong>기반 AI CLI 프로그램 · 모델</strong>
+            <span id="ai-cli-status-pill" class="pill pill-neutral">확인 중</span>
+          </div>
+          <div class="row-actions">
+            <button id="ai-cli-verify-btn" type="button" class="btn btn-ghost btn-sm">인증 확인</button>
+            <button id="ai-cli-login-btn" type="button" class="btn btn-secondary btn-sm">로그인 열기</button>
           </div>
         </div>
         <div class="field">
-          <input id="model-input" type="text" list="model-presets" value="gemini-helium-low" placeholder="비우면 기본 모델 사용" aria-label="글·기획 AI 모델" />
-          <datalist id="model-presets">
-            <option value="gemini-helium-low">Helium 빠른 생성 (추천)</option>
-            <option value="gemini-helium-medium">Helium 균형</option>
-            <option value="gemini-4-carbon-low">균형 품질</option>
-            <option value="gemini-4-neon-low">고품질</option>
-            <option value="claude-sonnet-5-5-low">Claude Sonnet</option>
-            <option value="gemini-4-hydrogen-low">Hydrogen</option>
-          </datalist>
-          <p class="hint">블로그 글 생성과 카드뉴스 스토리보드 기획·검수에 공통 적용됩니다.</p>
+          <label for="ai-cli-provider-select">사용할 AI CLI 프로그램</label>
+          <select id="ai-cli-provider-select" aria-label="사용할 AI CLI 프로그램">
+            <option value="antigravity">Antigravity CLI (agy)</option>
+            <option value="gemini">Gemini CLI (gemini)</option>
+            <option value="claude">Claude CLI (claude)</option>
+            <option value="gpt">GPT / Codex CLI (codex)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="model-input">모델명 (비우면 선택한 CLI 기본 모델 사용)</label>
+          <input id="model-input" type="text" list="model-presets" value="" placeholder="비우면 기본 모델 사용" aria-label="글·기획 AI 모델" />
+          <datalist id="model-presets"></datalist>
+          <p class="hint">블로그 글 생성과 카드뉴스·쇼츠·트렌드·에이전트 기획/검수에 공통 적용됩니다.</p>
         </div>
       </div>
 
@@ -3543,7 +3670,7 @@
       <div id="settings-kie-card" class="settings-provider-card">
         <div class="settings-provider-head">
           <div class="settings-provider-title">
-            <strong>Kie.ai (이미지 · 쇼츠 영상 전용)</strong>
+            <strong>Kie.ai (이미지 · 영상 생성 전용)</strong>
             <span id="kie-status-pill" class="pill pill-neutral">미설정</span>
           </div>
           <button id="kie-docs-btn" type="button" class="btn btn-ghost btn-sm">문서 ↗</button>

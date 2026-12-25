@@ -65,8 +65,8 @@
 
   /** Formats the estimated price badge text for the chosen provider, model, and count. */
   function formatSingleImagePrice({ provider, count, modelMeta, livePrice } = {}) {
-    if (provider === "antigravity") {
-      return "기본 할당량";
+    if (provider !== "kie" && provider !== "deapi") {
+      return "API 키 설정 필요";
     }
     const n = clampImageCount(count);
     if (provider === "kie") {
@@ -198,7 +198,7 @@
     historyLoaded: false,
     busy: false,
     cancelRequested: false,
-    provider: "antigravity",
+    provider: "deapi",
     model: "",
     aspectRatio: "auto",
     count: 1,
@@ -305,9 +305,9 @@
   }
 
   function getTopbarImageLabel() {
-    const provTitleMap = { deapi: "deAPI", kie: "Kie.ai", antigravity: "Antigravity CLI" };
-    const provLabel = provTitleMap[siState.provider] || siState.provider;
-    if (siState.provider !== "antigravity" && siState.model) {
+    const provTitleMap = { deapi: "deAPI", kie: "Kie.ai" };
+    const provLabel = provTitleMap[siState.provider] || "이미지 API 미설정";
+    if (siState.model) {
       return `${provLabel} · ${siState.model}`;
     }
     return provLabel;
@@ -347,7 +347,7 @@
     const disable = siState.busy;
     if (els.providerSelect) els.providerSelect.disabled = disable;
     if (els.modelSelect) {
-      els.modelSelect.disabled = disable || siState.provider === "antigravity";
+      els.modelSelect.disabled = disable || (!isProviderConfigured("deapi") && !isProviderConfigured("kie"));
     }
     if (els.refreshModelsBtn) els.refreshModelsBtn.disabled = disable;
     if (els.aspectSelect) els.aspectSelect.disabled = disable;
@@ -421,19 +421,20 @@
     const hasKie = isProviderConfigured("kie");
 
     const preferred =
-      siState.provider && siState.provider !== "web"
+      siState.provider && siState.provider !== "web" && siState.provider !== "antigravity"
         ? siState.provider
         : sharedState.imageProvider !== "web"
           ? sharedState.imageProvider
-          : "antigravity";
+          : "deapi";
     let targetProvider = resolveEffectiveImageProvider(preferred);
-    if (targetProvider === "web") targetProvider = "antigravity";
+    if (targetProvider === "web") {
+      targetProvider = hasDeapi ? "deapi" : hasKie ? "kie" : "deapi";
+    }
     siState.provider = targetProvider;
 
     const options = [
       { value: "deapi", label: hasDeapi ? "deAPI (API 연결됨)" : "deAPI (API 키 미설정)", disabled: !hasDeapi },
       { value: "kie", label: hasKie ? "Kie.ai (API 연결됨)" : "Kie.ai (API 키 미설정)", disabled: !hasKie },
-      { value: "antigravity", label: "Antigravity CLI (기본 무료 할당량)", disabled: false },
     ];
     els.providerSelect.innerHTML = "";
     for (const o of options) {
@@ -453,12 +454,12 @@
     }
 
     els.modelSelect.innerHTML = "";
-    if (targetProvider === "antigravity") {
+    if (!hasDeapi && !hasKie) {
       const opt = document.createElement("option");
-      opt.value = "antigravity-cli";
-      opt.textContent = "Antigravity CLI 내장 이미지";
+      opt.value = "";
+      opt.textContent = "API 키 설정 필요 (deAPI / Kie.ai)";
       els.modelSelect.appendChild(opt);
-      siState.model = "antigravity-cli";
+      siState.model = "";
       els.modelSelect.disabled = true;
     } else {
       els.modelSelect.disabled = siState.busy;
@@ -653,8 +654,13 @@
       aspectRatio,
       refImagePath: siState.refImagePath,
     });
-    const provider = siState.provider === "web" ? "antigravity" : siState.provider;
-    const model = provider === "antigravity" ? null : siState.model || null;
+    const provider = siState.provider === "kie" ? "kie" : "deapi";
+    if (!isProviderConfigured(provider)) {
+      showToast("설정에서 deAPI 또는 Kie.ai API 키를 먼저 등록해 주세요.");
+      openSettingsModal?.();
+      return;
+    }
+    const model = siState.model || null;
 
     setBusy(true);
     setStatus(`${count}장 생성 중...`);
@@ -672,7 +678,7 @@
         path: res.path,
         prompt: res.prompt || promptText,
         provider: res.provider || provider,
-        model: res.model || model || "antigravity-cli",
+        model: res.model || model || "",
         width: res.width || 0,
         height: res.height || 0,
         thumb_data_url: res.thumb_data_url || "",
@@ -731,7 +737,7 @@
 
   function bindEvents() {
     els.providerSelect?.addEventListener("change", () => {
-      siState.provider = els.providerSelect.value || "antigravity";
+      siState.provider = els.providerSelect.value || "deapi";
       siState.model = "";
       void syncProviderAndModels();
     });

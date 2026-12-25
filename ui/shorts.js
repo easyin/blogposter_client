@@ -11,14 +11,18 @@
 
   const CUSTOM_MODEL_VALUE = "__custom__";
   const DEFAULT_SHORTS_MODEL = "bytedance/seedance-2-fast";
+  const DEFAULT_VIDEO_RESOLUTION = "720p";
   const KIE_USD_PER_CREDIT = 0.005;
   const CUSTOM_MODEL_DURATIONS = [3, 5, 6, 8, 10, 12, 15, 20, 30, 45, 60];
+  const RESOLUTION_RANK = ["480p", "720p", "1080p", "1440p", "2k", "4k"];
+  const CUSTOM_MODEL_RESOLUTIONS = ["480p", "720p", "1080p", "1440p", "2k", "4k"];
   const MODEL_DURATION_PRESETS = {
     "bytedance/seedance-2-fast": [4, 5, 8, 10, 12, 15],
     "bytedance/seedance-2-mini": [4, 5, 8, 10, 12, 15],
     "bytedance/seedance-2": [4, 5, 8, 10, 12, 15],
     "bytedance/seedance-2-5-flash": [4, 5, 8, 10, 15, 20, 25, 30],
     "bytedance/seedance-2-5": [4, 5, 8, 10, 15, 20, 25, 30],
+    "bytedance/seedance-2-6-flash": [4, 5, 8, 10, 15, 20, 25, 30],
     "bytedance/seedance-2-6": [4, 5, 8, 10, 15, 20, 25, 30],
     "muse/video-2-0": [4, 5, 8, 10, 15, 20, 25, 30],
     "happywan/video": [5, 8, 10, 15, 20, 30, 45],
@@ -29,24 +33,111 @@
     "ltx/2-5-fast-audio-to-video": [6, 8, 10, 12, 14, 16, 18, 20],
   };
 
-  function getModelDurationOptions(modelObjOrId) {
-    if (modelObjOrId && typeof modelObjOrId === "object" && Array.isArray(modelObjOrId.durations) && modelObjOrId.durations.length) {
+  const MODEL_RESOLUTION_PRESETS = {
+    "bytedance/seedance-2-fast": ["480p", "720p"],
+    "bytedance/seedance-2-mini": ["480p", "720p"],
+    "bytedance/seedance-2": ["480p", "720p", "1080p", "4k"],
+    "bytedance/seedance-2-5-flash": ["480p", "720p"],
+    "bytedance/seedance-2-5": ["480p", "720p", "1080p", "4k"],
+    "bytedance/seedance-2-6-flash": ["720p", "1080p"],
+    "bytedance/seedance-2-6": ["720p", "1080p", "4k"],
+    "muse/video-2-0": ["720p"],
+    "happywan/video": ["480p", "720p", "1080p"],
+    "happywan/video-prime": ["480p", "720p", "1080p", "4k"],
+    "pixverse-v7/reference-to-video": ["480p", "720p", "1080p", "2k"],
+    "kling-4.0/reference-to-video": ["720p", "1080p", "4k"],
+    "wan/2-7-r2v": ["720p", "1080p"],
+    "ltx/2-5-fast-audio-to-video": ["720p", "1080p", "1440p"],
+  };
+
+  function normalizeResolutionId(raw) {
+    return String(raw || "").trim().toLowerCase();
+  }
+
+  function getModelResolutionOptions(modelObjOrId) {
+    if (
+      modelObjOrId &&
+      typeof modelObjOrId === "object" &&
+      Array.isArray(modelObjOrId.resolutions) &&
+      modelObjOrId.resolutions.length
+    ) {
       const cleaned = Array.from(
-        new Set(
-          modelObjOrId.durations
-            .map((v) => Math.round(Number(v)))
-            .filter((v) => Number.isFinite(v) && v >= 2 && v <= 60)
-        )
-      ).sort((a, b) => a - b);
+        new Set(modelObjOrId.resolutions.map(normalizeResolutionId).filter(Boolean))
+      );
       if (cleaned.length) return cleaned;
     }
     if (typeof modelObjOrId === "string" && modelObjOrId.trim()) {
       const norm = normalizeShortsModelId(modelObjOrId);
-      if (Array.isArray(MODEL_DURATION_PRESETS[norm])) {
-        return MODEL_DURATION_PRESETS[norm].slice();
+      if (Array.isArray(MODEL_RESOLUTION_PRESETS[norm])) {
+        return MODEL_RESOLUTION_PRESETS[norm].slice();
       }
     }
-    return CUSTOM_MODEL_DURATIONS.slice();
+    return CUSTOM_MODEL_RESOLUTIONS.slice();
+  }
+
+  function pickNearestResolution(options, preferred, fallback = DEFAULT_VIDEO_RESOLUTION) {
+    const opts = Array.isArray(options) && options.length ? options : [DEFAULT_VIDEO_RESOLUTION];
+    const pref = normalizeResolutionId(preferred);
+    const fb = normalizeResolutionId(fallback);
+    if (pref && opts.includes(pref)) return pref;
+    const prefIdx = RESOLUTION_RANK.indexOf(pref);
+    if (prefIdx >= 0) {
+      let best = opts.includes(fb) ? fb : opts[0];
+      let bestDist = Infinity;
+      for (const cand of opts) {
+        const idx = RESOLUTION_RANK.indexOf(normalizeResolutionId(cand));
+        if (idx >= 0 && Math.abs(idx - prefIdx) < bestDist) {
+          bestDist = Math.abs(idx - prefIdx);
+          best = cand;
+        }
+      }
+      return best;
+    }
+    if (fb && opts.includes(fb)) return fb;
+    return opts[0];
+  }
+
+  function formatResolutionTag(res) {
+    const norm = normalizeResolutionId(res) || DEFAULT_VIDEO_RESOLUTION;
+    if (norm === "2k") return "2K";
+    if (norm === "4k") return "4K";
+    return norm;
+  }
+
+  function formatResolutionLabel(res, { isDefault = false, isFixed = false } = {}) {
+    const tag = formatResolutionTag(res);
+    if (isFixed) return `${tag} (고정)`;
+    if (isDefault) return `${tag} (기본)`;
+    return tag;
+  }
+
+  function getModelDurationOptions(modelObjOrId, resolution = null) {
+    let base;
+    let modelId = "";
+    if (modelObjOrId && typeof modelObjOrId === "object") {
+      modelId = normalizeShortsModelId(modelObjOrId.id || "");
+      if (Array.isArray(modelObjOrId.durations) && modelObjOrId.durations.length) {
+        const cleaned = Array.from(
+          new Set(
+            modelObjOrId.durations
+              .map((v) => Math.round(Number(v)))
+              .filter((v) => Number.isFinite(v) && v >= 2 && v <= 60)
+          )
+        ).sort((a, b) => a - b);
+        if (cleaned.length) base = cleaned;
+      }
+    } else if (typeof modelObjOrId === "string" && modelObjOrId.trim()) {
+      modelId = normalizeShortsModelId(modelObjOrId);
+      if (Array.isArray(MODEL_DURATION_PRESETS[modelId])) {
+        base = MODEL_DURATION_PRESETS[modelId].slice();
+      }
+    }
+    if (!base) base = CUSTOM_MODEL_DURATIONS.slice();
+    if (modelId.startsWith("ltx/2-5-fast-") && normalizeResolutionId(resolution) === "1440p") {
+      const capped = base.filter((d) => d <= 10);
+      if (capped.length) return capped;
+    }
+    return base;
   }
 
   function pickNearestDuration(options, preferred, fallback) {
@@ -75,7 +166,7 @@
     return `$${num.toFixed(2)}`;
   }
 
-  function estimateShortsCost(modelObj, { durationSec, sceneCount = 1, withAudio = true } = {}) {
+  function estimateShortsCost(modelObj, { durationSec, sceneCount = 1, withAudio = true, resolution = null } = {}) {
     if (!modelObj) {
       return { credits: 0, usd: 0, durationSec: 0, display: "Kie.ai 크레딧 과금" };
     }
@@ -88,16 +179,25 @@
           ? reqDur
           : Number(modelObj.default_duration) || Number(supported[0]) || reqDur
         : Math.max(1, reqDur);
+    const normRes = resolution != null && String(resolution).trim()
+      ? normalizeResolutionId(resolution)
+      : "";
 
     let perClipCredits = 0;
     let rate = null;
     if (modelObj.billing_mode === "per_video") {
       perClipCredits = Number(modelObj.credits_per_video ?? modelObj.approx_credits ?? 0);
     } else {
+      const resMap = modelObj.credits_per_second_by_resolution;
+      const resRate = normRes && resMap && typeof resMap === "object" && resMap[normRes] != null
+        ? Number(resMap[normRes])
+        : null;
       rate =
         !withAudio && modelObj.credits_per_second_muted != null
           ? Number(modelObj.credits_per_second_muted)
-          : Number(modelObj.credits_per_second ?? 0);
+          : resRate != null && Number.isFinite(resRate) && resRate > 0
+            ? resRate
+            : Number(modelObj.credits_per_second ?? 0);
       if (rate > 0) {
         perClipCredits = rate * effectiveDur;
       } else {
@@ -110,18 +210,20 @@
     const crText = formatCreditsNum(totalCredits);
     const usdText = formatUsdNum(totalUsd);
     const durTag = scenes > 1 ? `${effectiveDur}초×${scenes}씬` : `${effectiveDur}초`;
+    const resTag = normRes ? `${formatResolutionTag(normRes)} · ` : "";
 
     const display =
       modelObj.billing_mode === "per_video"
-        ? `예상 약 ${crText} credits (~${usdText}) · ${durTag}${scenes === 1 ? " 고정" : ""}`
+        ? `예상 약 ${crText} credits (~${usdText}) · ${resTag}${durTag}${scenes === 1 ? " 고정" : ""}`
         : rate && rate > 0
-          ? `예상 약 ${crText} credits (~${usdText}) · ${durTag} (초당 ${formatCreditsNum(rate)}cr)`
+          ? `예상 약 ${crText} credits (~${usdText}) · ${resTag}${durTag} (초당 ${formatCreditsNum(rate)}cr)`
           : modelObj.price_display || "Kie.ai 크레딧 과금";
 
     return {
       credits: totalCredits,
       usd: totalUsd,
       durationSec: effectiveDur,
+      resolution: normRes || null,
       ratePerSecond: rate,
       display,
     };
@@ -136,6 +238,8 @@
     "bytedance/seedance-2-0-fast": "bytedance/seedance-2-fast",
     "bytedance/seedance-2-0-mini": "bytedance/seedance-2-mini",
     "bytedance/seedance-2-5-draft": "bytedance/seedance-2-5-flash",
+    "seedance-2-6-flash": "bytedance/seedance-2-6-flash",
+    "seedance2-6-flash": "bytedance/seedance-2-6-flash",
     "bytedance/seedance-1.5-pro": "bytedance/seedance-2-fast",
     "veo3_fast": DEFAULT_SHORTS_MODEL,
     "veo3_lite": DEFAULT_SHORTS_MODEL,
@@ -203,6 +307,7 @@
   function buildQuickShortsProject({
     prompt,
     model,
+    resolution = DEFAULT_VIDEO_RESOLUTION,
     aspectRatio = "9:16",
     durationSec = 8,
     withAudio = true,
@@ -213,16 +318,18 @@
     const now = Date.now();
     return {
       id: `shorts_${now}`,
-      title: cleanPrompt.slice(0, 40) || "새 쇼츠 영상",
+      title: cleanPrompt.slice(0, 40) || "새 영상 프로젝트",
       topic: cleanPrompt,
+      video_format: "short",
       aspect_ratio: aspectRatio || "9:16",
       model: model || DEFAULT_SHORTS_MODEL,
+      resolution: normalizeResolutionId(resolution) || DEFAULT_VIDEO_RESOLUTION,
       duration_sec: Math.min(60, Math.max(2, Number(durationSec) || 8)),
       with_audio: Boolean(withAudio),
       business_id: businessId || null,
       hook_line: "",
       caption: cleanPrompt,
-      hashtags: ["쇼츠", "릴스"],
+      hashtags: ["영상", "릴스"],
       style_direction: "",
       scenes: [
         {
@@ -236,6 +343,8 @@
           camera_motion: "",
           visual_prompt: cleanPrompt,
           ref_image_path: refImagePath || null,
+          storyboard_beats: [],
+          storyboard_sheet_path: null,
           video_path: null,
           video_url: null,
           model: null,
@@ -254,6 +363,127 @@
     return scenes.filter((s) => Boolean(s?.video_path)).length;
   }
 
+  function countFirstFrames(project) {
+    const scenes = Array.isArray(project?.scenes) ? project.scenes : [];
+    return scenes.filter((s) => Boolean(String(s?.ref_image_path || "").trim())).length;
+  }
+
+  function countStoryboardSheets(project) {
+    const scenes = Array.isArray(project?.scenes) ? project.scenes : [];
+    return scenes.filter((s) => Boolean(String(s?.storyboard_sheet_path || "").trim())).length;
+  }
+
+  function parseStoryboardBeatsInput(raw) {
+    return String(raw || "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 24);
+  }
+
+  function getStoryboardGridInfo(beatCount, durationSec = 8) {
+    const rawN = Number(beatCount) || 0;
+    const dur = Math.max(2, Number(durationSec) || 8);
+    const n = rawN > 0
+      ? Math.min(24, Math.max(1, Math.round(rawN)))
+      : dur <= 6 ? 4 : dur <= 12 ? 8 : dur <= 20 ? 12 : 16;
+    let cols = 4;
+    let rows = Math.ceil(n / 4);
+    if (n <= 3) {
+      cols = n;
+      rows = 1;
+    } else if (n === 4) {
+      cols = 2;
+      rows = 2;
+    } else if (n <= 6) {
+      cols = 3;
+      rows = 2;
+    } else if (n <= 8) {
+      cols = 4;
+      rows = 2;
+    } else if (n <= 12) {
+      cols = 4;
+      rows = 3;
+    } else if (n <= 16) {
+      cols = 4;
+      rows = 4;
+    }
+    return { cols, rows, count: n, label: `${n}컷 (${cols}×${rows})` };
+  }
+
+  function computeTotalDurationSec(project) {
+    const scenes = Array.isArray(project?.scenes) ? project.scenes : [];
+    const fallback = Math.min(60, Math.max(2, Number(project?.duration_sec) || 5));
+    return scenes.reduce((sum, s) => {
+      const d = Number(s?.duration_sec) || fallback;
+      return sum + Math.min(60, Math.max(2, d));
+    }, 0);
+  }
+
+  function formatDurationSummary(totalSec) {
+    const sec = Math.max(0, Math.round(Number(totalSec) || 0));
+    if (sec < 60) return `${sec}초`;
+    const m = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return rem > 0 ? `${m}분 ${rem}초` : `${m}분`;
+  }
+
+  function createEmptyStoryboardScene(index, durationSec = 8, role = "body") {
+    const dur = Math.min(60, Math.max(2, Number(durationSec) || 8));
+    return {
+      index: Math.max(0, Number(index) || 0),
+      role: String(role || "body").trim() || "body",
+      duration_sec: dur,
+      narration: "",
+      audio_mode: "auto",
+      audio_prompt: "",
+      on_screen_text: "",
+      camera_motion: "",
+      image_guidance: "",
+      first_frame_prompt: "",
+      storyboard_beats: [],
+      storyboard_sheet_path: null,
+      transition_from_prev: index === 0 ? "cut" : "cut",
+      characters: [],
+      backgrounds: [],
+      character_state: "",
+      visual_prompt: "",
+      ref_image_path: null,
+      audio_path: null,
+      audio_url: null,
+      raw_video_path: null,
+      video_path: null,
+      video_url: null,
+      model: null,
+      task_id: null,
+      status: "planned",
+      error_message: null,
+      trim_start_sec: 0,
+      trim_end_sec: 0,
+      subtitle_cues: [],
+    };
+  }
+
+  function summarizeSequelContinuity(project) {
+    const anchors = Array.isArray(project?.visual_anchors) ? project.visual_anchors : [];
+    const charBibles = Array.isArray(project?.character_bibles) ? project.character_bibles : [];
+    const bgBibles = Array.isArray(project?.background_bibles) ? project.background_bibles : [];
+    const voiceRefs = Array.isArray(project?.voice_refs) ? project.voice_refs : [];
+    const voicesWithAudio = voiceRefs.filter((v) => Boolean(String(v?.audio_path || "").trim())).length;
+    const isSequel = Boolean(project?.parent_project_id) || Number(project?.part_number || 1) > 1;
+    return {
+      isSequel,
+      partNumber: Math.max(1, Number(project?.part_number) || 1),
+      totalParts: Math.max(1, Number(project?.total_parts) || Number(project?.part_number) || 1),
+      anchorCount: anchors.length,
+      charBibleCount: charBibles.length,
+      bgBibleCount: bgBibles.length,
+      voiceCount: voiceRefs.length,
+      voicesWithAudio,
+      speakers: voiceRefs.map((v) => String(v?.speaker || "").trim()).filter(Boolean),
+    };
+  }
+
   function formatShortsModelShort(modelId) {
     const raw = String(modelId || DEFAULT_SHORTS_MODEL).trim();
     if (!raw) return DEFAULT_SHORTS_MODEL;
@@ -265,10 +495,18 @@
     switch (String(role || "").trim().toLowerCase()) {
       case "hook":
         return "후킹";
+      case "intro":
+        return "도입";
+      case "setup":
+        return "배경";
       case "body":
         return "전개";
       case "detail":
         return "핵심";
+      case "climax":
+        return "클라이맥스";
+      case "ending":
+        return "마무리";
       case "cta":
         return "CTA";
       default:
@@ -516,14 +754,31 @@
   return {
     CUSTOM_MODEL_VALUE,
     DEFAULT_SHORTS_MODEL,
+    DEFAULT_VIDEO_RESOLUTION,
     DEFAULT_REMOTION_CONFIG,
+    RESOLUTION_RANK,
+    CUSTOM_MODEL_RESOLUTIONS,
+    MODEL_RESOLUTION_PRESETS,
     hasKieApiKey,
+    normalizeResolutionId,
+    getModelResolutionOptions,
+    pickNearestResolution,
+    formatResolutionTag,
+    formatResolutionLabel,
     normalizeShortsModelId,
     resolveEffectiveShortsModel,
     parseHashtagsInput,
     formatCaptionWithHashtags,
     buildQuickShortsProject,
     countCompletedScenes,
+    countFirstFrames,
+    countStoryboardSheets,
+    parseStoryboardBeatsInput,
+    getStoryboardGridInfo,
+    computeTotalDurationSec,
+    formatDurationSummary,
+    createEmptyStoryboardScene,
+    summarizeSequelContinuity,
     formatShortsModelShort,
     formatSceneRoleLabel,
     MODEL_DURATION_PRESETS,
@@ -713,13 +968,22 @@
     modelSelect: document.getElementById("shorts-model-select"),
     imgProviderSelect: document.getElementById("shorts-img-provider-select"),
     imgModelSelect: document.getElementById("shorts-img-model-select"),
-    genFirstFramesChk: document.getElementById("shorts-gen-first-frames-chk"),
     customModelWrap: document.getElementById("shorts-custom-model-wrap"),
     customModelInput: document.getElementById("shorts-custom-model-input"),
+    resolutionSelect: document.getElementById("shorts-resolution-select"),
     priceBadge: document.getElementById("shorts-price-badge"),
     aspectSelect: document.getElementById("shorts-aspect-select"),
     durationSelect: document.getElementById("shorts-duration-select"),
     scenesSelect: document.getElementById("shorts-scenes-select"),
+    formatShortBtn: document.getElementById("shorts-format-short"),
+    formatLongBtn: document.getElementById("shorts-format-long"),
+    totalDurationHint: document.getElementById("shorts-total-duration-hint"),
+    sequelBanner: document.getElementById("shorts-sequel-banner"),
+    sequelBannerTitle: document.getElementById("shorts-sequel-banner-title"),
+    sequelBannerDesc: document.getElementById("shorts-sequel-banner-desc"),
+    sequelThumbs: document.getElementById("shorts-sequel-thumbs"),
+    syncSequelBtn: document.getElementById("shorts-sync-sequel-btn"),
+    clearSequelBtn: document.getElementById("shorts-clear-sequel-btn"),
     businessSelect: document.getElementById("shorts-business-select"),
     audioChk: document.getElementById("shorts-audio-chk"),
     pickRefBtn: document.getElementById("shorts-pick-ref-btn"),
@@ -742,8 +1006,21 @@
     projectHeading: document.getElementById("shorts-project-heading"),
     projectMeta: document.getElementById("shorts-project-meta"),
     confirmToggleBtn: document.getElementById("shorts-confirm-toggle-btn"),
+    sequelBtn: document.getElementById("shorts-sequel-btn"),
+    addSceneBtn: document.getElementById("shorts-add-scene-btn"),
+    genAllBiblesBtn: document.getElementById("shorts-gen-all-bibles-btn"),
+    addCharBibleBtn: document.getElementById("shorts-add-char-bible-btn"),
+    addBgBibleBtn: document.getElementById("shorts-add-bg-bible-btn"),
+    charBiblesList: document.getElementById("shorts-char-bibles-list"),
+    bgBiblesList: document.getElementById("shorts-bg-bibles-list"),
     genAllBtn: document.getElementById("shorts-gen-all-btn"),
+    stitchAllBtn: document.getElementById("shorts-stitch-all-btn"),
     exportBtn: document.getElementById("shorts-export-btn"),
+    finalRenderBar: document.getElementById("shorts-final-render-bar"),
+    finalRenderMeta: document.getElementById("shorts-final-render-meta"),
+    finalVideoEl: document.getElementById("shorts-final-video-el"),
+    finalOpenFolderBtn: document.getElementById("shorts-final-open-folder-btn"),
+    finalGoPublishBtn: document.getElementById("shorts-final-go-publish-btn"),
     titleInput: document.getElementById("shorts-title-input"),
     hookInput: document.getElementById("shorts-hook-input"),
     scenesList: document.getElementById("shorts-scenes-list"),
@@ -753,6 +1030,9 @@
     videoPublishBox: document.getElementById("shorts-video-publish-box"),
     manageProfilesBtn: document.getElementById("shorts-manage-profiles-btn"),
     publishBtn: document.getElementById("shorts-publish-btn"),
+    selectedBadge: document.getElementById("shorts-selected-badge"),
+    activeProfilePill: document.getElementById("shorts-active-profile-pill"),
+    checkAllLoginBtn: document.getElementById("shorts-check-all-login-btn"),
     uploadHistory: document.getElementById("shorts-upload-history"),
     uploadTargetsList: document.getElementById("shorts-upload-targets-list"),
     uploadProgressRow: document.getElementById("shorts-upload-progress-row"),
@@ -763,6 +1043,7 @@
   const sState = {
     initialized: false,
     activeStep: "setup", // "setup" | "storyboard" | "editor" | "publish"
+    videoFormat: "short", // "short" | "long"
     edSceneIdx: 0,
     edPreviewMode: "live", // "live" | "rendered"
     edRafId: null,
@@ -807,6 +1088,19 @@
     { id: "naver_tv", label: "네이버TV" },
   ];
 
+  const videoPublishBoard = bridge.createBlogStylePublishBoard
+    ? bridge.createBlogStylePublishBoard({
+        containerEl: els.uploadTargetsList,
+        profilePillEl: els.activeProfilePill,
+        checkAllBtnEl: els.checkAllLoginBtn,
+        countBadgeEl: els.selectedBadge,
+        platforms: VIDEO_PLATFORMS,
+        channel: "shorts",
+        getBusinessId: () => sState.activeProject?.business_id || els.businessSelect?.value || null,
+        defaultPrimaryPlatform: "youtube",
+      })
+    : null;
+
   function renderVideoPublishUi() {
     const proj = sState.activeProject;
     if (!proj) return;
@@ -816,156 +1110,7 @@
       els.confirmToggleBtn.className = `btn ${isConf ? "btn-success" : "btn-secondary"} btn-sm`;
     }
 
-    const bizId = proj.business_id || els.businessSelect?.value || null;
-    const defaultProf = bridge.getDefaultBrowserProfileForChannel?.(bizId, "shorts") || "";
-    const bizProfKey = `${bizId || ""}|${defaultProf}`;
-    if (bizProfKey !== sState.lastAppliedBizProfKey) {
-      sState.lastAppliedBizProfKey = bizProfKey;
-      for (const rowData of sState.uploadTargets) {
-        rowData.profile_id =
-          bridge.getDefaultBrowserProfileForChannel?.(bizId, "shorts", rowData.platform) || "";
-        rowData.authText = "미확인";
-        rowData.authCls = "pill-neutral";
-      }
-    }
-    if (els.uploadTargetsList) {
-      els.uploadTargetsList.innerHTML = "";
-      for (const rowData of sState.uploadTargets) {
-        const profiles = bridge.getSelectableBrowserProfiles?.(bizId, rowData.platform) || [
-          { id: "", displayLabel: "기본 프로필" },
-        ];
-        if (rowData.profile_id && !profiles.some((p) => p.id === rowData.profile_id)) {
-          profiles.push({ id: rowData.profile_id, displayLabel: `프로필 (${rowData.profile_id})` });
-        }
-
-        const row = document.createElement("div");
-        row.className = "upload-target-row";
-
-        const chk = document.createElement("input");
-        chk.type = "checkbox";
-        chk.checked = rowData.enabled;
-        chk.onchange = () => {
-          rowData.enabled = chk.checked;
-        };
-
-        const platSel = document.createElement("select");
-        platSel.className = "upload-target-plat-select";
-        for (const p of VIDEO_PLATFORMS) {
-          const opt = document.createElement("option");
-          opt.value = p.id;
-          opt.textContent = p.label;
-          platSel.appendChild(opt);
-        }
-        platSel.value = rowData.platform;
-        platSel.onchange = () => {
-          rowData.platform = platSel.value;
-          rowData.authText = "미확인";
-          rowData.authCls = "pill-neutral";
-          renderVideoPublishUi();
-        };
-
-        const profSel = document.createElement("select");
-        profSel.className = "upload-target-profile-select";
-        profSel.title = "이 업로드에 사용할 전용 Chrome 브라우저 프로필 선택";
-        for (const pr of profiles) {
-          const opt = document.createElement("option");
-          opt.value = pr.id;
-          opt.textContent = pr.displayLabel;
-          profSel.appendChild(opt);
-        }
-        profSel.value = rowData.profile_id || "";
-        profSel.onchange = () => {
-          rowData.profile_id = profSel.value;
-          rowData.authText = "미확인";
-          rowData.authCls = "pill-neutral";
-          renderVideoPublishUi();
-        };
-
-        row.append(chk, platSel, profSel);
-
-        if (rowData.platform === "youtube") {
-          const visSel = document.createElement("select");
-          visSel.className = "upload-target-vis-select";
-          for (const [v, lbl] of [
-            ["public", "전체공개"],
-            ["unlisted", "일부공개"],
-            ["private", "비공개"],
-          ]) {
-            const opt = document.createElement("option");
-            opt.value = v;
-            opt.textContent = lbl;
-            visSel.appendChild(opt);
-          }
-          visSel.value = rowData.visibility || "public";
-          visSel.onchange = () => {
-            rowData.visibility = visSel.value;
-          };
-          row.appendChild(visSel);
-        }
-
-        const authPill = document.createElement("span");
-        authPill.className = `pill ${rowData.authCls || "pill-neutral"}`;
-        authPill.textContent = rowData.authText || "미확인";
-
-        const chkBtn = document.createElement("button");
-        chkBtn.type = "button";
-        chkBtn.className = "btn btn-ghost btn-sm";
-        chkBtn.textContent = "확인";
-        chkBtn.onclick = async () => {
-          rowData.authText = "확인 중...";
-          rowData.authCls = "pill-loading";
-          renderVideoPublishUi();
-          try {
-            const st = await invoke("check_platform_login", {
-              platform: rowData.platform,
-              businessId: bizId,
-              profileId: rowData.profile_id || null,
-            });
-            if (st?.logged_in) {
-              rowData.authText = st.account ? `로그인됨 (${st.account})` : "로그인됨";
-              rowData.authCls = "pill-ok";
-            } else {
-              rowData.authText = "로그인 필요";
-              rowData.authCls = "pill-warn";
-            }
-          } catch (_) {
-            rowData.authText = "확인 실패";
-            rowData.authCls = "pill-err";
-          }
-          renderVideoPublishUi();
-        };
-
-        const loginBtn = document.createElement("button");
-        loginBtn.type = "button";
-        loginBtn.className = "btn btn-secondary btn-sm";
-        loginBtn.textContent = "로그인 창";
-        loginBtn.onclick = async () => {
-          try {
-            const msg = await invoke("open_login_browser", {
-              platform: rowData.platform,
-              businessId: bizId,
-              profileId: rowData.profile_id || null,
-            });
-            showToast(msg || "전용 Chrome 로그인 창을 열었습니다.");
-          } catch (err) {
-            presentParsedError(err, "로그인 창 열기 실패");
-          }
-        };
-
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "btn btn-ghost btn-sm";
-        delBtn.textContent = "×";
-        delBtn.title = "업로드 대상 제거";
-        delBtn.onclick = () => {
-          sState.uploadTargets = sState.uploadTargets.filter((t) => t.id !== rowData.id);
-          renderVideoPublishUi();
-        };
-
-        row.append(authPill, chkBtn, loginBtn, delBtn);
-        els.uploadTargetsList.appendChild(row);
-      }
-    }
+    videoPublishBoard?.render();
 
     if (els.uploadHistory) {
       const uploads = Array.isArray(proj.uploads) ? proj.uploads : [];
@@ -989,14 +1134,7 @@
 
   async function publishActiveShortsToTargets() {
     if (sState.publishBusy || !sState.activeProject) return;
-    const targets = sState.uploadTargets
-      .filter((t) => t.enabled)
-      .map((t) => ({
-        platform: t.platform,
-        profile_id: t.profile_id || null,
-        target_url: null,
-        visibility: t.platform === "youtube" ? t.visibility || "public" : null,
-      }));
+    const targets = videoPublishBoard?.getSelectedTargets() || [];
     if (!targets.length) {
       showToast("업로드할 영상 플랫폼(유튜브·틱톡·인스타·쓰레드·네이버TV)을 1개 이상 체크해 주세요.");
       return;
@@ -1054,7 +1192,7 @@
         showToast("영상 업로드에 실패했습니다. 선택한 브라우저 프로필의 로그인 상태를 확인해 주세요.");
       }
     } catch (err) {
-      presentParsedError(err, "쇼츠 영상 업로드 실패");
+      presentParsedError(err, "영상 업로드 실패");
     } finally {
       sState.publishBusy = false;
       if (els.publishBtn) els.publishBtn.disabled = false;
@@ -1066,7 +1204,7 @@
     return pure.hasKieApiKey(getImageSettings?.());
   }
 
-  function promptKieApiKey(reason = "쇼츠 영상 생성은 Kie.ai 전용입니다. Kie.ai API 키를 입력해 주세요.") {
+  function promptKieApiKey(reason = "영상 생성은 Kie.ai 전용입니다. Kie.ai API 키를 입력해 주세요.") {
     syncKieKeyGate();
     if (els.noKeyBanner) {
       els.noKeyBanner.classList.remove("hidden");
@@ -1095,18 +1233,50 @@
     }
   }
 
-  function syncModelUi(preferredDur = null) {
+  function syncModelUi(preferredDur = null, preferredRes = null) {
     if (!els.modelSelect) return;
     const preferredNum =
       typeof preferredDur === "number" && Number.isFinite(preferredDur) && preferredDur > 0
         ? Math.round(preferredDur)
         : null;
+    const preferredResStr =
+      typeof preferredRes === "string" && preferredRes.trim() ? preferredRes.trim() : null;
     const sel = els.modelSelect.value;
     const isCustom = sel === pure.CUSTOM_MODEL_VALUE;
     els.customModelWrap?.classList.toggle("hidden", !isCustom);
     const modelObj = sState.models.find((m) => m.id === sel);
+
+    let nextRes = pure.DEFAULT_VIDEO_RESOLUTION;
+    if (els.resolutionSelect) {
+      const resOpts = pure.getModelResolutionOptions(isCustom ? null : (modelObj || sel));
+      const defaultRes =
+        modelObj?.default_resolution && resOpts.includes(pure.normalizeResolutionId(modelObj.default_resolution))
+          ? pure.normalizeResolutionId(modelObj.default_resolution)
+          : resOpts.includes(pure.DEFAULT_VIDEO_RESOLUTION)
+            ? pure.DEFAULT_VIDEO_RESOLUTION
+            : resOpts[0];
+      const curRes = els.resolutionSelect.value;
+      const isFixed = resOpts.length <= 1;
+      const targetResKey = `${resOpts.join(",")}|${defaultRes}`;
+      if (els.resolutionSelect.dataset.optionsKey !== targetResKey) {
+        els.resolutionSelect.innerHTML = "";
+        for (const r of resOpts) {
+          const opt = document.createElement("option");
+          opt.value = r;
+          opt.textContent = pure.formatResolutionLabel(r, { isDefault: r === defaultRes, isFixed });
+          els.resolutionSelect.appendChild(opt);
+        }
+        els.resolutionSelect.dataset.optionsKey = targetResKey;
+      }
+      nextRes = pure.pickNearestResolution(resOpts, preferredResStr || curRes, defaultRes);
+      els.resolutionSelect.value = nextRes;
+      els.resolutionSelect.disabled = isFixed;
+    } else {
+      nextRes = preferredResStr || pure.DEFAULT_VIDEO_RESOLUTION;
+    }
+
     if (els.durationSelect) {
-      const baseOpts = pure.getModelDurationOptions(isCustom ? null : (modelObj || sel));
+      const baseOpts = pure.getModelDurationOptions(isCustom ? null : (modelObj || sel), nextRes);
       const defaultDur =
         modelObj?.default_duration && baseOpts.includes(modelObj.default_duration)
           ? modelObj.default_duration
@@ -1139,18 +1309,53 @@
     }
     if (els.priceBadge) {
       if (isCustom) {
-        els.priceBadge.textContent = "커스텀 모델";
+        els.priceBadge.textContent = `커스텀 모델 · ${pure.formatResolutionTag(nextRes)}`;
         els.priceBadge.title = "직접 입력한 Kie.ai 모델 ID는 공식 단가를 확인해 주세요.";
       } else {
         const est = pure.estimateShortsCost(modelObj, {
           durationSec: Number(els.durationSelect?.value) || modelObj?.default_duration || 8,
           sceneCount: Number(els.scenesSelect?.value) || 1,
           withAudio: Boolean(els.audioChk?.checked),
+          resolution: nextRes,
         });
         els.priceBadge.textContent = est.display;
         els.priceBadge.title = "1 credit = $0.005 기준 예상 비용 (실패 시 과금 없음 · 모델/해상도 변경 시 달라질 수 있음)";
       }
     }
+    syncVideoFormatUi();
+  }
+
+  function currentVideoFormat() {
+    const sc = Number(els.scenesSelect?.value) || 1;
+    return sState.videoFormat === "long" || sc >= 5 ? "long" : "short";
+  }
+
+  function syncVideoFormatUi() {
+    const sc = Number(els.scenesSelect?.value) || 1;
+    const dur = Number(els.durationSelect?.value) || 5;
+    const fmt = sState.videoFormat === "long" || sc >= 5 ? "long" : "short";
+    els.formatShortBtn?.classList.toggle("active", fmt === "short");
+    els.formatLongBtn?.classList.toggle("active", fmt === "long");
+    if (els.totalDurationHint) {
+      els.totalDurationHint.textContent = `총 예상 길이 약 ${pure.formatDurationSummary(sc * dur)} · ${sc}씬 × ${dur}초`;
+    }
+  }
+
+  function applyVideoFormatPreset(fmt, { updateAspect = true, updateScenes = true } = {}) {
+    const next = fmt === "long" ? "long" : "short";
+    sState.videoFormat = next;
+    if (updateAspect && els.aspectSelect) {
+      els.aspectSelect.value = next === "long" ? "16:9" : "9:16";
+    }
+    if (updateScenes && els.scenesSelect) {
+      const cur = Number(els.scenesSelect.value) || 1;
+      if (next === "long" && cur < 5) {
+        els.scenesSelect.value = "6";
+      } else if (next === "short" && cur >= 5) {
+        els.scenesSelect.value = "3";
+      }
+    }
+    syncModelUi();
   }
 
   function renderModelsSelect() {
@@ -2091,7 +2296,13 @@
     sState.busy = busy;
     if (els.planBtn) els.planBtn.disabled = busy;
     if (els.quickGenBtn) els.quickGenBtn.disabled = busy;
+    if (els.sequelBtn) els.sequelBtn.disabled = busy;
+    if (els.syncSequelBtn) els.syncSequelBtn.disabled = busy;
+    if (els.addSceneBtn) els.addSceneBtn.disabled = busy;
+    if (els.genAllFramesBtn) els.genAllFramesBtn.disabled = busy;
+    if (els.genAllBiblesBtn) els.genAllBiblesBtn.disabled = busy;
     if (els.genAllBtn) els.genAllBtn.disabled = busy;
+    if (els.stitchAllBtn) els.stitchAllBtn.disabled = busy;
     if (els.edRenderSceneBtn) els.edRenderSceneBtn.disabled = busy;
     if (els.edRenderAllBtn) els.edRenderAllBtn.disabled = busy;
     els.cancelBtn?.classList.toggle("hidden", !busy);
@@ -2113,8 +2324,8 @@
       renderSidebarEmptyState?.(
         els.projectsList,
         sState.projects.length
-          ? "검색어와 일치하는 쇼츠가 없습니다."
-          : "아직 생성한 쇼츠가 없습니다.\n주제를 입력해 Kie.ai 쇼츠 영상을 만들어 보세요."
+          ? "검색어와 일치하는 영상 프로젝트가 없습니다."
+          : "아직 생성한 영상이 없습니다.\n주제를 입력해 숏폼·장편 스토리보드 영상을 만들어 보세요."
       );
       return;
     }
@@ -2122,6 +2333,8 @@
     for (const proj of filtered) {
       const doneCnt = pure.countCompletedScenes(proj);
       const totalCnt = (proj.scenes || []).length;
+      const totalDur = pure.computeTotalDurationSec(proj);
+      const isLong = proj.video_format === "long" || totalCnt >= 5;
       const bizName = getBusinessName(proj.business_id);
       const tags = [
         {
@@ -2129,29 +2342,46 @@
           variant: doneCnt > 0 ? "ok" : "mode",
         },
       ];
+      if (isLong) {
+        tags.push({ text: "장편", variant: "biz" });
+      }
+      if (proj.series_id) {
+        tags.push({ text: `${Math.max(1, Number(proj.part_number) || 1)}화`, variant: "mode" });
+      }
       if (bizName) {
         tags.push({ text: bizName, variant: "biz", title: `업체: ${bizName}` });
       }
       if (proj.confirmed) {
         tags.push({ text: "발행 승인", variant: "ok" });
       }
-      const meta = `${pure.formatShortsModelShort(proj.model)} · ${proj.aspect_ratio || "9:16"}`;
+      const meta = `${pure.formatShortsModelShort(proj.model)} · ${proj.aspect_ratio || "9:16"} · ${pure.formatDurationSummary(totalDur)}`;
+
+      const sequelExtraBtn = document.createElement("button");
+      sequelExtraBtn.type = "button";
+      sequelExtraBtn.className = "shorts-sidebar-sequel-btn";
+      sequelExtraBtn.textContent = "+후속";
+      sequelExtraBtn.title = "캐릭터 외모·음성을 계승해 다음 화 후속편 생성";
+      sequelExtraBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (!sState.busy) void createSequelFromProject(proj.id);
+      };
 
       if (typeof createSidebarTaskItem === "function") {
         els.projectsList.appendChild(
           createSidebarTaskItem({
-            title: proj.title || "제목 없는 쇼츠",
+            title: proj.title || "제목 없는 영상",
             active: sState.activeProject?.id === proj.id,
             dataset: { shortsId: proj.id },
             tags,
             meta,
+            extraActions: [sequelExtraBtn],
             bottomRight: proj.updated_at ? formatShortTimestamp?.(proj.updated_at) || "" : "",
             onSelect: () => selectProject(proj.id),
             deleteConfig: {
               isConfirming: sState.confirmDeleteId === proj.id,
               disabled: sState.busy,
-              title: "쇼츠 삭제",
-              ariaLabel: `${proj.title || "쇼츠"} 삭제`,
+              title: "영상 프로젝트 삭제",
+              ariaLabel: `${proj.title || "영상"} 삭제`,
               onRequestConfirm: () => {
                 sState.confirmDeleteId = proj.id;
                 clearTimeout(sState.confirmDeleteTimer);
@@ -2172,9 +2402,9 @@
                   }
                   renderSidebar();
                   renderActiveProject();
-                  showToast("쇼츠 프로젝트를 삭제했습니다.");
+                  showToast("영상 프로젝트를 삭제했습니다.");
                 } catch (err) {
-                  presentParsedError(err, "쇼츠 삭제 실패");
+                  presentParsedError(err, "영상 프로젝트 삭제 실패");
                 }
               },
             },
@@ -2215,8 +2445,17 @@
     sState.activeProject = JSON.parse(JSON.stringify(found));
     if (els.topicInput) els.topicInput.value = found.topic || "";
     if (els.aspectSelect && found.aspect_ratio) els.aspectSelect.value = found.aspect_ratio;
-    if (els.scenesSelect && Array.isArray(found.scenes) && found.scenes.length >= 1 && found.scenes.length <= 4) {
-      els.scenesSelect.value = String(found.scenes.length);
+    const scLen = Array.isArray(found.scenes) ? found.scenes.length : 1;
+    sState.videoFormat = found.video_format === "long" || scLen >= 5 ? "long" : "short";
+    if (els.scenesSelect && scLen >= 1) {
+      const valStr = String(scLen);
+      if (!Array.from(els.scenesSelect.options).some((o) => o.value === valStr)) {
+        const opt = document.createElement("option");
+        opt.value = valStr;
+        opt.textContent = `${scLen}씬 (${sState.videoFormat === "long" ? "장편 스토리보드" : "커스텀"})`;
+        els.scenesSelect.appendChild(opt);
+      }
+      els.scenesSelect.value = valStr;
     }
     if (els.audioChk) els.audioChk.checked = found.with_audio !== false;
     if (els.businessSelect) els.businessSelect.value = found.business_id || "";
@@ -2231,10 +2470,104 @@
         if (els.customModelInput) els.customModelInput.value = normModel;
       }
     }
-    syncModelUi(found.duration_sec ? Number(found.duration_sec) : null);
-    sState.activeStep = "storyboard";
+    syncModelUi(found.duration_sec ? Number(found.duration_sec) : null, found.resolution || null);
+    sState.activeStep = scLen > 0 ? "storyboard" : "setup";
     renderSidebar();
+    renderSequelBanner();
     renderActiveProject();
+  }
+
+  function renderSequelBanner() {
+    if (!els.sequelBanner) return;
+    const proj = sState.activeProject;
+    const summary = pure.summarizeSequelContinuity(proj);
+    els.sequelBanner.classList.toggle("hidden", !summary.isSequel);
+    if (!summary.isSequel) return;
+
+    if (els.sequelBannerTitle) {
+      const seriesName = proj.series_title ? `${proj.series_title} · ` : "";
+      els.sequelBannerTitle.textContent = `후속편 이어쓰기 모드 (${seriesName}${summary.partNumber}화)`;
+    }
+    if (els.sequelBannerDesc) {
+      const missingAudioHint =
+        summary.voiceCount > summary.voicesWithAudio
+          ? " · 이전 화 영상(음성) 생성 후 '갱신'을 누르면 목소리까지 복제됩니다"
+          : "";
+      els.sequelBannerDesc.textContent = `계승 캐릭터 바이블 ${summary.charBibleCount}명 · 배경 바이블 ${summary.bgBibleCount}장 · 앵커 ${summary.anchorCount}컷 · 음성 ${summary.voicesWithAudio}/${summary.voiceCount}명${missingAudioHint}`;
+    }
+    if (els.sequelThumbs) {
+      els.sequelThumbs.innerHTML = "";
+      [...(proj.character_bibles || []), ...(proj.background_bibles || [])]
+        .filter((b) => b && b.path)
+        .forEach((b) => {
+          const img = document.createElement("img");
+          img.className = "shorts-sequel-thumb";
+          img.alt = b.name || "비주얼 바이블";
+          img.title = b.name || "비주얼 바이블";
+          els.sequelThumbs.appendChild(img);
+          void invoke("read_image_thumbnail", { path: b.path })
+            .then((u) => {
+              if (u) img.src = u;
+            })
+            .catch(() => {});
+        });
+      (proj.visual_anchors || []).forEach((a) => {
+        const img = document.createElement("img");
+        img.className = "shorts-sequel-thumb";
+        img.alt = a.label || "기준 캐릭터 앵커";
+        img.title = a.label || "기준 캐릭터 앵커";
+        els.sequelThumbs.appendChild(img);
+        if (a.path) {
+          void invoke("read_image_thumbnail", { path: a.path })
+            .then((u) => {
+              if (u) img.src = u;
+            })
+            .catch(() => {});
+        }
+      });
+      if ((proj.voice_refs || []).length) {
+        const vWrap = document.createElement("div");
+        vWrap.className = "shorts-sequel-voices";
+        (proj.voice_refs || []).forEach((vr) => {
+          const hasAud = Boolean(String(vr.audio_path || "").trim());
+          const pill = document.createElement("span");
+          pill.className = `pill ${hasAud ? "pill-ok" : "pill-neutral"}`;
+          pill.textContent = `${hasAud ? "🎙" : "📝"} ${vr.speaker}`;
+          pill.title = vr.description || (hasAud ? "음성 레퍼런스 계승됨" : "보이스 텍스트 묘사 계승");
+          vWrap.appendChild(pill);
+        });
+        els.sequelThumbs.appendChild(vWrap);
+      }
+    }
+  }
+
+  async function createSequelFromProject(sourceProjectId) {
+    if (sState.busy || !sourceProjectId) return;
+    setBusy(true, "이전 화 캐릭터 외모·의상·음성 레퍼런스를 계승해 후속편을 준비하는 중...", 30);
+    try {
+      const sequel = await invoke("prepare_shorts_sequel", { sourceProjectId });
+      const list = await invoke("load_shorts_projects");
+      sState.projects = Array.isArray(list) ? list : sState.projects;
+      upsertLocalProject(sequel);
+      if (els.topicInput) els.topicInput.value = "";
+      if (els.instructionsInput) els.instructionsInput.value = "";
+      if (els.aspectSelect && sequel.aspect_ratio) els.aspectSelect.value = sequel.aspect_ratio;
+      if (els.businessSelect) els.businessSelect.value = sequel.business_id || "";
+      if (els.audioChk) els.audioChk.checked = sequel.with_audio !== false;
+      sState.videoFormat = sequel.video_format === "long" ? "long" : "short";
+      syncSelectedBusinessSummary();
+      syncModelUi(sequel.duration_sec ? Number(sequel.duration_sec) : null);
+      setShortsStep("setup");
+      renderSequelBanner();
+      renderActiveProject();
+      els.topicInput?.focus();
+      const s = pure.summarizeSequelContinuity(sequel);
+      showToast(`${s.partNumber}화 후속편 준비 완료! (외모 ${s.anchorCount}컷 · 음성 ${s.voicesWithAudio}/${s.voiceCount}명 계승)`);
+    } catch (err) {
+      presentParsedError(err, "후속편 생성 준비 실패");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function hydrateVideoElement(videoEl, videoPath) {
@@ -2256,6 +2589,161 @@
     }
   }
 
+  function renderVisualBibles(proj) {
+    const renderList = (container, listKey, kind, emptyMsg) => {
+      if (!container) return;
+      container.innerHTML = "";
+      const items = Array.isArray(proj[listKey]) ? proj[listKey] : [];
+      if (!items.length) {
+        const em = document.createElement("p");
+        em.className = "shorts-bible-empty";
+        em.textContent = emptyMsg;
+        container.appendChild(em);
+        return;
+      }
+      items.forEach((item, idx) => {
+        const card = document.createElement("div");
+        card.className = "shorts-bible-card";
+        const hasPath = Boolean(String(item.path || "").trim());
+        const hasSourceRef = kind === "character" && Boolean(String(item.source_ref_path || "").trim());
+        const charOptsHtml = kind === "character"
+          ? `<label class="shorts-bible-opt" title="뒤통수·특수 헤어/모자 디테일이 중요할 때만 전신 턴어라운드에 머리를 포함합니다.">
+               <input type="checkbox" class="shorts-bible-keep-head" />
+               <span>전신에 머리 포함 <small>(뒤통수·특수 헤어 강조 시)</small></span>
+             </label>
+             <div class="shorts-bible-ref-row">
+               <button type="button" class="btn btn-ghost btn-sm shorts-bible-ref-btn" title="얼굴·의상 참고 사진을 첨부한 뒤 '✦ 생성'을 누르면 중립 회색 4패널 캐릭터 시트로 변환됩니다.">참고사진</button>
+               ${hasSourceRef ? `<span class="shorts-bible-ref-chip"><span class="shorts-bible-ref-name"></span><button type="button" class="shorts-bible-ref-clear" aria-label="참고 사진 제거">×</button></span>` : ""}
+             </div>`
+          : "";
+        card.innerHTML = `
+          <div class="shorts-bible-thumb-box">
+            <img class="shorts-bible-thumb hidden" alt="바이블 시트 미리보기" />
+            <span class="shorts-bible-placeholder">${hasPath ? "불러오는 중..." : "미생성"}</span>
+          </div>
+          <input type="text" class="shorts-bible-name" placeholder="${kind === "character" ? "인물 이름 (예: 민수)" : "배경 이름 (예: 폐교_본관)"}" />
+          <textarea rows="2" class="shorts-bible-prompt" placeholder="${kind === "character" ? "얼굴(이목구비·피부·점)·헤어(앞/뒤)·성격 표정(치아 디테일 시 입 살짝 벌림)·의상(앞/옆/뒤·신발) 영문 묘사" : "빈 공간·건축·조명·색감 영문 묘사"}"></textarea>
+          ${charOptsHtml}
+          <div class="row-actions">
+            <button type="button" class="btn btn-secondary btn-sm shorts-bible-upload-btn">업로드</button>
+            <button type="button" class="btn btn-secondary btn-sm shorts-bible-gen-btn">✦ ${hasPath ? "재생성" : "생성"}</button>
+            <button type="button" class="btn btn-danger-soft btn-sm shorts-bible-del-btn">삭제</button>
+          </div>
+        `;
+        const nameEl = card.querySelector(".shorts-bible-name");
+        const promptEl = card.querySelector(".shorts-bible-prompt");
+        const imgEl = card.querySelector(".shorts-bible-thumb");
+        const phEl = card.querySelector(".shorts-bible-placeholder");
+        const keepHeadEl = card.querySelector(".shorts-bible-keep-head");
+        const refNameEl = card.querySelector(".shorts-bible-ref-name");
+        if (nameEl) nameEl.value = item.name || "";
+        if (promptEl) promptEl.value = item.prompt || "";
+        if (keepHeadEl) {
+          keepHeadEl.checked = Boolean(item.keep_head_in_turnaround);
+          keepHeadEl.addEventListener("change", () => {
+            item.keep_head_in_turnaround = Boolean(keepHeadEl.checked);
+            scheduleProjectAutoSave();
+          });
+        }
+        if (refNameEl && hasSourceRef) {
+          const baseName = String(item.source_ref_path || "").split(/[/\\]/).pop() || "참고사진";
+          refNameEl.textContent = baseName;
+          refNameEl.title = String(item.source_ref_path || "");
+        }
+        card.querySelector(".shorts-bible-ref-btn")?.addEventListener("click", async () => {
+          try {
+            const paths = await invoke("pick_images");
+            if (Array.isArray(paths) && paths.length) {
+              item.source_ref_path = paths[0];
+              scheduleProjectAutoSave();
+              renderActiveProject();
+            }
+          } catch (err) {
+            presentParsedError(err, "참고 사진 선택 실패");
+          }
+        });
+        card.querySelector(".shorts-bible-ref-clear")?.addEventListener("click", () => {
+          item.source_ref_path = null;
+          scheduleProjectAutoSave();
+          renderActiveProject();
+        });
+        if (hasPath) {
+          void invoke("read_image_thumbnail", { path: item.path })
+            .then((u) => {
+              if (u && imgEl) {
+                imgEl.src = u;
+                imgEl.classList.remove("hidden");
+                phEl?.classList.add("hidden");
+              }
+            })
+            .catch(() => {
+              if (phEl) phEl.textContent = "이미지 없음";
+            });
+        }
+        nameEl?.addEventListener("input", () => {
+          item.name = nameEl.value;
+          scheduleProjectAutoSave();
+        });
+        promptEl?.addEventListener("input", () => {
+          item.prompt = promptEl.value;
+          scheduleProjectAutoSave();
+        });
+        card.querySelector(".shorts-bible-upload-btn")?.addEventListener("click", async () => {
+          try {
+            const paths = await invoke("pick_images");
+            if (Array.isArray(paths) && paths.length) {
+              item.path = paths[0];
+              scheduleProjectAutoSave();
+              renderActiveProject();
+            }
+          } catch (err) {
+            presentParsedError(err, "바이블 이미지 업로드 실패");
+          }
+        });
+        card.querySelector(".shorts-bible-gen-btn")?.addEventListener("click", async () => {
+          if (sState.busy) return;
+          const prov = els.imgProviderSelect?.value || proj.image_provider || "kie";
+          const mdl = els.imgModelSelect?.value || proj.image_model || null;
+          setBusy(true, `${kind === "character" ? "캐릭터" : "배경"} 바이블 시트 생성 중 (${prov})...`, 28);
+          try {
+            const updated = await invoke("generate_shorts_visual_bibles", {
+              project: sState.activeProject,
+              targetKind: kind,
+              targetIndex: idx,
+              imageProvider: prov,
+              imageModel: mdl,
+            });
+            upsertLocalProject(updated);
+            renderActiveProject();
+            showToast(`${item.name || "바이블"} 시트가 생성되었습니다!`);
+          } catch (err) {
+            presentParsedError(err, "바이블 시트 생성 실패");
+          } finally {
+            setBusy(false);
+          }
+        });
+        card.querySelector(".shorts-bible-del-btn")?.addEventListener("click", () => {
+          proj[listKey].splice(idx, 1);
+          scheduleProjectAutoSave();
+          renderActiveProject();
+        });
+        container.appendChild(card);
+      });
+    };
+    renderList(
+      els.charBiblesList,
+      "character_bibles",
+      "character",
+      "등록된 캐릭터 시트가 없습니다. '+ 인물 추가' 또는 AI 기획을 실행하세요."
+    );
+    renderList(
+      els.bgBiblesList,
+      "background_bibles",
+      "background",
+      "등록된 배경 시트가 없습니다. '+ 배경 추가' 또는 AI 기획을 실행하세요."
+    );
+  }
+
   function renderActiveProject() {
     const proj = sState.activeProject;
     if (!proj) {
@@ -2264,54 +2752,139 @@
     }
 
     const doneCnt = pure.countCompletedScenes(proj);
+    const frameCnt = pure.countFirstFrames(proj);
     const totalCnt = (proj.scenes || []).length;
+    const totalDur = pure.computeTotalDurationSec(proj);
+    const isLong = proj.video_format === "long" || totalCnt >= 5;
     const bizName = getBusinessName(proj.business_id);
-    if (els.projectHeading) els.projectHeading.textContent = proj.title || "쇼츠 스토리보드";
+    renderSequelBanner();
+    if (els.projectHeading) els.projectHeading.textContent = proj.title || "영상 스토리보드";
     if (els.projectMeta) {
       const bizPart = bizName ? `업체: ${bizName} · ` : "";
-      els.projectMeta.textContent = `${bizPart}모델: ${proj.model} (Kie.ai 전용) · 비율: ${proj.aspect_ratio} · 영상 완료: ${doneCnt}/${totalCnt}씬`;
+      const fmtLabel = isLong ? "장편" : "숏폼";
+      const seqSum = pure.summarizeSequelContinuity(proj);
+      const seqPart = seqSum.isSequel
+        ? `${seqSum.partNumber}화 · 계승 외모 ${seqSum.anchorCount}컷 · 음성 ${seqSum.voicesWithAudio}/${seqSum.voiceCount} · `
+        : "";
+      els.projectMeta.textContent = `${fmtLabel} · ${seqPart}${bizPart}총 ${totalCnt}씬 (${pure.formatDurationSummary(totalDur)}) · 영상 완료: ${doneCnt}/${totalCnt} · ${proj.aspect_ratio} · ${pure.formatResolutionTag(proj.resolution)} · ${pure.formatShortsModelShort(proj.model)}`;
     }
     if (els.titleInput) els.titleInput.value = proj.title || "";
     if (els.hookInput) els.hookInput.value = proj.hook_line || "";
     if (els.captionInput) els.captionInput.value = proj.caption || "";
     if (els.hashtagsInput) els.hashtagsInput.value = (proj.hashtags || []).join(", ");
     if (els.exportBtn) els.exportBtn.disabled = doneCnt === 0;
+    if (els.stitchAllBtn) els.stitchAllBtn.disabled = sState.busy || doneCnt === 0;
+    if (els.finalRenderBar) {
+      const hasFinal = Boolean(String(proj.rendered_video_path || "").trim());
+      els.finalRenderBar.classList.toggle("hidden", !hasFinal);
+      if (hasFinal) {
+        if (els.finalRenderMeta) {
+          els.finalRenderMeta.textContent = `전체 ${totalCnt}씬 · 약 ${pure.formatDurationSummary(totalDur)} · ${proj.aspect_ratio}`;
+        }
+        if (els.finalVideoEl && els.finalVideoEl.dataset.loadedPath !== proj.rendered_video_path) {
+          els.finalVideoEl.dataset.loadedPath = proj.rendered_video_path;
+          void hydrateVideoElement(els.finalVideoEl, proj.rendered_video_path);
+        }
+      }
+    }
     renderVideoPublishUi();
+    renderVisualBibles(proj);
     syncStepNav();
 
     if (!els.scenesList) return;
     els.scenesList.innerHTML = "";
 
+    const durationChoices = pure.getModelDurationOptions(proj.model);
+    const frameAspectClass =
+      proj.aspect_ratio === "16:9"
+        ? "is-landscape"
+        : proj.aspect_ratio === "1:1"
+          ? "is-square"
+          : "";
+
+    const roleOptions = [
+      ["hook", "후킹"],
+      ["intro", "도입"],
+      ["setup", "배경"],
+      ["body", "전개"],
+      ["detail", "핵심"],
+      ["climax", "클라이맥스"],
+      ["ending", "마무리"],
+      ["cta", "CTA"],
+    ];
+
     (proj.scenes || []).forEach((sc, idx) => {
       const card = document.createElement("div");
       card.className = "shorts-scene-card";
+      const hasFrame = Boolean(String(sc.ref_image_path || "").trim());
+      const hasSheet = Boolean(String(sc.storyboard_sheet_path || "").trim());
+      const sceneDur = Number(sc.duration_sec) || Number(proj.duration_sec) || 5;
+      const gridInfo = pure.getStoryboardGridInfo(
+        Array.isArray(sc.storyboard_beats) ? sc.storyboard_beats.length : 0,
+        sceneDur
+      );
+      const transVal = sc.transition_from_prev === "continuous" ? "continuous" : "cut";
+      const framePill = hasFrame
+        ? `<span class="pill pill-ok">${transVal === "continuous" ? "직전 끝 프레임 연결됨" : "시작 이미지 첨부됨"}</span>`
+        : transVal === "continuous"
+          ? `<span class="pill pill-neutral">직전 영상 끝 프레임 자동 연결</span>`
+          : `<span class="pill pill-neutral">시작 프레임 없음</span>`;
+      const sheetPill = hasSheet ? `<span class="pill pill-ok">콘티 완료 (${gridInfo.count}컷)</span>` : "";
       const statusPill =
         sc.video_path
           ? `<span class="pill pill-ok">MP4 생성 완료</span>`
           : sc.status === "error"
             ? `<span class="pill pill-err">오류</span>`
             : `<span class="pill pill-neutral">대기 중</span>`;
+      const mergedDurOpts = Array.from(new Set([...durationChoices, sceneDur])).sort((a, b) => a - b);
+      const roleVal = String(sc.role || (idx === 0 ? "hook" : "body")).toLowerCase();
+      const hasCustomRole = !roleOptions.some(([v]) => v === roleVal);
 
       card.innerHTML = `
         <div class="shorts-scene-head">
           <div class="row-actions">
-            <strong>씬 ${idx + 1} (${pure.formatSceneRoleLabel(sc.role)})</strong>
-            <span class="pill pill-neutral">${sc.duration_sec || proj.duration_sec || 5}초</span>
+            <strong>씬 ${idx + 1}</strong>
+            <select class="shorts-sc-role" aria-label="씬 역할">
+              ${roleOptions.map(([v, lbl]) => `<option value="${v}" ${v === roleVal ? "selected" : ""}>${lbl}</option>`).join("")}
+              ${hasCustomRole ? `<option value="${roleVal}" selected>${pure.formatSceneRoleLabel(roleVal)}</option>` : ""}
+            </select>
+            <select class="shorts-sc-duration" aria-label="씬 길이">
+              ${mergedDurOpts.map((d) => `<option value="${d}" ${d === sceneDur ? "selected" : ""}>${d}초</option>`).join("")}
+            </select>
+            ${idx > 0 || pure.summarizeSequelContinuity(proj).isSequel ? `
+            <select class="shorts-sc-transition" aria-label="전환 방식">
+              <option value="cut" ${transVal === "cut" ? "selected" : ""}>화면 전환 · 바이블로 새 컷</option>
+              <option value="continuous" ${transVal === "continuous" ? "selected" : ""}>직전 씬 이어짐 · 이전 끝 프레임</option>
+            </select>` : ""}
+            ${framePill}
+            ${sheetPill}
             ${statusPill}
           </div>
           <div class="row-actions">
-            <button type="button" class="btn btn-secondary btn-sm shorts-scene-ref-btn">📁 이미지 업로드</button>
-            <button type="button" class="btn btn-secondary btn-sm shorts-scene-img-gen-btn">✦ 이미지 ${sc.ref_image_path ? "재생성" : "생성"}</button>
-            <button type="button" class="btn btn-primary btn-sm shorts-scene-gen-btn">이 씬 생성 (Kie.ai)</button>
+            <button type="button" class="btn btn-ghost btn-sm shorts-scene-up-btn" title="위로 이동" aria-label="씬 위로 이동" ${idx === 0 ? "disabled" : ""}>↑</button>
+            <button type="button" class="btn btn-ghost btn-sm shorts-scene-down-btn" title="아래로 이동" aria-label="씬 아래로 이동" ${idx === totalCnt - 1 ? "disabled" : ""}>↓</button>
+            <button type="button" class="btn btn-danger-soft btn-sm shorts-scene-del-btn" title="씬 삭제" aria-label="씬 삭제" ${totalCnt <= 1 ? "disabled" : ""}>삭제</button>
+            <button type="button" class="btn btn-secondary btn-sm shorts-scene-ref-btn">📁 업로드</button>
+            ${hasFrame ? `<button type="button" class="btn btn-ghost btn-sm shorts-scene-ref-clear-btn" title="시작 프레임 제거">× 프레임 제거</button>` : ""}
+            <button type="button" class="btn btn-primary btn-sm shorts-scene-gen-btn">▶ 이 씬 생성</button>
           </div>
         </div>
         <div class="shorts-scene-body">
           <div class="shorts-scene-frame-col">
-            <div class="shorts-first-frame-box">
-              <img class="shorts-first-frame-img hidden" alt="첫 프레임 미리보기" />
-              <div class="shorts-first-frame-empty">첫 프레임 이미지 없음</div>
+            <div class="shorts-first-frame-box ${frameAspectClass}">
+              <img class="shorts-first-frame-img hidden" alt="시작 프레임 미리보기" />
+              <div class="shorts-first-frame-empty">${transVal === "continuous" ? "직전 영상 끝 프레임 자동 연결" : "시작 프레임 없음\n(바이블·콘티로 생성)"}</div>
             </div>
             <p class="shorts-image-guidance hint ${sc.image_guidance ? "" : "hidden"}"></p>
+            <div class="shorts-storyboard-sheet-box">
+              <img class="shorts-storyboard-sheet-img hidden" alt="스토리보드 연출 콘티 미리보기" />
+              <div class="shorts-storyboard-sheet-empty">${gridInfo.label} 연출 콘티
+영상 생성 시 자동 생성</div>
+            </div>
+            <div class="shorts-sheet-actions">
+              <button type="button" class="btn btn-secondary btn-sm shorts-scene-sheet-gen-btn" style="flex:1;">✦ 콘티 ${hasSheet ? "재생성" : "생성"} (${gridInfo.cols}×${gridInfo.rows})</button>
+              <button type="button" class="btn btn-ghost btn-sm shorts-scene-sheet-ref-btn" title="연출 콘티 이미지 직접 업로드" aria-label="연출 콘티 이미지 업로드">📁</button>
+            </div>
             <div class="shorts-scene-audio-wrap ${sc.audio_path ? "" : "hidden"}">
               <span class="hint">🎙 Seed Audio 1.5 음성</span>
               <audio class="shorts-scene-audio-el" controls preload="metadata"></audio>
@@ -2341,9 +2914,27 @@
               <label>음성·사운드 연출 (영문 권장 · 비워두면 영상 분위기 자동 반영)</label>
               <textarea rows="2" class="shorts-sc-audio-prompt" placeholder="Voice: ... / Speakers: A=... | B=... / Soundscape: ...; Background: ..."></textarea>
             </div>
+            <div class="shorts-scene-ref-meta">
+              <div class="field">
+                <label>등장 캐릭터 (쉼표 구분)</label>
+                <input type="text" class="shorts-sc-characters" placeholder="예: 민수, 지영" />
+              </div>
+              <div class="field">
+                <label>배경 시트 (쉼표 구분)</label>
+                <input type="text" class="shorts-sc-backgrounds" placeholder="예: 폐교_본관" />
+              </div>
+            </div>
             <div class="field">
-              <label>Kie.ai 영상 프롬프트 (영문 권장)</label>
-              <textarea rows="3" class="shorts-sc-prompt" placeholder="Cinematic vertical 9:16 video prompt..."></textarea>
+              <label>캐릭터 상태 변화·소품·표정 (영문 권장 · 바이블 재사용 + 텍스트 제어)</label>
+              <textarea rows="2" class="shorts-sc-char-state" placeholder="Wet jacket, dirt on sleeves, holding flashlight off, tense expression..."></textarea>
+            </div>
+            <div class="field">
+              <label class="shorts-sc-beats-label">연출 콘티 비트 (${gridInfo.label} · 구도·동작 중심 · 컷 수 제한 없음)</label>
+              <textarea rows="3" class="shorts-sc-beats" placeholder="시간순으로 한 줄에 한 컷씩 입력 (구도·자세·동작 중심, 바이블 미주입 흑백 콘티 · 최대 24컷 · 2×2 / 4×2 / 4×3 / 4×4 자동 배치)"></textarea>
+            </div>
+            <div class="field">
+              <label>영상 모션 프롬프트 (영문 권장)</label>
+              <textarea rows="3" class="shorts-sc-prompt" placeholder="Cinematic video motion prompt..."></textarea>
             </div>
             <div class="shorts-scene-ref-note hint ${sc.ref_image_path ? "" : "hidden"}"></div>
             <div class="shorts-scene-err-note hint ${sc.error_message ? "" : "hidden"}"></div>
@@ -2356,21 +2947,34 @@
         </div>
       `;
 
+      const roleEl = card.querySelector(".shorts-sc-role");
+      const durEl = card.querySelector(".shorts-sc-duration");
+      const transEl = card.querySelector(".shorts-sc-transition");
+      const charsEl = card.querySelector(".shorts-sc-characters");
+      const bgsEl = card.querySelector(".shorts-sc-backgrounds");
+      const charStateEl = card.querySelector(".shorts-sc-char-state");
       const textEl = card.querySelector(".shorts-sc-text");
       const audioModeEl = card.querySelector(".shorts-sc-audio-mode");
       const narrEl = card.querySelector(".shorts-sc-narr");
       const audioPromptEl = card.querySelector(".shorts-sc-audio-prompt");
+      const beatsEl = card.querySelector(".shorts-sc-beats");
       const promptEl = card.querySelector(".shorts-sc-prompt");
       const refNote = card.querySelector(".shorts-scene-ref-note");
       const errNote = card.querySelector(".shorts-scene-err-note");
       const guidanceEl = card.querySelector(".shorts-image-guidance");
       const frameImg = card.querySelector(".shorts-first-frame-img");
       const frameEmpty = card.querySelector(".shorts-first-frame-empty");
+      const sheetImg = card.querySelector(".shorts-storyboard-sheet-img");
+      const sheetEmpty = card.querySelector(".shorts-storyboard-sheet-empty");
 
       textEl.value = sc.on_screen_text || "";
+      if (charsEl) charsEl.value = Array.isArray(sc.characters) ? sc.characters.join(", ") : "";
+      if (bgsEl) bgsEl.value = Array.isArray(sc.backgrounds) ? sc.backgrounds.join(", ") : "";
+      if (charStateEl) charStateEl.value = sc.character_state || "";
       if (audioModeEl) audioModeEl.value = sc.audio_mode || "auto";
       narrEl.value = sc.narration || "";
       if (audioPromptEl) audioPromptEl.value = sc.audio_prompt || "";
+      if (beatsEl) beatsEl.value = Array.isArray(sc.storyboard_beats) ? sc.storyboard_beats.join("\n") : "";
       const syncAudioModeUi = () => {
         const m = audioModeEl?.value || "auto";
         const noSpeech = m === "sfx_only" || m === "silent";
@@ -2403,6 +3007,17 @@
           })
           .catch(() => {});
       }
+      if (sc.storyboard_sheet_path) {
+        void invoke("read_image_thumbnail", { path: sc.storyboard_sheet_path })
+          .then((u) => {
+            if (u && sheetImg) {
+              sheetImg.src = u;
+              sheetImg.classList.remove("hidden");
+              sheetEmpty?.classList.add("hidden");
+            }
+          })
+          .catch(() => {});
+      }
       if (sc.audio_path) {
         const audioEl = card.querySelector(".shorts-scene-audio-el");
         if (audioEl) {
@@ -2417,6 +3032,40 @@
         errNote.textContent = sc.error_message;
       }
 
+      roleEl?.addEventListener("change", () => {
+        sc.role = roleEl.value || "body";
+        scheduleProjectAutoSave();
+      });
+      transEl?.addEventListener("change", () => {
+        sc.transition_from_prev = transEl.value === "continuous" ? "continuous" : "cut";
+        if (sc.transition_from_prev === "cut" && String(sc.ref_image_path || "").endsWith("_prev_last.jpg")) {
+          sc.ref_image_path = null;
+        }
+        scheduleProjectAutoSave();
+        renderActiveProject();
+      });
+      charsEl?.addEventListener("input", () => {
+        sc.characters = charsEl.value.split(",").map((s) => s.trim()).filter(Boolean);
+        scheduleProjectAutoSave();
+      });
+      bgsEl?.addEventListener("input", () => {
+        sc.backgrounds = bgsEl.value.split(",").map((s) => s.trim()).filter(Boolean);
+        scheduleProjectAutoSave();
+      });
+      charStateEl?.addEventListener("input", () => {
+        sc.character_state = charStateEl.value;
+        scheduleProjectAutoSave();
+      });
+      durEl?.addEventListener("change", () => {
+        sc.duration_sec = Math.min(60, Math.max(2, Number(durEl.value) || 5));
+        scheduleProjectAutoSave();
+        if (els.projectMeta) {
+          const totalDurNow = pure.computeTotalDurationSec(proj);
+          const bizPart = bizName ? `업체: ${bizName} · ` : "";
+          const fmtLabel = proj.video_format === "long" || totalCnt >= 5 ? "장편" : "숏폼";
+          els.projectMeta.textContent = `${fmtLabel} · ${bizPart}총 ${totalCnt}씬 (${pure.formatDurationSummary(totalDurNow)}) · 영상 완료: ${doneCnt}/${totalCnt} · ${proj.aspect_ratio} · ${pure.formatResolutionTag(proj.resolution)} · ${pure.formatShortsModelShort(proj.model)}`;
+        }
+      });
       textEl.addEventListener("input", () => {
         sc.on_screen_text = textEl.value;
         scheduleProjectAutoSave();
@@ -2434,9 +3083,47 @@
         sc.audio_prompt = audioPromptEl.value;
         scheduleProjectAutoSave();
       });
+      beatsEl?.addEventListener("input", () => {
+        sc.storyboard_beats = pure.parseStoryboardBeatsInput(beatsEl.value);
+        const gi = pure.getStoryboardGridInfo(sc.storyboard_beats.length, sc.duration_sec || proj.duration_sec || 8);
+        const beatsLbl = card.querySelector(".shorts-sc-beats-label");
+        if (beatsLbl) beatsLbl.textContent = `연출 콘티 비트 (${gi.label} · 구도·동작 중심 · 컷 수 제한 없음)`;
+        const sheetGenBtn = card.querySelector(".shorts-scene-sheet-gen-btn");
+        if (sheetGenBtn) {
+          const curHas = Boolean(String(sc.storyboard_sheet_path || "").trim());
+          sheetGenBtn.textContent = `✦ 콘티 ${curHas ? "재생성" : "생성"} (${gi.cols}×${gi.rows})`;
+        }
+        scheduleProjectAutoSave();
+      });
       promptEl.addEventListener("input", () => {
         sc.visual_prompt = promptEl.value;
         scheduleProjectAutoSave();
+      });
+
+      card.querySelector(".shorts-scene-up-btn")?.addEventListener("click", () => {
+        if (idx <= 0) return;
+        const arr = proj.scenes;
+        [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+        arr.forEach((s, i) => { s.index = i; });
+        scheduleProjectAutoSave();
+        renderActiveProject();
+      });
+      card.querySelector(".shorts-scene-down-btn")?.addEventListener("click", () => {
+        if (idx >= proj.scenes.length - 1) return;
+        const arr = proj.scenes;
+        [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
+        arr.forEach((s, i) => { s.index = i; });
+        scheduleProjectAutoSave();
+        renderActiveProject();
+      });
+      card.querySelector(".shorts-scene-del-btn")?.addEventListener("click", () => {
+        if (proj.scenes.length <= 1) return;
+        proj.scenes.splice(idx, 1);
+        proj.scenes.forEach((s, i) => { s.index = i; });
+        proj.video_format = proj.scenes.length >= 5 ? "long" : proj.video_format === "long" ? "long" : "short";
+        scheduleProjectAutoSave();
+        renderActiveProject();
+        showToast(`씬 ${idx + 1}을 삭제했습니다.`);
       });
 
       card.querySelector(".shorts-scene-ref-btn")?.addEventListener("click", async () => {
@@ -2452,13 +3139,32 @@
         }
       });
 
-      card.querySelector(".shorts-scene-img-gen-btn")?.addEventListener("click", async () => {
-        if (sState.busy) return;
-        const prov = els.imgProviderSelect?.value || proj.image_provider || "gemini";
-        const mdl = els.imgModelSelect?.value || proj.image_model || null;
-        setBusy(true, `씬 ${idx + 1} 첫 프레임 이미지 생성 중 (${prov})...`, 28);
+      card.querySelector(".shorts-scene-ref-clear-btn")?.addEventListener("click", () => {
+        sc.ref_image_path = null;
+        scheduleProjectAutoSave();
+        renderActiveProject();
+      });
+
+      card.querySelector(".shorts-scene-sheet-ref-btn")?.addEventListener("click", async () => {
         try {
-          const updated = await invoke("generate_shorts_first_frame", {
+          const paths = await invoke("pick_images");
+          if (Array.isArray(paths) && paths.length) {
+            sc.storyboard_sheet_path = paths[0];
+            scheduleProjectAutoSave();
+            renderActiveProject();
+          }
+        } catch (err) {
+          presentParsedError(err, "8컷 지시 이미지 선택 실패");
+        }
+      });
+
+      card.querySelector(".shorts-scene-sheet-gen-btn")?.addEventListener("click", async () => {
+        if (sState.busy) return;
+        const prov = els.imgProviderSelect?.value || proj.image_provider || "kie";
+        const mdl = els.imgModelSelect?.value || proj.image_model || null;
+        setBusy(true, `씬 ${idx + 1} 8컷(4×2) 스토리보드 지시 이미지 생성 중 (${prov})...`, 28);
+        try {
+          const updated = await invoke("generate_shorts_storyboard_sheet", {
             project: sState.activeProject,
             sceneIndex: idx,
             imageProvider: prov,
@@ -2466,9 +3172,9 @@
           });
           upsertLocalProject(updated);
           renderActiveProject();
-          showToast(`씬 ${idx + 1} 첫 프레임 이미지가 생성되었습니다!`);
+          showToast(`씬 ${idx + 1} 8컷(4×2) 스토리보드 지시 이미지가 생성되었습니다!`);
         } catch (err) {
-          presentParsedError(err, "첫 프레임 이미지 생성 실패");
+          presentParsedError(err, "8컷 지시 이미지 생성 실패");
         } finally {
           setBusy(false);
         }
@@ -2502,20 +3208,29 @@
     if (sState.busy) return;
     const topic = String(els.topicInput?.value || "").trim();
     if (!topic) {
-      showToast("쇼츠 주제를 입력해 주세요.");
+      showToast("영상 주제를 입력해 주세요.");
       els.topicInput?.focus();
       return;
     }
 
-    setBusy(true, "AI가 쇼츠 대본과 장면 프롬프트를 기획하고 있습니다...", 28);
+    const fmt = currentVideoFormat();
+    setBusy(
+      true,
+      fmt === "long"
+        ? "AI가 장편 스토리보드와 비주얼 바이블을 기획하고 있습니다..."
+        : "AI가 영상 스토리보드와 비주얼 바이블을 기획하고 있습니다...",
+      28
+    );
     try {
       const bizId = els.businessSelect?.value || null;
       const biz = (getBusinesses?.() || []).find((b) => b.id === bizId) || null;
       const req = {
         topic,
         instructions: String(els.instructionsInput?.value || "").trim() || null,
-        aspect_ratio: els.aspectSelect?.value || "9:16",
+        video_format: fmt,
+        aspect_ratio: els.aspectSelect?.value || (fmt === "long" ? "16:9" : "9:16"),
         model: currentModelId(),
+        resolution: els.resolutionSelect?.value || pure.DEFAULT_VIDEO_RESOLUTION,
         duration_sec: Number(els.durationSelect?.value) || 8,
         scene_count: Number(els.scenesSelect?.value) || 1,
         with_audio: Boolean(els.audioChk?.checked),
@@ -2541,21 +3256,40 @@
               )
             : [],
         ref_image_path: sState.refImagePath || null,
-        image_provider: els.imgProviderSelect?.value || "gemini",
+        image_provider: els.imgProviderSelect?.value || "kie",
         image_model: els.imgModelSelect?.value || null,
-        generate_first_frames: els.genFirstFramesChk ? Boolean(els.genFirstFramesChk.checked) : true,
+        generate_first_frames: false,
         text_model: getTextModel?.() || null,
       };
+      const curProj = sState.activeProject;
+      if (
+        curProj &&
+        (!Array.isArray(curProj.scenes) || curProj.scenes.length === 0) &&
+        (curProj.parent_project_id || Number(curProj.part_number || 1) > 1)
+      ) {
+        req.project_id = curProj.id;
+        req.series_id = curProj.series_id || null;
+        req.series_title = curProj.series_title || null;
+        req.part_number = Number(curProj.part_number) || 2;
+        req.total_parts = Number(curProj.total_parts) || req.part_number;
+        req.parent_project_id = curProj.parent_project_id || null;
+        req.sequel_recap = curProj.sequel_recap || null;
+        req.inherited_style_direction = curProj.style_direction || null;
+        req.visual_anchors = Array.isArray(curProj.visual_anchors) ? curProj.visual_anchors : [];
+        req.character_bibles = Array.isArray(curProj.character_bibles) ? curProj.character_bibles : [];
+        req.background_bibles = Array.isArray(curProj.background_bibles) ? curProj.background_bibles : [];
+        req.voice_refs = Array.isArray(curProj.voice_refs) ? curProj.voice_refs : [];
+      }
       const planned = await invoke("plan_shorts_project", { req });
       upsertLocalProject(planned);
       setShortsStep("storyboard");
       renderActiveProject();
-      showToast("쇼츠 기획이 완료되었습니다! 이제 Kie.ai로 영상을 생성하세요.");
+      showToast("스토리보드 기획이 완료되었습니다! 비주얼 바이블과 연출 콘티를 확인하고 영상을 생성하세요.");
       if (!hasKieKey()) {
         syncKieKeyGate();
       }
     } catch (err) {
-      presentParsedError(err, "쇼츠 기획 실패");
+      presentParsedError(err, "영상 기획 실패");
     } finally {
       setBusy(false);
     }
@@ -2564,12 +3298,14 @@
   async function runGenerateVideos(sceneIndices = null) {
     if (sState.busy) return;
     if (!hasKieKey()) {
-      promptKieApiKey("쇼츠 영상 생성은 Kie.ai 전용입니다. 먼저 Kie.ai API 키를 입력해 주세요.");
+      promptKieApiKey("영상 생성은 Kie.ai 전용입니다. 먼저 Kie.ai API 키를 입력해 주세요.");
       return;
     }
     if (!sState.activeProject) return;
 
     sState.activeProject.model = currentModelId();
+    sState.activeProject.resolution =
+      els.resolutionSelect?.value || sState.activeProject.resolution || pure.DEFAULT_VIDEO_RESOLUTION;
     sState.activeProject.aspect_ratio = els.aspectSelect?.value || "9:16";
     sState.activeProject.duration_sec = Number(els.durationSelect?.value) || 8;
     sState.activeProject.with_audio = Boolean(els.audioChk?.checked);
@@ -2582,9 +3318,9 @@
       });
       upsertLocalProject(updated);
       renderActiveProject();
-      showToast("쇼츠 MP4 영상 생성이 완료되었습니다!");
+      showToast("영상 MP4 생성이 완료되었습니다!");
     } catch (err) {
-      presentParsedError(err, "쇼츠 영상 생성 실패");
+      presentParsedError(err, "영상 생성 실패");
     } finally {
       setBusy(false);
     }
@@ -2593,7 +3329,7 @@
   async function runQuickGenerate() {
     if (sState.busy) return;
     if (!hasKieKey()) {
-      promptKieApiKey("쇼츠 영상 생성은 Kie.ai 전용입니다. 먼저 Kie.ai API 키를 입력해 주세요.");
+      promptKieApiKey("영상 생성은 Kie.ai 전용입니다. 먼저 Kie.ai API 키를 입력해 주세요.");
       return;
     }
     const prompt = String(els.topicInput?.value || "").trim();
@@ -2605,6 +3341,7 @@
     const proj = pure.buildQuickShortsProject({
       prompt,
       model: currentModelId(),
+      resolution: els.resolutionSelect?.value || pure.DEFAULT_VIDEO_RESOLUTION,
       aspectRatio: els.aspectSelect?.value || "9:16",
       durationSec: Number(els.durationSelect?.value) || 8,
       withAudio: Boolean(els.audioChk?.checked),
@@ -2634,7 +3371,7 @@
     if (!sel) return;
     sel.innerHTML = '<option value="">불러오는 중...</option>';
     try {
-      const models = await invoke("list_image_models", { provider: provider || "gemini" });
+      const models = await invoke("list_image_models", { provider: provider || "kie" });
       sel.innerHTML = "";
       for (const m of Array.isArray(models) ? models : []) {
         const opt = document.createElement("option");
@@ -2660,7 +3397,7 @@
       sState.models = [];
     }
     renderModelsSelect();
-    await loadShortsImageModels(els.imgProviderSelect?.value || "gemini");
+    await loadShortsImageModels(els.imgProviderSelect?.value || "kie");
     syncBusinessSelector();
     syncKieKeyGate();
     await loadProjects();
@@ -3246,12 +3983,17 @@
   document.querySelectorAll(".shorts-quick-topic-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       const t = chip.dataset.topic || "";
+      if (chip.dataset.format === "long") {
+        applyVideoFormatPreset("long");
+      }
       if (els.topicInput && t) {
         els.topicInput.value = t;
         els.topicInput.focus();
       }
     });
   });
+  els.formatShortBtn?.addEventListener("click", () => applyVideoFormatPreset("short"));
+  els.formatLongBtn?.addEventListener("click", () => applyVideoFormatPreset("long"));
   els.useBizRefBtn?.addEventListener("click", async () => {
     const bizId = els.businessSelect?.value || "";
     const biz = (getBusinesses?.() || []).find((b) => b.id === bizId);
@@ -3269,9 +4011,14 @@
     els.refPreview?.classList.remove("hidden");
     showToast("업체 대표사진을 시작 이미지로 적용했습니다.");
   });
-  els.modelSelect?.addEventListener("change", syncModelUi);
-  els.durationSelect?.addEventListener("change", syncModelUi);
-  els.scenesSelect?.addEventListener("change", syncModelUi);
+  els.modelSelect?.addEventListener("change", () => syncModelUi());
+  els.resolutionSelect?.addEventListener("change", () => syncModelUi());
+  els.durationSelect?.addEventListener("change", () => syncModelUi());
+  els.scenesSelect?.addEventListener("change", () => {
+    const cnt = Number(els.scenesSelect?.value) || 1;
+    sState.videoFormat = cnt >= 5 ? "long" : "short";
+    syncModelUi();
+  });
   els.audioChk?.addEventListener("change", syncModelUi);
   els.searchInput?.addEventListener("input", renderSidebar);
   els.newProjectBtn?.addEventListener("click", () => {
@@ -3279,9 +4026,47 @@
     setShortsStep("setup");
     if (els.topicInput) els.topicInput.value = "";
     if (els.instructionsInput) els.instructionsInput.value = "";
+    renderSequelBanner();
     renderSidebar();
     renderActiveProject();
     els.topicInput?.focus();
+  });
+  els.sequelBtn?.addEventListener("click", () => {
+    if (sState.activeProject?.id) void createSequelFromProject(sState.activeProject.id);
+  });
+  els.syncSequelBtn?.addEventListener("click", async () => {
+    if (sState.busy || !sState.activeProject?.id) return;
+    setBusy(true, "이전 화의 최신 캐릭터 이미지·음성 레퍼런스를 갱신하는 중...", 35);
+    try {
+      const updated = await invoke("sync_shorts_sequel_continuity", {
+        projectId: sState.activeProject.id,
+      });
+      upsertLocalProject(updated);
+      renderSequelBanner();
+      renderActiveProject();
+      const s = pure.summarizeSequelContinuity(updated);
+      showToast(`이전 화 외모·음성 갱신 완료 (앵커 ${s.anchorCount}컷 · 음성 ${s.voicesWithAudio}/${s.voiceCount}명)`);
+    } catch (err) {
+      presentParsedError(err, "이전 화 외모·음성 갱신 실패");
+    } finally {
+      setBusy(false);
+    }
+  });
+  els.clearSequelBtn?.addEventListener("click", () => {
+    if (!sState.activeProject) return;
+    sState.activeProject.series_id = null;
+    sState.activeProject.series_title = null;
+    sState.activeProject.parent_project_id = null;
+    sState.activeProject.part_number = 1;
+    sState.activeProject.total_parts = 1;
+    sState.activeProject.sequel_recap = "";
+    sState.activeProject.visual_anchors = [];
+    sState.activeProject.voice_refs = [];
+    scheduleProjectAutoSave();
+    renderSequelBanner();
+    renderSidebar();
+    renderActiveProject();
+    showToast("후속편 연결을 해제했습니다.");
   });
 
   els.kieDocsBtn?.addEventListener("click", () => openExternalSafe("https://kie.ai/api-key"));
@@ -3331,7 +4116,74 @@
 
   els.planBtn?.addEventListener("click", runPlanShorts);
   els.quickGenBtn?.addEventListener("click", runQuickGenerate);
+  els.addSceneBtn?.addEventListener("click", () => {
+    if (!sState.activeProject || sState.busy) return;
+    if (!Array.isArray(sState.activeProject.scenes)) sState.activeProject.scenes = [];
+    const nextIdx = sState.activeProject.scenes.length;
+    const dur = Number(sState.activeProject.duration_sec) || Number(els.durationSelect?.value) || 8;
+    const newScene = pure.createEmptyStoryboardScene(nextIdx, dur, nextIdx === 0 ? "hook" : "body");
+    sState.activeProject.scenes.push(newScene);
+    if (sState.activeProject.scenes.length >= 5) {
+      sState.activeProject.video_format = "long";
+    }
+    scheduleProjectAutoSave();
+    renderActiveProject();
+    showToast(`씬 ${nextIdx + 1}이 추가되었습니다. 연출 콘티와 영상 프롬프트를 입력해 영상을 생성하세요.`);
+  });
+  els.addCharBibleBtn?.addEventListener("click", () => {
+    if (!sState.activeProject || sState.busy) return;
+    if (!Array.isArray(sState.activeProject.character_bibles)) sState.activeProject.character_bibles = [];
+    sState.activeProject.character_bibles.push({
+      name: `인물${sState.activeProject.character_bibles.length + 1}`,
+      prompt: "",
+      path: null,
+      keep_head_in_turnaround: false,
+      source_ref_path: null,
+    });
+    scheduleProjectAutoSave();
+    renderActiveProject();
+  });
+  els.addBgBibleBtn?.addEventListener("click", () => {
+    if (!sState.activeProject || sState.busy) return;
+    if (!Array.isArray(sState.activeProject.background_bibles)) sState.activeProject.background_bibles = [];
+    sState.activeProject.background_bibles.push({
+      name: `배경${sState.activeProject.background_bibles.length + 1}`,
+      prompt: "",
+      path: null,
+    });
+    scheduleProjectAutoSave();
+    renderActiveProject();
+  });
+  els.genAllBiblesBtn?.addEventListener("click", async () => {
+    if (sState.busy || !sState.activeProject) return;
+    const prov = els.imgProviderSelect?.value || sState.activeProject.image_provider || "kie";
+    const mdl = els.imgModelSelect?.value || sState.activeProject.image_model || null;
+    setBusy(true, `미생성 비주얼 바이블 시트 일괄 생성 중 (${prov})...`, 22);
+    try {
+      const updated = await invoke("generate_shorts_visual_bibles", {
+        project: sState.activeProject,
+        targetKind: null,
+        targetIndex: null,
+        imageProvider: prov,
+        imageModel: mdl,
+      });
+      upsertLocalProject(updated);
+      renderActiveProject();
+      showToast("비주얼 바이블 시트 생성이 완료되었습니다!");
+    } catch (err) {
+      presentParsedError(err, "비주얼 바이블 일괄 생성 실패");
+    } finally {
+      setBusy(false);
+    }
+  });
   els.genAllBtn?.addEventListener("click", () => void runGenerateVideos(null));
+  els.stitchAllBtn?.addEventListener("click", () => void runRenderRemotion(null));
+  els.finalOpenFolderBtn?.addEventListener("click", () => {
+    const p = sState.activeProject?.rendered_video_path || "";
+    const dir = p.replace(/[/\\][^/\\]+$/, "");
+    if (dir) void invoke("open_folder_path", { path: dir }).catch(() => {});
+  });
+  els.finalGoPublishBtn?.addEventListener("click", () => setShortsStep("publish"));
   els.cancelBtn?.addEventListener("click", () => void invoke("cancel_active_task").catch(() => {}));
   els.confirmToggleBtn?.addEventListener("click", async () => {
     if (!sState.activeProject) return;
@@ -3342,9 +4194,9 @@
       });
       upsertLocalProject(updated);
       renderVideoPublishUi();
-      showToast(updated.confirmed ? "쇼츠를 스케줄러 발행 승인 목록에 추가했습니다." : "쇼츠 발행 승인을 해제했습니다.");
+      showToast(updated.confirmed ? "영상 프로젝트를 스케줄러 발행 승인 목록에 추가했습니다." : "영상 발행 승인을 해제했습니다.");
     } catch (err) {
-      presentParsedError(err, "쇼츠 승인 상태 변경 실패");
+      presentParsedError(err, "영상 승인 상태 변경 실패");
     }
   });
   els.manageProfilesBtn?.addEventListener("click", () => {
@@ -3352,22 +4204,6 @@
     bridge.openBrowserProfileManager?.(bizId);
   });
   els.publishBtn?.addEventListener("click", () => void publishActiveShortsToTargets());
-  els.videoPublishBox?.querySelectorAll(".shorts-add-target-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const plat = btn.dataset.platform || "youtube";
-      const bizId = sState.activeProject?.business_id || els.businessSelect?.value || null;
-      sState.uploadTargets.push({
-        id: `sh_t_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        enabled: true,
-        platform: plat,
-        profile_id: bridge.getDefaultBrowserProfileForChannel?.(bizId, "shorts", plat) || "",
-        visibility: "public",
-        authText: "미확인",
-        authCls: "pill-neutral",
-      });
-      renderVideoPublishUi();
-    });
-  });
   els.businessSelect?.addEventListener("change", () => {
     if (sState.activeProject) {
       sState.activeProject.business_id = els.businessSelect.value || null;
@@ -3409,7 +4245,7 @@
     );
     try {
       await navigator.clipboard.writeText(text);
-      showToast("쇼츠 캡션과 해시태그를 복사했습니다.");
+      showToast("영상 캡션과 해시태그를 복사했습니다.");
     } catch (_) {}
   });
 
@@ -3425,7 +4261,7 @@
       showToast(`MP4 영상 ${res.video_count}개와 대본 파일을 내보냈습니다.`);
       void invoke("open_folder_path", { path: res.export_dir }).catch(() => {});
     } catch (err) {
-      presentParsedError(err, "쇼츠 MP4 내보내기 실패");
+      presentParsedError(err, "영상 MP4 내보내기 실패");
     }
   });
 

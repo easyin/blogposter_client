@@ -7,8 +7,7 @@ use crate::cardnews::{
 use crate::cdp;
 use crate::env_check;
 use crate::gemini::{
-    build_cli_args, classify_cli_failure, extract_json_object, run_agy_print_command,
-    strip_code_fences,
+    classify_cli_failure, extract_json_object, run_ai_prompt, strip_code_fences,
 };
 use crate::image_gen;
 use crate::platforms::{PublishMode, Visibility};
@@ -86,6 +85,10 @@ fn default_cardnews_slides() -> usize {
 
 fn default_shorts_aspect_ratio() -> String {
     "9:16".to_string()
+}
+
+fn default_shorts_resolution() -> String {
+    crate::shorts::DEFAULT_VIDEO_RESOLUTION.to_string()
 }
 
 fn default_shorts_duration() -> u32 {
@@ -188,6 +191,8 @@ pub struct AgentConfig {
     pub shorts_model: Option<String>,
     #[serde(default = "default_shorts_aspect_ratio")]
     pub shorts_aspect_ratio: String,
+    #[serde(default = "default_shorts_resolution")]
+    pub shorts_resolution: String,
     #[serde(default = "default_shorts_duration")]
     pub shorts_duration_sec: u32,
     #[serde(default = "default_shorts_scenes")]
@@ -220,7 +225,7 @@ impl Default for AgentConfig {
             blog_category: None,
             blog_image_count: default_blog_image_count(),
             blog_image_dynamic: default_blog_image_dynamic(),
-            image_provider: Some("antigravity".to_string()),
+            image_provider: None,
             image_model: None,
             image_ref_mode: default_image_ref_mode(),
             cardnews_mode_id: default_cardnews_mode(),
@@ -240,6 +245,7 @@ impl Default for AgentConfig {
             enable_shorts: false,
             shorts_model: Some(crate::shorts::DEFAULT_SHORTS_MODEL.to_string()),
             shorts_aspect_ratio: default_shorts_aspect_ratio(),
+            shorts_resolution: default_shorts_resolution(),
             shorts_duration_sec: default_shorts_duration(),
             shorts_scene_count: default_shorts_scenes(),
             shorts_with_audio: true,
@@ -628,7 +634,9 @@ pub fn normalize_agent_config(mut cfg: AgentConfig) -> AgentConfig {
     cfg.blog_name = clean_opt(cfg.blog_name.as_deref());
     cfg.blog_category = clean_opt(cfg.blog_category.as_deref());
     cfg.blog_image_count = cfg.blog_image_count.min(crate::gemini::MAX_AUTO_BLOG_IMAGES);
-    cfg.image_provider = clean_opt(cfg.image_provider.as_deref()).or_else(|| Some("antigravity".to_string()));
+    cfg.image_provider = clean_opt(cfg.image_provider.as_deref()).filter(|p| {
+        !p.eq_ignore_ascii_case("antigravity") && !p.eq_ignore_ascii_case("gemini")
+    });
     cfg.image_model = clean_opt(cfg.image_model.as_deref());
     cfg.image_ref_mode = match cfg.image_ref_mode.trim() {
         "always_img2img" | "txt2img_only" => cfg.image_ref_mode.trim().to_string(),
@@ -685,6 +693,12 @@ pub fn normalize_agent_config(mut cfg: AgentConfig) -> AgentConfig {
         .or_else(|| Some(crate::shorts::DEFAULT_SHORTS_MODEL.to_string()));
     cfg.shorts_aspect_ratio =
         crate::shorts::normalize_video_aspect_ratio(&cfg.shorts_aspect_ratio);
+    cfg.shorts_resolution = crate::shorts::normalize_video_resolution(
+        &cfg.shorts_resolution,
+        cfg.shorts_model
+            .as_deref()
+            .unwrap_or(crate::shorts::DEFAULT_SHORTS_MODEL),
+    );
     cfg.shorts_duration_sec = cfg.shorts_duration_sec.clamp(2, 60);
     cfg.shorts_scene_count = cfg.shorts_scene_count.clamp(1, 4);
     cfg.cardnews_publish_platforms =
@@ -1259,7 +1273,7 @@ pub fn build_strategist_prompt(
     p.push_str("\n[에이전트 운영 설정]\n");
     p.push_str(&format!("- 자율성 모드: {}\n", agent.config.autonomy_mode));
     p.push_str(&format!(
-        "- 허용 채널: 블로그={} ({}), 카드뉴스={} (기본모드={}, SNS업로드={}), 쇼츠(Kie.ai 전용)={} (모델={}, {}초)\n",
+        "- 허용 채널: 블로그={} ({}), 카드뉴스={} (기본모드={}, SNS업로드={}), 쇼츠(Kie.ai 전용)={} (모델={}, 해상도={}, {}초)\n",
         agent.config.enable_blog,
         agent.config.blog_platform,
         agent.config.enable_cardnews,
@@ -1274,6 +1288,7 @@ pub fn build_strategist_prompt(
             .shorts_model
             .as_deref()
             .unwrap_or(crate::shorts::DEFAULT_SHORTS_MODEL),
+        agent.config.shorts_resolution,
         agent.config.shorts_duration_sec
     ));
     p.push_str(&format!(
@@ -1733,7 +1748,7 @@ pub fn extract_urls_from_text(text: &str) -> Vec<String> {
 
 const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한 턴에 최대 6개까지 순서대로 실행)]
 1. create_or_update_business: {"name": "업체명", "category": "업종", "description": "상세소개"} — 업체 신규 등록/수정 및 에이전트 연결 (첨부 사진 자동 포함)
-2. update_agent_config: {"autonomy_mode": "approval|draft_auto|full_auto", "enable_blog": true, "enable_cardnews": true, "enable_shorts": false, "shorts_model": "bytedance/seedance-2-fast|bytedance/seedance-2-mini|bytedance/seedance-2|bytedance/seedance-2-5-flash|bytedance/seedance-2-5|bytedance/seedance-2-6|muse/video-2-0|happywan/video|happywan/video-prime|pixverse-v7/reference-to-video|kling-4.0/reference-to-video|wan/2-7-r2v|ltx/2-5-fast-audio-to-video", "shorts_duration_sec": 5, "shorts_scene_count": 1, "cardnews_publish_platforms": ["instagram","facebook","threads"], "facebook_page_url": "선택: 페이스북 페이지 URL", "blog_platform": "naver|tistory", "blog_url": "주소", "blog_image_count": "auto", "cardnews_mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "cardnews_slide_count": 6, "min_interval_hours": 24, "max_interval_hours": 168, "preferred_time": "10:00", "active_weekdays": [1,2,3,4,5], "goal": "목표", "brand_voice": "말투", "enabled": true} (변경할 키만 포함; blog_image_count는 "auto"(2000자 기준 5~8장) 또는 0~12)
+2. update_agent_config: {"autonomy_mode": "approval|draft_auto|full_auto", "enable_blog": true, "enable_cardnews": true, "enable_shorts": false, "shorts_model": "bytedance/seedance-2-fast|bytedance/seedance-2-mini|bytedance/seedance-2|bytedance/seedance-2-5-flash|bytedance/seedance-2-5|bytedance/seedance-2-6-flash|bytedance/seedance-2-6|muse/video-2-0|happywan/video|happywan/video-prime|pixverse-v7/reference-to-video|kling-4.0/reference-to-video|wan/2-7-r2v|ltx/2-5-fast-audio-to-video", "shorts_resolution": "480p|720p|1080p|1440p|2k|4k", "shorts_duration_sec": 5, "shorts_scene_count": 1, "cardnews_publish_platforms": ["instagram","facebook","threads"], "facebook_page_url": "선택: 페이스북 페이지 URL", "blog_platform": "naver|tistory", "blog_url": "주소", "blog_image_count": "auto", "cardnews_mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "cardnews_slide_count": 6, "min_interval_hours": 24, "max_interval_hours": 168, "preferred_time": "10:00", "active_weekdays": [1,2,3,4,5], "goal": "목표", "brand_voice": "말투", "enabled": true} (변경할 키만 포함; blog_image_count는 "auto"(2000자 기준 5~8장) 또는 0~12)
 3. analyze_trend: {"prompt": "트렌드 분석 주제", "manual_keywords": ["키워드1"], "range": "3m"}
 4. generate_blog_post: {"topic": "블로그 글 주제", "instructions": "추가 작성 지침", "auto_publish": false}
 5. generate_cardnews: {"topic": "카드뉴스 주제/스토리", "instructions": "추가 지침", "mode_id": "auto|info_card|swipe_comic|magazine_photo|checklist_tips", "slide_count": 6}
@@ -1747,7 +1762,7 @@ const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한
 13. generate_images: {"prompts": ["이미지 프롬프트1", "프롬프트2"], "aspect_ratio": "1:1|4:5|16:9|3:4|4:3|9:16", "provider": "deapi|kie(생략 시 설정값)", "attach_to_post_id": "선택: 생성 후 블로그 글에 첨부"} — AI 단일/배치 이미지 생성
 14. manage_posts: {"action": "list|get|update|confirm|delete", "post_id": "대상 ID", "title": "제목", "html": "본문HTML", "tags": ["태그"], "confirmed": true, "limit": 10} — 저장된 블로그 글 조회·수정·확정·삭제
 15. manage_cardnews: {"action": "list|get|confirm|delete|review_consistency|regenerate_slides|export", "deck_id": "덱 ID", "confirmed": true, "slide_indices": [0, 2], "fix_hints": {"0": "수정지침"}, "export_dir": "생략 시 ~/Downloads"} — 카드뉴스 목록/상세/발행승인/삭제/일관성 검수/슬라이드 재생성/파일 내보내기
-16. manage_scheduler: {"action": "list|create|update|toggle|delete|run_now|toggle_global", "job_id": "작업 ID", "name": "작업명", "job_action": "generate_blog|generate_cardnews|generate_and_upload_blog|upload_confirmed_blog|generate_shorts|generate_and_upload_shorts|upload_confirmed_shorts|generate_and_upload_cardnews|upload_confirmed_cardnews|analyze_trend|run_content_agent", "topic": "주제", "custom_prompt": "추가 프롬프트", "sns_platforms": ["instagram","facebook","threads"], "sns_targets": [{"platform":"instagram","profile_id":"선택"}], "video_targets": [{"platform":"youtube|tiktok|instagram|threads|naver_tv","profile_id":"선택","visibility":"public"}], "facebook_page_url": "선택", "shorts_model": "bytedance/seedance-2-fast", "shorts_duration_sec": 5, "fixed_time": "09:00", "weekdays": [1,2,3,4,5], "interval_days": 1, "enabled": true} — 예약 스케줄 작업 전체 제어 (쇼츠 생성·업로드 및 SNS 카드뉴스 멀티프로필 업로드 포함)
+16. manage_scheduler: {"action": "list|create|update|toggle|delete|run_now|toggle_global", "job_id": "작업 ID", "name": "작업명", "job_action": "generate_blog|generate_cardnews|generate_and_upload_blog|upload_confirmed_blog|generate_shorts|generate_and_upload_shorts|upload_confirmed_shorts|generate_and_upload_cardnews|upload_confirmed_cardnews|analyze_trend|run_content_agent", "topic": "주제", "custom_prompt": "추가 프롬프트", "sns_platforms": ["instagram","facebook","threads"], "sns_targets": [{"platform":"instagram","profile_id":"선택"}], "video_targets": [{"platform":"youtube|tiktok|instagram|threads|naver_tv","profile_id":"선택","visibility":"public"}], "facebook_page_url": "선택", "shorts_model": "bytedance/seedance-2-fast", "shorts_resolution": "720p", "shorts_duration_sec": 5, "fixed_time": "09:00", "weekdays": [1,2,3,4,5], "interval_days": 1, "enabled": true} — 예약 스케줄 작업 전체 제어 (쇼츠 생성·업로드 및 SNS 카드뉴스 멀티프로필 업로드 포함)
 17. manage_businesses: {"action": "list|switch|update|delete", "business_id": "업체 ID", "name": "업체명", "category": "업종", "description": "소개"} — 등록된 업체 조회·전환·수정·삭제
 18. manage_presets: {"action": "list|create|update|delete", "preset_id": "프리셋 ID", "name": "이름", "text": "지침 본문", "business_id": "생략 시 공용"} — 작성 지침 프리셋 조회·생성·수정·삭제
 19. manage_trends: {"action": "list|get|delete|queue_to_scheduler", "report_id": "리포트 ID", "job_id": "생략 시 새 큐 작업 생성", "limit": 5} — 트렌드 리포트 조회·삭제 및 추천 주제를 스케줄러 큐로 연결
@@ -1755,7 +1770,7 @@ const TOOL_CATALOG_PROMPT: &str = r#"[사용 가능한 전체 도구 목록 (한
 21. manage_app_settings: {"action": "get_status|update_image_settings|update_agent_model|check_login", "image_provider": "deapi|kie", "deapi_model": "모델ID", "kie_model": "모델ID", "text_model": "텍스트모델ID", "platform": "naver|tistory|instagram|facebook|threads|youtube|tiktok|naver_tv", "profile_id": "선택: 특정 브라우저 프로필 ID"} — API 연동 상태 확인(Kie.ai 쇼츠 키 포함·비밀키 비노출), 모델 변경, 블로그·SNS·영상 플랫폼 브라우저 프로필별 로그인 점검
 22. navigate_app: {"tab": "blog|trend|quality|cardnews|shorts|single-image|business|scheduler|agent|settings", "post_id": "선택", "deck_id": "선택", "report_id": "선택", "audit_id": "선택"} — 앱 화면 탭 전환 또는 설정 창 열기
 23. browse_url: {"url": "https://..."} — 내장 브라우저로 웹페이지를 열어 제목·본문·접근 가능 여부를 확인 (사용자가 URL을 주고 질문/요약/참고/분석을 요청하면 반드시 먼저 호출, "done": false)
-24. generate_shorts: {"topic": "쇼츠 영상 주제", "instructions": "추가 연출 지침", "model": "bytedance/seedance-2-fast|bytedance/seedance-2-mini|bytedance/seedance-2|bytedance/seedance-2-5-flash|bytedance/seedance-2-5|bytedance/seedance-2-6|muse/video-2-0|happywan/video|happywan/video-prime|pixverse-v7/reference-to-video|kling-4.0/reference-to-video|wan/2-7-r2v|ltx/2-5-fast-audio-to-video (생략 시 설정값)", "duration_sec": 5, "scene_count": 1, "aspect_ratio": "9:16|16:9|1:1", "with_audio": true, "ref_image_path": "선택: 시작 이미지 경로"} — AI 쇼츠 기획(첫 프레임 이미지 포함) + Seed Audio 1.5 음성 생성 + Kie.ai 이미지·음성 레퍼런스 영상 생성 (Kie.ai API 키 미설정 시 설정 안내 반환)
+24. generate_shorts: {"topic": "쇼츠 영상 주제", "instructions": "추가 연출 지침", "model": "bytedance/seedance-2-fast|bytedance/seedance-2-mini|bytedance/seedance-2|bytedance/seedance-2-5-flash|bytedance/seedance-2-5|bytedance/seedance-2-6-flash|bytedance/seedance-2-6|muse/video-2-0|happywan/video|happywan/video-prime|pixverse-v7/reference-to-video|kling-4.0/reference-to-video|wan/2-7-r2v|ltx/2-5-fast-audio-to-video (생략 시 설정값)", "resolution": "480p|720p|1080p|1440p|2k|4k (모델 지원 해상도, 생략 시 설정값)", "duration_sec": 5, "scene_count": 1, "aspect_ratio": "9:16|16:9|1:1", "with_audio": true, "ref_image_path": "선택: 시작 이미지 경로"} — AI 쇼츠 기획(첫 프레임 이미지 포함) + Seed Audio 1.5 음성 생성 + Kie.ai 이미지·음성 레퍼런스 영상 생성 (Kie.ai API 키 미설정 시 설정 안내 반환)
 25. manage_shorts: {"action": "list|get|confirm|delete|export", "project_id": "쇼츠 프로젝트 ID", "confirmed": true, "export_dir": "생략 시 ~/Downloads"} — 생성된 쇼츠 영상 보관함 조회·발행승인·삭제·MP4 내보내기
 26. publish_cardnews: {"deck_id": "생략 시 최근 카드뉴스", "platforms": ["instagram","facebook","threads"], "targets": [{"platform":"instagram","profile_id":"선택(다른 계정 프로필)","target_url":"선택"}], "facebook_page_url": "선택: 페이스북 페이지 URL", "profile_id": "선택: 기본 프로필 ID"} — 전용 Chrome 프로필(멀티계정 지원)로 인스타그램·페이스북·쓰레드에 카드뉴스 업로드
 27. publish_shorts: {"project_id": "생략 시 최근 쇼츠", "targets": [{"platform":"youtube|tiktok|instagram|threads|naver_tv","profile_id":"선택(다른 계정 프로필)","visibility":"public|unlisted|private"}], "scene_index": 0} — 전용 Chrome 프로필(멀티계정 지원)로 유튜브·틱톡·인스타그램·쓰레드·네이버TV에 쇼츠 MP4 업로드
@@ -2311,7 +2326,7 @@ pub(crate) async fn run_due_audits_inner(
     let agy_path = env
         .ai_cli
         .path
-        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
+        .ok_or_else(|| "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요.".to_string())?;
     let chrome_path = env.chrome.path;
 
     let (biz, posts, quality_store) = tokio::task::spawn_blocking({
@@ -2690,7 +2705,7 @@ pub(crate) async fn execute_agent_cycle_inner(
     let agy_path = env
         .ai_cli
         .path
-        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
+        .ok_or_else(|| "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요.".to_string())?;
 
     // Phase 1: Observe & Audit (5–24%)
     emit_agent_progress(
@@ -2940,13 +2955,14 @@ pub(crate) async fn execute_agent_cycle_inner(
         now_epoch_ms(),
     );
     let eff_model = scheduler::resolve_scheduler_text_model(agent.config.text_model.as_deref());
-    let strat_args = build_cli_args(&strat_prompt, eff_model.as_deref());
-    let strat_stdout = run_agy_print_command(
+    let strat_stdout = run_ai_prompt(
         &agy_path,
-        &strat_args,
+        &strat_prompt,
+        eff_model.as_deref(),
         &std::env::temp_dir(),
         AGY_AGENT_TIMEOUT_SECS,
         "TIMEOUT|에이전트 전략 수립 시간이 초과되었습니다 (140초).",
+        false,
     )
     .await?;
     let mut plan = parse_cycle_plan_json(&strat_stdout)?;
@@ -3617,12 +3633,14 @@ pub(crate) async fn execute_agent_cycle_inner(
                 let req = crate::shorts::PlanShortsRequest {
                     topic: task.topic.clone(),
                     instructions: composed_inst,
+                    video_format: crate::shorts::normalize_video_format("", agent.config.shorts_scene_count),
                     aspect_ratio: agent.config.shorts_aspect_ratio.clone(),
                     model: agent
                         .config
                         .shorts_model
                         .clone()
                         .unwrap_or_else(|| crate::shorts::DEFAULT_SHORTS_MODEL.to_string()),
+                    resolution: agent.config.shorts_resolution.clone(),
                     duration_sec: agent.config.shorts_duration_sec,
                     scene_count: agent.config.shorts_scene_count,
                     with_audio: agent.config.shorts_with_audio,
@@ -3634,6 +3652,7 @@ pub(crate) async fn execute_agent_cycle_inner(
                     image_model: None,
                     generate_first_frames: false,
                     text_model: eff_model.clone(),
+                    ..Default::default()
                 };
                 match crate::shorts::plan_shorts_project(&agy_path, &req).await {
                     Ok(planned) => {
@@ -3641,7 +3660,11 @@ pub(crate) async fn execute_agent_cycle_inner(
                         let on_p = move |msg: &str| {
                             let _ = app_c.emit("shorts-progress", msg);
                         };
-                        match crate::shorts::generate_shorts_videos(&planned, &img_settings, None, &on_p).await {
+                        let projects_path = env_check::shorts_projects_file_path();
+                        let on_saved = move |snapshot: &crate::shorts::ShortsProject| {
+                            let _ = crate::shorts::upsert_shorts_project_in(&projects_path, snapshot.clone());
+                        };
+                        match crate::shorts::generate_shorts_videos(&planned, &img_settings, None, &on_p, &on_saved).await {
                             Ok(gen_proj) => {
                                 let saved_proj = tokio::task::spawn_blocking(move || {
                                     crate::shorts::upsert_shorts_project_in(
@@ -4159,7 +4182,7 @@ pub(crate) async fn respond_inbox_item(
     let agy_path = env
         .ai_cli
         .path
-        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
+        .ok_or_else(|| "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요.".to_string())?;
 
     let (mut audit, biz, history) = tokio::task::spawn_blocking({
         let aid = audit_id.clone();
@@ -4443,7 +4466,7 @@ fn apply_chat_reply_mutations(
 
 async fn tool_generate_images(
     app: &tauri::AppHandle,
-    agy_path: &str,
+    _agy_path: &str,
     args_obj: &Value,
     fallback_prompt: &str,
     actions_summary: &mut Vec<String>,
@@ -4553,7 +4576,6 @@ async fn tool_generate_images(
         model.as_deref(),
         &inputs,
         &settings,
-        Some(agy_path),
         &|_| {},
     ))
     .await
@@ -5044,7 +5066,6 @@ async fn tool_manage_cardnews(
             match Box::pin(generate_cardnews_slides(
                 &req,
                 &img_settings,
-                Some(agy_path),
                 &env_check::cardnews_images_dir(),
                 &|_| {},
             ))
@@ -5400,6 +5421,12 @@ async fn tool_manage_scheduler(
                     }
                     if let Some(sm) = args_c.get("shorts_model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                         job.shorts_config.model = Some(sm.to_string());
+                    }
+                    if let Some(res) = args_c.get("shorts_resolution").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        job.shorts_config.resolution = crate::shorts::normalize_video_resolution(
+                            res,
+                            job.shorts_config.model.as_deref().unwrap_or(crate::shorts::DEFAULT_SHORTS_MODEL),
+                        );
                     }
                     if let Some(dur) = args_c.get("shorts_duration_sec").and_then(Value::as_u64) {
                         job.shorts_config.duration_sec = (dur as u32).clamp(2, 60);
@@ -6646,6 +6673,11 @@ async fn tool_generate_shorts(
         .map(str::to_string)
         .or_else(|| agent.config.shorts_model.clone())
         .unwrap_or_else(|| crate::shorts::DEFAULT_SHORTS_MODEL.to_string());
+    let resolution = args_obj
+        .get("resolution")
+        .and_then(Value::as_str)
+        .map(|s| crate::shorts::normalize_video_resolution(s, &model))
+        .unwrap_or_else(|| crate::shorts::normalize_video_resolution(&agent.config.shorts_resolution, &model));
     let aspect_ratio = args_obj
         .get("aspect_ratio")
         .and_then(Value::as_str)
@@ -6675,8 +6707,10 @@ async fn tool_generate_shorts(
     let req = crate::shorts::PlanShortsRequest {
         topic,
         instructions,
+        video_format: crate::shorts::normalize_video_format("", scene_count),
         aspect_ratio,
         model,
+        resolution,
         duration_sec,
         scene_count,
         with_audio,
@@ -6688,6 +6722,7 @@ async fn tool_generate_shorts(
         image_model: None,
         generate_first_frames: false,
         text_model: text_model.map(str::to_string),
+        ..Default::default()
     };
 
     let planned = match crate::shorts::plan_shorts_project(agy_path, &req).await {
@@ -6706,7 +6741,11 @@ async fn tool_generate_shorts(
     let on_p = move |msg: &str| {
         let _ = app_c.emit("shorts-progress", msg);
     };
-    match crate::shorts::generate_shorts_videos(&planned, &img_settings, None, &on_p).await {
+    let projects_path = env_check::shorts_projects_file_path();
+    let on_saved = move |snapshot: &crate::shorts::ShortsProject| {
+        let _ = crate::shorts::upsert_shorts_project_in(&projects_path, snapshot.clone());
+    };
+    match crate::shorts::generate_shorts_videos(&planned, &img_settings, None, &on_p, &on_saved).await {
         Ok(gen_proj) => {
             let saved = tokio::task::spawn_blocking(move || {
                 crate::shorts::upsert_shorts_project_in(
@@ -7453,6 +7492,12 @@ async fn dispatch_agent_tool(
             }
             if let Some(m) = args_obj.get("shorts_model").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                 agent.config.shorts_model = Some(m.to_string());
+            }
+            if let Some(res) = args_obj.get("shorts_resolution").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                agent.config.shorts_resolution = crate::shorts::normalize_video_resolution(
+                    res,
+                    agent.config.shorts_model.as_deref().unwrap_or(crate::shorts::DEFAULT_SHORTS_MODEL),
+                );
             }
             if let Some(ar) = args_obj.get("shorts_aspect_ratio").and_then(Value::as_str) {
                 agent.config.shorts_aspect_ratio = crate::shorts::normalize_video_aspect_ratio(ar);
@@ -8971,7 +9016,7 @@ pub(crate) async fn chat_with_agent(
     let agy_path = env
         .ai_cli
         .path
-        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
+        .ok_or_else(|| "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요.".to_string())?;
 
     let (biz_opt, audits, latest_trend, app_ctx) = tokio::task::spawn_blocking({
         let biz_id = agent.business_id.clone();
@@ -9049,13 +9094,14 @@ pub(crate) async fn chat_with_agent(
             p
         };
 
-        let args = build_cli_args(&prompt, model.as_deref());
-        let stdout = Box::pin(run_agy_print_command(
+        let stdout = Box::pin(run_ai_prompt(
             &agy_path,
-            &args,
+            &prompt,
+            model.as_deref(),
             &std::env::temp_dir(),
             AGY_AGENT_TIMEOUT_SECS,
             "TIMEOUT|에이전트 대화 응답 시간이 초과되었습니다 (140초).",
+            false,
         ))
         .await?;
         let parsed = parse_chat_reply_json(&stdout)?;

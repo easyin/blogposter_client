@@ -1,5 +1,4 @@
-use crate::env_check::{self, build_agy_tokio_command, strip_ansi};
-use crate::gemini::classify_cli_failure;
+use crate::env_check;
 use crate::image_fetch::{encode_base64, is_safe_public_image_url, save_normalized_image};
 use futures_util::future::join_all;
 use image::imageops::FilterType;
@@ -9,7 +8,6 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
@@ -112,10 +110,44 @@ fn clean_opt(opt: Option<String>) -> Option<String> {
 pub fn normalize_settings(mut settings: ImageSettings) -> ImageSettings {
     settings.deapi_api_key = settings.deapi_api_key.trim().to_string();
     settings.kie_api_key = settings.kie_api_key.trim().to_string();
-    settings.provider = clean_opt(settings.provider);
+    settings.provider = clean_opt(settings.provider).filter(|p| {
+        !p.eq_ignore_ascii_case("antigravity") && !p.eq_ignore_ascii_case("gemini")
+    });
     settings.deapi_model = clean_opt(settings.deapi_model);
     settings.kie_model = clean_opt(settings.kie_model);
     settings
+}
+
+pub fn resolve_image_provider(
+    preferred: Option<&str>,
+    settings: &ImageSettings,
+    prefer_kie: bool,
+) -> String {
+    if let Some(p) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = p.to_ascii_lowercase();
+        if lower == "deapi" || lower == "kie" {
+            return lower;
+        }
+    }
+    if let Some(p) = settings.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = p.to_ascii_lowercase();
+        if lower == "deapi" || lower == "kie" {
+            return lower;
+        }
+    }
+    let has_deapi = !settings.deapi_api_key.trim().is_empty();
+    let has_kie = !settings.kie_api_key.trim().is_empty();
+    if prefer_kie && has_kie {
+        "kie".to_string()
+    } else if has_deapi {
+        "deapi".to_string()
+    } else if has_kie {
+        "kie".to_string()
+    } else if prefer_kie {
+        "kie".to_string()
+    } else {
+        "deapi".to_string()
+    }
 }
 
 pub fn load_image_settings_from(path: &Path) -> Result<ImageSettings, String> {
@@ -1366,6 +1398,15 @@ fn section_priority(section: &str) -> u8 {
         || section.starts_with("CUT 2 DIALOGUE")
         || section.starts_with("CUT 1:")
         || section.starts_with("CUT 2:")
+        || section.starts_with("Character (")
+        || section.starts_with("Character:")
+        || section.starts_with("CRITICAL FACE LOCK")
+        || section.starts_with("Locations (")
+        || section.starts_with("Locations:")
+        || section.starts_with("Scene ")
+        || section.starts_with("8 chronological scene beats:")
+        || section.starts_with("Storyboard timeline (")
+        || section.starts_with("Storyboard sheet (")
     {
         2
     } else if section.starts_with("[DYNAMIC 2-PANEL")
@@ -1671,46 +1712,51 @@ pub fn build_kie_img2img_task_payload(
         "seedream/5-pro-text-to-image" => "seedream/5-pro-image-to-image",
         _ => "google/nano-banana-edit",
     };
+    let max_refs = match img2img_model {
+        "flux-2/pro-image-to-image" | "gpt-image/1.5-image-to-image" => 8,
+        _ => 10,
+    };
+    let capped_refs = &ref_urls[..ref_urls.len().min(max_refs)];
     let compacted = compact_kie_prompt(prompt, kie_prompt_max_bytes(img2img_model));
     let prompt_val = compacted.as_str();
 
     let input = match img2img_model {
         "nano-banana-3" | "nano-banana-2" | "nano-banana-pro" => json!({
             "prompt": prompt_val,
-            "image_input": ref_urls,
+            "image_input": capped_refs,
             "aspect_ratio": ratio,
             "resolution": "1K"
         }),
         "flux-2/pro-image-to-image" => json!({
             "prompt": prompt_val,
-            "input_urls": ref_urls,
+            "input_urls": capped_refs,
             "aspect_ratio": ratio,
             "resolution": "1K",
             "nsfw_checker": false
         }),
         "gpt-image/1.5-image-to-image" => json!({
             "prompt": prompt_val,
-            "input_urls": ref_urls,
+            "input_urls": capped_refs,
             "aspect_ratio": map_gpt_image_aspect(ratio),
             "quality": "medium"
         }),
         "seedream/5-5-image-to-image" => json!({
             "prompt": prompt_val,
-            "image_urls": ref_urls,
+            "image_urls": capped_refs,
             "aspect_ratio": map_seedream55_aspect(ratio),
             "size": "1K",
             "nsfw_checker": false
         }),
         "seedream/5-pro-image-to-image" => json!({
             "prompt": prompt_val,
-            "image_urls": ref_urls,
+            "image_urls": capped_refs,
             "aspect_ratio": ratio,
             "quality": "basic",
             "nsfw_checker": false
         }),
         _ => json!({
             "prompt": prompt_val,
-            "image_urls": ref_urls,
+            "image_urls": capped_refs,
             "aspect_ratio": ratio,
             "output_format": "jpeg"
         }),
@@ -2088,248 +2134,11 @@ async fn generate_kie_img2img(
 
 // ---------- Antigravity CLI Image Generation ----------
 
-fn is_image_ext(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "webp"
-            )
-        })
-}
-
-fn extract_path_from_agy_stdout(stdout: &str) -> Option<PathBuf> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let find_json_obj = |s: &str| -> Option<Value> {
-        let start = s.find('{')?;
-        let end = s.rfind('}')?;
-        if end < start {
-            return None;
-        }
-        serde_json::from_str::<Value>(&s[start..=end]).ok()
-    };
-
-    if let Some(outer) = find_json_obj(trimmed) {
-        if let Some(p) = outer.get("path").and_then(Value::as_str) {
-            return Some(PathBuf::from(p.trim()));
-        }
-        if let Some(inner_str) = outer.get("response").and_then(Value::as_str) {
-            if let Some(inner) = find_json_obj(inner_str) {
-                if let Some(p) = inner.get("path").and_then(Value::as_str) {
-                    return Some(PathBuf::from(p.trim()));
-                }
-            }
-        }
-    }
-    None
-}
-
-pub fn discover_agy_generated_image(work_dir: &Path, stdout: &str) -> Option<PathBuf> {
-    for name in ["output.png", "output.jpg", "output.jpeg", "output.webp"] {
-        let candidate = work_dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-
-    if let Some(from_json) = extract_path_from_agy_stdout(stdout) {
-        let resolved = if from_json.is_absolute() {
-            from_json
-        } else {
-            work_dir.join(from_json)
-        };
-        if resolved.is_file() && is_image_ext(&resolved) {
-            return Some(resolved);
-        }
-    }
-
-    let mut newest: Option<(SystemTime, PathBuf)> = None;
-    if let Ok(entries) = std::fs::read_dir(work_dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            let is_ref_file = p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|name| name.starts_with("reference"));
-            if p.is_file() && !is_ref_file && is_image_ext(&p) {
-                let mtime = entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(UNIX_EPOCH);
-                if newest.as_ref().is_none_or(|(t, _)| mtime > *t) {
-                    newest = Some((mtime, p));
-                }
-            }
-        }
-    }
-    newest.map(|(_, p)| p)
-}
-
-pub fn build_antigravity_image_prompt(
-    prompt: &str,
-    copied_refs: &[PathBuf],
-    aspect_hint: &str,
-    output_target: &Path,
-    work_dir: &Path,
-) -> String {
-    if !copied_refs.is_empty() {
-        let ref_lines: String = copied_refs
-            .iter()
-            .enumerate()
-            .map(|(i, p)| format!("- Reference #{}: `{}`", i + 1, p.display()))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let ref_rule = if prompt.contains("[TARGETED IMAGE EDIT") {
-            "IMPORTANT: Reference #1 is the EXACT source image to edit in-place. Strictly preserve Reference #1's art style, line weight, color palette, lighting, camera angle/framing, background environment, props, and EVERY character's face, hair, clothing/outfit, proportions, and pose EXCEPT for the specific localized edit requested below. If Reference #2+ are attached, use them ONLY as secondary series consistency guardrails — NEVER copy their background, pose, or layout into Reference #1."
-        } else if prompt.contains("SAME-SCENE CONTINUITY LOCK") {
-            "IMPORTANT: Reference #1 is the immediately preceding shot of the exact same continuous scene. Strictly keep its background room/set, props, lighting, character faces/hair/outfits, and baseline posture, changing ONLY camera angle/framing and subtle expression/gesture as requested below."
-        } else {
-            "IMPORTANT: Use the reference image(s) ONLY to preserve exact art style, color palette, lighting, and character/product identity. Do NOT clone the reference image's pose, framing, or cover/thumbnail composition — render the NEW camera shot and action described below."
-        };
-        format!(
-            "Use your image generation/editing tool directly with these reference image file path(s):\n{}\n\n\
-             {}\n\
-             {}\n\n\
-             Instruction:\n{}\n\n\
-             Do not spend unnecessary turns reading files if your image tool accepts reference paths directly. Save or copy the resulting image file to `{}` (or inside `{}`) and reply ONLY with a single JSON object: {{\"path\": \"{}\"}}.",
-            ref_lines,
-            ref_rule,
-            aspect_hint,
-            prompt,
-            output_target.display(),
-            work_dir.display(),
-            output_target.display()
-        )
-    } else {
-        format!(
-            "Use your image generation tool to create 1 high-quality illustration or editorial photo matching this description:\n{}\n\n\
-             {}\n\n\
-             Save or copy the resulting image file to `{}` (or inside `{}`) and reply ONLY with a single JSON object: {{\"path\": \"{}\"}}.",
-            aspect_hint,
-            prompt,
-            output_target.display(),
-            work_dir.display(),
-            output_target.display()
-        )
-    }
-}
-
-async fn generate_antigravity_image(
-    agy_path: &str,
-    prompt: &str,
-    ref_image_paths: &[PathBuf],
-    aspect_ratio: Option<&str>,
-    target_dims: Option<(u32, u32)>,
-    dest: &Path,
-    job_tag: &str,
-) -> Result<(u32, u32, String), String> {
-    let work_dir = env_check::generated_images_dir().join(format!("agy_job_{}", job_tag));
-    std::fs::create_dir_all(&work_dir)
-        .map_err(|e| format!("IMAGE_GEN_ERROR|임시 이미지 작업 폴더 생성 실패.|{}", e))?;
-
-    let output_target = work_dir.join("output.png");
-    let mut copied_refs: Vec<PathBuf> = Vec::new();
-    for (idx, src) in ref_image_paths.iter().take(3).enumerate() {
-        if src.is_file() {
-            let jpeg_bytes = load_reference_jpeg_bytes(src, 1280)?;
-            let ref_copy = work_dir.join(format!("reference_{}.jpg", idx + 1));
-            std::fs::write(&ref_copy, jpeg_bytes)
-                .map_err(|e| format!("IMAGE_GEN_ERROR|참고 이미지 복사 실패.|{}", e))?;
-            copied_refs.push(ref_copy);
-        }
-    }
-
-    let aspect_hint = match (aspect_ratio.map(str::trim).filter(|s| !s.is_empty()), target_dims) {
-        (Some(ar), Some((w, h))) => format!("Target aspect ratio: {} ({}x{} framing).", ar, w, h),
-        (Some(ar), None) => format!("Target aspect ratio: {}.", ar),
-        (None, Some((w, h))) => format!("Target framing: {}x{}.", w, h),
-        (None, None) => String::new(),
-    };
-
-    let agent_prompt = build_antigravity_image_prompt(
-        prompt,
-        &copied_refs,
-        &aspect_hint,
-        &output_target,
-        &work_dir,
-    );
-
-    let mut cmd = build_agy_tokio_command(agy_path);
-    cmd.args([
-        "-p",
-        &agent_prompt,
-        "--mode",
-        "auto",
-        "--dangerously-skip-permissions",
-        "--output-format",
-        "json",
-        "--disable-slash-commands",
-        "--print-timeout",
-        "240s",
-    ])
-    .current_dir(&work_dir)
-    .env("CI", "true")
-    .env("NO_BROWSER", "true")
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
-
-    let run_res = async {
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("AI_ERROR|Antigravity CLI (agy) 실행 실패.|{}", e))?;
-        let output = tokio::time::timeout(Duration::from_secs(250), child.wait_with_output())
-            .await
-            .map_err(|_| {
-                "TIMEOUT|Antigravity CLI 이미지 생성 시간이 초과되었습니다 (250초).".to_string()
-            })?
-            .map_err(|e| format!("AI_ERROR|Antigravity CLI 이미지 생성 오류.|{}", e))?;
-
-        let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
-        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-
-        if !output.status.success() {
-            return Err(classify_cli_failure(
-                output.status.code(),
-                &stdout,
-                &stderr,
-            ));
-        }
-
-        let found_path = discover_agy_generated_image(&work_dir, &stdout).ok_or_else(|| {
-            let snippet: String = stdout.chars().take(240).collect();
-            format!(
-                "IMAGE_GEN_ERROR|Antigravity CLI가 이미지 파일을 생성하지 못했습니다. deAPI 또는 Kie.ai API 키를 등록하면 더 안정적으로 이미지를 생성할 수 있습니다.|{}",
-                snippet
-            )
-        })?;
-
-        let decoded = image::open(&found_path).map_err(|e| {
-            format!(
-                "IMAGE_GEN_ERROR|Antigravity 생성 이미지를 열지 못했습니다.|{}",
-                e
-            )
-        })?;
-        save_normalized_image(decoded, dest)
-    }
-    .await;
-
-    let _ = std::fs::remove_dir_all(&work_dir);
-    run_res
-}
-
 // ---------- Batch Orchestration ----------
 
 pub fn max_concurrency_for_provider(provider: &str) -> usize {
     match provider.trim().to_ascii_lowercase().as_str() {
         "deapi" | "kie" => 4,
-        "antigravity" => 3,
         _ => 2,
     }
 }
@@ -2339,7 +2148,6 @@ pub async fn generate_images_batch(
     model: Option<&str>,
     prompts: &[ImagePromptInput],
     settings: &ImageSettings,
-    agy_path: Option<&str>,
     on_progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<Vec<GeneratedImageResult>, String> {
     generate_images_batch_into(
@@ -2349,7 +2157,6 @@ pub async fn generate_images_batch(
         model,
         prompts,
         settings,
-        agy_path,
         on_progress,
     )
     .await
@@ -2362,7 +2169,6 @@ pub async fn generate_images_batch_into(
     model: Option<&str>,
     prompts: &[ImagePromptInput],
     settings: &ImageSettings,
-    agy_path: Option<&str>,
     on_progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<Vec<GeneratedImageResult>, String> {
     generate_images_batch_with_callback(
@@ -2372,7 +2178,6 @@ pub async fn generate_images_batch_into(
         model,
         prompts,
         settings,
-        agy_path,
         on_progress,
         &|_| {},
     )
@@ -2386,7 +2191,6 @@ pub async fn generate_images_batch_with_callback(
     model: Option<&str>,
     prompts: &[ImagePromptInput],
     settings: &ImageSettings,
-    agy_path: Option<&str>,
     on_progress: &(dyn Fn(&str) + Send + Sync),
     on_item_done: &(dyn Fn(&GeneratedImageResult) + Send + Sync),
 ) -> Result<Vec<GeneratedImageResult>, String> {
@@ -2441,12 +2245,10 @@ pub async fn generate_images_batch_with_callback(
                 .unwrap_or_else(|| "z-image".to_string())
         }
         "antigravity" => {
-            if agy_path.is_none() {
-                return Err(
-                    "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string(),
-                );
-            }
-            "antigravity-cli".to_string()
+            return Err(
+                "INVALID_INPUT|Antigravity 내장 이미지 생성 기능은 삭제되었습니다. 설정에서 deAPI 또는 Kie.ai API 키를 등록해 주세요."
+                    .to_string(),
+            );
         }
         other => {
             return Err(format!(
@@ -2562,7 +2364,7 @@ pub async fn generate_images_batch_with_callback(
         max_conc.min(total)
     ));
 
-    let tasks = jobs.into_iter().enumerate().map(|(pos, job)| {
+    let tasks = jobs.into_iter().map(|job| {
         let sem_ref = &sem;
         let client_ref = &client;
         let completed_ref = &completed;
@@ -2669,34 +2471,6 @@ pub async fn generate_images_batch_with_callback(
                         (model_ref.to_string(), w, h, thumb)
                     }
                 }
-                "antigravity" => {
-                    let agy = agy_path.ok_or_else(|| {
-                        "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string()
-                    })?;
-                    let tag = format!("{}_{}_{}", stamp, pos, spec.index);
-                    let target_dims = if spec.aspect_ratio.is_some() || spec.width.is_some() {
-                        Some(resolve_aspect_dimensions(
-                            spec.aspect_ratio.as_deref(),
-                            spec.width,
-                            spec.height,
-                            1024,
-                            768,
-                        ))
-                    } else {
-                        None
-                    };
-                    let (w, h, thumb) = generate_antigravity_image(
-                        agy,
-                        job.prompt_text,
-                        &job.ref_paths,
-                        spec.aspect_ratio.as_deref(),
-                        target_dims,
-                        &dest,
-                        &tag,
-                    )
-                    .await?;
-                    (model_ref.to_string(), w, h, thumb)
-                }
                 _ => unreachable!(),
             };
 
@@ -2758,7 +2532,6 @@ pub async fn generate_images_batch_with_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::DynamicImage;
 
     #[test]
     fn image_settings_round_trip_and_trims_keys() {
@@ -2892,33 +2665,29 @@ mod tests {
     }
 
     #[test]
-    fn discover_agy_generated_image_finds_output_or_json_path() {
-        let dir = std::env::temp_dir().join(format!(
-            "bp_agy_img_test_{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+    fn normalize_and_resolve_image_provider_drop_legacy_antigravity() {
+        let s = normalize_settings(ImageSettings {
+            deapi_api_key: String::new(),
+            kie_api_key: "kie-key".to_string(),
+            provider: Some("antigravity".to_string()),
+            deapi_model: None,
+            kie_model: None,
+        });
+        assert_eq!(s.provider, None);
+        assert_eq!(resolve_image_provider(Some("antigravity"), &s, false), "kie");
+        assert_eq!(resolve_image_provider(Some("gemini"), &s, true), "kie");
+        assert_eq!(resolve_image_provider(Some("deapi"), &s, true), "deapi");
 
-        let custom = dir.join("custom.png");
-        let img = DynamicImage::new_rgb8(64, 64);
-        img.save(&custom).unwrap();
-
-        let stdout = format!(
-            r#"{{"status":"SUCCESS","response":"{{\"path\":\"{}\"}}"}}"#,
-            custom.to_string_lossy().replace('\\', "\\\\")
-        );
-        let found = discover_agy_generated_image(&dir, &stdout).unwrap();
-        assert_eq!(found, custom);
-
-        let output_png = dir.join("output.png");
-        img.save(&output_png).unwrap();
-        let found_default = discover_agy_generated_image(&dir, "").unwrap();
-        assert_eq!(found_default, output_png);
-
-        let _ = std::fs::remove_dir_all(&dir);
+        let s2 = normalize_settings(ImageSettings {
+            deapi_api_key: String::new(),
+            kie_api_key: String::new(),
+            provider: Some("gemini".to_string()),
+            deapi_model: None,
+            kie_model: None,
+        });
+        assert_eq!(s2.provider, None);
+        assert_eq!(resolve_image_provider(None, &s2, false), "deapi");
+        assert_eq!(resolve_image_provider(None, &s2, true), "kie");
     }
 
     #[test]
@@ -2996,7 +2765,6 @@ mod tests {
     fn max_concurrency_limits_providers_safely() {
         assert_eq!(max_concurrency_for_provider("deapi"), 4);
         assert_eq!(max_concurrency_for_provider("kie"), 4);
-        assert_eq!(max_concurrency_for_provider("antigravity"), 3);
         assert_eq!(max_concurrency_for_provider("unknown"), 2);
     }
 
@@ -3037,42 +2805,6 @@ mod tests {
         assert_eq!(img_payload["input"]["image_input"][1], "https://ex.com/b.jpg");
         assert_eq!(img_payload["input"]["resolution"], "1K");
         assert_eq!(img_payload["input"]["aspect_ratio"], "4:5");
-    }
-
-    #[test]
-    fn build_antigravity_image_prompt_branches_on_edit_and_same_scene() {
-        let refs = vec![PathBuf::from("/tmp/ref1.jpg"), PathBuf::from("/tmp/ref2.jpg")];
-        let out = PathBuf::from("/tmp/out.png");
-        let dir = PathBuf::from("/tmp");
-
-        let edit_p = build_antigravity_image_prompt(
-            "[TARGETED IMAGE EDIT ON SLIDE 2 OF 4]\nchange expression",
-            &refs,
-            "Target aspect ratio: 4:5.",
-            &out,
-            &dir,
-        );
-        assert!(edit_p.contains("EXACT source image to edit in-place"));
-        assert!(!edit_p.contains("Do NOT clone the reference image's pose"));
-
-        let same_p = build_antigravity_image_prompt(
-            "SAME-SCENE CONTINUITY LOCK (SLIDE 2 OF 4)",
-            &refs,
-            "Target aspect ratio: 4:5.",
-            &out,
-            &dir,
-        );
-        assert!(same_p.contains("immediately preceding shot of the exact same continuous scene"));
-        assert!(!same_p.contains("Do NOT clone the reference image's pose"));
-
-        let new_p = build_antigravity_image_prompt(
-            "CRITICAL ANTI-CLONE RULE",
-            &refs,
-            "Target aspect ratio: 4:5.",
-            &out,
-            &dir,
-        );
-        assert!(new_p.contains("Do NOT clone the reference image's pose"));
     }
 
     #[test]

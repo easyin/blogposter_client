@@ -397,6 +397,7 @@ test("shorts_auto, cardnews_sns_auto, and confirmed_cardnews_upload compile and 
   pqS.data.queue = [{ id: "qs1", topic: "말차라떼 쇼츠", custom_prompt: "", completed: false }];
   const shNode = gShorts.nodes.find((n) => n.type === "gen_shorts");
   shNode.data.model = "kling-3.0/video";
+  shNode.data.resolution = "1080p";
   shNode.data.duration_sec = 5;
   shNode.data.scene_count = 2;
 
@@ -404,6 +405,7 @@ test("shorts_auto, cardnews_sns_auto, and confirmed_cardnews_upload compile and 
   assert.equal(resShorts.ok, true);
   assert.equal(resShorts.job.action, "generate_shorts");
   assert.equal(resShorts.job.shorts_config.model, "kling-3.0/video");
+  assert.equal(resShorts.job.shorts_config.resolution, "1080p");
   assert.equal(resShorts.job.shorts_config.duration_sec, 5);
   assert.equal(resShorts.job.shorts_config.scene_count, 2);
 
@@ -411,6 +413,7 @@ test("shorts_auto, cardnews_sns_auto, and confirmed_cardnews_upload compile and 
   const rebuiltShNode = rebuiltShorts.nodes.find((n) => n.type === "gen_shorts");
   assert.ok(rebuiltShNode);
   assert.equal(rebuiltShNode.data.model, "kling-3.0/video");
+  assert.equal(rebuiltShNode.data.resolution, "1080p");
 
   // 2. Card News + SNS Upload workflow with explicit multi-profile same-platform targets
   const gCnSns = sg.createTemplateGraph("cardnews_sns_auto", "biz_c");

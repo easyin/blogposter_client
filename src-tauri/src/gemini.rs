@@ -1,4 +1,4 @@
-use crate::env_check::{build_agy_tokio_command, strip_ansi};
+use crate::env_check::{build_agy_tokio_command, strip_ansi, AiCliKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -285,27 +285,141 @@ pub fn build_prompt(req: &GenerateRequest) -> String {
     prompt
 }
 
-pub(crate) fn build_cli_args(prompt: &str, model: Option<&str>) -> Vec<String> {
-    let mut args = vec![
-        "-p".to_string(),
-        prompt.to_string(),
-        "--output-format".to_string(),
-        "json".to_string(),
-        "--disable-slash-commands".to_string(),
-        "--print-timeout".to_string(),
-        "120s".to_string(),
-    ];
-    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
-        args.push("--model".to_string());
-        args.push(m.to_string());
+pub fn sanitize_model_for_cli(kind: AiCliKind, model: Option<&str>) -> Option<&str> {
+    let m = model.map(str::trim).filter(|s| !s.is_empty())?;
+    if kind != AiCliKind::Antigravity {
+        let lower = m.to_ascii_lowercase();
+        // Ignore Antigravity-internal codenames when switching to another CLI.
+        if lower.starts_with("gemini-helium-")
+            || lower.starts_with("gemini-4-")
+            || lower.starts_with("claude-sonnet-5-5-")
+        {
+            return None;
+        }
     }
-    args
+    Some(m)
+}
+
+#[cfg(test)]
+pub(crate) fn build_cli_args(prompt: &str, model: Option<&str>) -> Vec<String> {
+    build_cli_args_for_kind(AiCliKind::Antigravity, "agy", prompt, model, 130, false)
+}
+
+pub(crate) fn build_cli_args_for_kind(
+    kind: AiCliKind,
+    cli_path: &str,
+    prompt: &str,
+    model: Option<&str>,
+    timeout_secs: u64,
+    allow_tools: bool,
+) -> Vec<String> {
+    let effective_model = sanitize_model_for_cli(kind, model);
+    match kind {
+        AiCliKind::Antigravity => {
+            let print_timeout = timeout_secs.saturating_sub(10).max(30);
+            let mut args = vec![
+                "-p".to_string(),
+                prompt.to_string(),
+                "--output-format".to_string(),
+                "json".to_string(),
+                "--disable-slash-commands".to_string(),
+                "--print-timeout".to_string(),
+                format!("{}s", print_timeout),
+            ];
+            if allow_tools {
+                args.push("--mode".to_string());
+                args.push("auto".to_string());
+                args.push("--dangerously-skip-permissions".to_string());
+            }
+            if let Some(m) = effective_model {
+                args.push("--model".to_string());
+                args.push(m.to_string());
+            }
+            args
+        }
+        AiCliKind::Gemini => {
+            let mut args = vec![
+                "-p".to_string(),
+                prompt.to_string(),
+                "--output-format".to_string(),
+                "json".to_string(),
+            ];
+            if allow_tools {
+                args.push("--approval-mode".to_string());
+                args.push("yolo".to_string());
+            }
+            if let Some(m) = effective_model {
+                args.push("--model".to_string());
+                args.push(m.to_string());
+            }
+            args
+        }
+        AiCliKind::Claude => {
+            let mut args = vec![
+                "-p".to_string(),
+                prompt.to_string(),
+                "--output-format".to_string(),
+                "json".to_string(),
+                "--no-session-persistence".to_string(),
+            ];
+            if allow_tools {
+                args.push("--permission-mode".to_string());
+                args.push("bypassPermissions".to_string());
+                args.push("--tools".to_string());
+                args.push("Read".to_string());
+            } else {
+                args.push("--tools".to_string());
+                args.push(String::new());
+            }
+            if let Some(m) = effective_model {
+                args.push("--model".to_string());
+                args.push(m.to_string());
+            }
+            args
+        }
+        AiCliKind::Gpt => {
+            let stem = Path::new(cli_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if stem == "codex" {
+                let mut args = vec![
+                    "exec".to_string(),
+                    "--skip-git-repo-check".to_string(),
+                    "--json".to_string(),
+                    "--sandbox".to_string(),
+                    "read-only".to_string(),
+                ];
+                if let Some(m) = effective_model {
+                    args.push("-m".to_string());
+                    args.push(m.to_string());
+                }
+                args.push(prompt.to_string());
+                args
+            } else {
+                let mut args = Vec::new();
+                if let Some(m) = effective_model {
+                    args.push("--model".to_string());
+                    args.push(m.to_string());
+                }
+                args.push(prompt.to_string());
+                args
+            }
+        }
+    }
 }
 
 pub(crate) fn is_invalid_model_selection(stdout: &str, stderr: &str) -> bool {
     let lower = format!("{}\n{}", stderr, stdout).to_ascii_lowercase();
     lower.contains("invalid model selection")
         || lower.contains("not recognized as a known model")
+        || lower.contains("unknown model")
+        || lower.contains("model not found")
+        || lower.contains("does not exist")
+        || lower.contains("not_found_error")
+        || lower.contains("invalid model")
+        || lower.contains("unsupported model")
 }
 
 pub(crate) fn strip_model_arg(args: &[String]) -> Option<Vec<String>> {
@@ -313,12 +427,12 @@ pub(crate) fn strip_model_arg(args: &[String]) -> Option<Vec<String>> {
     let mut removed = false;
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--model" {
+        if args[i] == "--model" || args[i] == "-m" {
             removed = true;
             i += 2;
             continue;
         }
-        if args[i].starts_with("--model=") {
+        if args[i].starts_with("--model=") || args[i].starts_with("-m=") {
             removed = true;
             i += 1;
             continue;
@@ -333,6 +447,89 @@ pub(crate) fn strip_model_arg(args: &[String]) -> Option<Vec<String>> {
     }
 }
 
+pub(crate) fn normalize_cli_stdout(kind: AiCliKind, stdout: &str) -> Result<String, String> {
+    match kind {
+        AiCliKind::Antigravity | AiCliKind::Gemini => Ok(stdout.to_string()),
+        AiCliKind::Claude => {
+            if let Some(json_slice) = extract_json_object(stdout.trim()) {
+                if let Ok(val) = serde_json::from_str::<Value>(json_slice) {
+                    if val.get("is_error").and_then(Value::as_bool) == Some(true) {
+                        return Err(classify_cli_failure_for(kind, None, stdout, ""));
+                    }
+                    if let Some(result) = val.get("result").and_then(Value::as_str) {
+                        return Ok(serde_json::json!({
+                            "status": "SUCCESS",
+                            "response": result
+                        })
+                        .to_string());
+                    }
+                }
+            }
+            Ok(stdout.to_string())
+        }
+        AiCliKind::Gpt => {
+            let mut last_text: Option<String> = None;
+            let mut last_err: Option<String> = None;
+            for line in stdout.lines() {
+                let t = line.trim();
+                if t.is_empty() || !t.starts_with('{') {
+                    continue;
+                }
+                let Ok(val) = serde_json::from_str::<Value>(t) else {
+                    continue;
+                };
+                let ev_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+                if ev_type == "turn.failed" {
+                    let msg = val
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or(t);
+                    last_err = Some(msg.to_string());
+                } else if ev_type == "error" {
+                    let msg = val.get("message").and_then(Value::as_str).unwrap_or(t);
+                    last_err = Some(msg.to_string());
+                } else if ev_type == "item.completed" {
+                    if val.pointer("/item/type").and_then(Value::as_str) == Some("agent_message") {
+                        if let Some(txt) = val.pointer("/item/text").and_then(Value::as_str) {
+                            last_text = Some(txt.to_string());
+                        } else if let Some(arr) =
+                            val.pointer("/item/content").and_then(Value::as_array)
+                        {
+                            let joined: String = arr
+                                .iter()
+                                .filter_map(|c| c.get("text").and_then(Value::as_str))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if !joined.is_empty() {
+                                last_text = Some(joined);
+                            }
+                        }
+                    }
+                } else if ev_type == "message" || ev_type == "agent_message" {
+                    if let Some(txt) = val
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .or_else(|| val.get("content").and_then(Value::as_str))
+                    {
+                        last_text = Some(txt.to_string());
+                    }
+                }
+            }
+            if let Some(text) = last_text {
+                return Ok(serde_json::json!({
+                    "status": "SUCCESS",
+                    "response": text
+                })
+                .to_string());
+            }
+            if let Some(err_msg) = last_err {
+                return Err(classify_cli_failure_for(kind, None, &err_msg, ""));
+            }
+            Ok(stdout.to_string())
+        }
+    }
+}
+
 async fn run_agy_once(
     agy_path: &str,
     args: &[String],
@@ -340,6 +537,8 @@ async fn run_agy_once(
     timeout_secs: u64,
     timeout_err_msg: &str,
 ) -> Result<(Option<i32>, bool, String, String), String> {
+    let kind = AiCliKind::from_binary_path(agy_path);
+    let label = kind.display_name();
     let mut cmd = build_agy_tokio_command(agy_path);
     cmd.args(args)
         .current_dir(work_dir)
@@ -351,33 +550,37 @@ async fn run_agy_once(
 
     let child = cmd
         .spawn()
-        .map_err(|e| format!("AI_ERROR|Antigravity CLI (agy) 실행에 실패했습니다.|{}", e))?;
+        .map_err(|e| format!("AI_ERROR|{} 실행에 실패했습니다.|{}", label, e))?;
     let output = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
         .await
         .map_err(|_| timeout_err_msg.to_string())?
-        .map_err(|e| format!("AI_ERROR|Antigravity CLI 실행 중 오류가 발생했습니다.|{}", e))?;
+        .map_err(|e| format!("AI_ERROR|{} 실행 중 오류가 발생했습니다.|{}", label, e))?;
 
     let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     Ok((output.status.code(), output.status.success(), stdout, stderr))
 }
 
-pub(crate) async fn run_agy_print_command(
-    agy_path: &str,
-    args: &[String],
+pub(crate) async fn run_ai_prompt(
+    cli_path: &str,
+    prompt: &str,
+    model: Option<&str>,
     work_dir: &Path,
     timeout_secs: u64,
     timeout_err_msg: &str,
+    allow_tools: bool,
 ) -> Result<String, String> {
+    let kind = AiCliKind::from_binary_path(cli_path);
+    let args = build_cli_args_for_kind(kind, cli_path, prompt, model, timeout_secs, allow_tools);
     let (code, ok, stdout, stderr) =
-        run_agy_once(agy_path, args, work_dir, timeout_secs, timeout_err_msg).await?;
+        run_agy_once(cli_path, &args, work_dir, timeout_secs, timeout_err_msg).await?;
     if ok {
-        return Ok(stdout);
+        return normalize_cli_stdout(kind, &stdout);
     }
     if is_invalid_model_selection(&stdout, &stderr) {
-        if let Some(fallback_args) = strip_model_arg(args) {
+        if let Some(fallback_args) = strip_model_arg(&args) {
             let (fb_code, fb_ok, fb_stdout, fb_stderr) = run_agy_once(
-                agy_path,
+                cli_path,
                 &fallback_args,
                 work_dir,
                 timeout_secs,
@@ -385,16 +588,16 @@ pub(crate) async fn run_agy_print_command(
             )
             .await?;
             if fb_ok {
-                return Ok(fb_stdout);
+                return normalize_cli_stdout(kind, &fb_stdout);
             }
-            return Err(classify_cli_failure(fb_code, &fb_stdout, &fb_stderr));
+            return Err(classify_cli_failure_for(kind, fb_code, &fb_stdout, &fb_stderr));
         }
     }
-    Err(classify_cli_failure(code, &stdout, &stderr))
+    Err(classify_cli_failure_for(kind, code, &stdout, &stderr))
 }
 
 pub async fn generate_with_cli(
-    agy_path: &str,
+    cli_path: &str,
     req: &GenerateRequest,
 ) -> Result<GeneratedPost, String> {
     if req.topic.trim().is_empty() {
@@ -402,13 +605,14 @@ pub async fn generate_with_cli(
     }
 
     let prompt = build_prompt(req);
-    let args = build_cli_args(&prompt, req.model.as_deref());
-    let stdout = run_agy_print_command(
-        agy_path,
-        &args,
+    let stdout = run_ai_prompt(
+        cli_path,
+        &prompt,
+        req.model.as_deref(),
         &std::env::temp_dir(),
         130,
         "TIMEOUT|글 생성 응답 시간이 초과되었습니다 (130초). 상단 모델을 '기본 모델 (자동)' 또는 빠른 모델로 선택한 뒤 다시 시도해 주세요.",
+        false,
     )
     .await?;
 
@@ -416,6 +620,16 @@ pub async fn generate_with_cli(
 }
 
 pub fn classify_cli_failure(code: Option<i32>, stdout: &str, stderr: &str) -> String {
+    classify_cli_failure_for(AiCliKind::Antigravity, code, stdout, stderr)
+}
+
+pub fn classify_cli_failure_for(
+    kind: AiCliKind,
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> String {
+    let label = kind.display_name();
     let detail = if stderr.trim().is_empty() {
         stdout.trim()
     } else {
@@ -424,24 +638,32 @@ pub fn classify_cli_failure(code: Option<i32>, stdout: &str, stderr: &str) -> St
     let lower = format!("{}\n{}", stderr, stdout).to_ascii_lowercase();
 
     if code == Some(41)
+        || code == Some(401)
         || lower.contains("manual authorization is required")
         || lower.contains("opening authentication page")
         || lower.contains("not authenticated")
         || lower.contains("please login")
+        || lower.contains("please run /login")
+        || lower.contains("not logged in")
+        || lower.contains("login required")
         || lower.contains("sign in")
         || lower.contains("unauthorized")
+        || lower.contains("invalid api key")
+        || lower.contains("openai_api_key")
+        || lower.contains("anthropic_api_key")
+        || lower.contains("gemini_api_key")
         || lower.contains("log in")
     {
         return format!(
-            "AI_AUTH_REQUIRED|Antigravity CLI 로그인이 필요하거나 세션이 만료되었습니다. 'Antigravity CLI 로그인' 버튼을 눌러 Google 로그인을 완료한 뒤 다시 시도해 주세요.|{}",
-            detail
+            "AI_AUTH_REQUIRED|{} 로그인이 필요하거나 세션이 만료되었습니다. 환경 점검에서 로그인을 완료한 뒤 다시 시도해 주세요.|{}",
+            label, detail
         );
     }
 
     if is_invalid_model_selection(stdout, stderr) {
         return format!(
-            "INVALID_INPUT|선택한 AI 모델명을 Antigravity CLI에서 인식하지 못했습니다. 상단 모델 선택을 '기본 모델 (자동)'으로 바꾸거나 `agy models`에 표시된 모델명을 입력해 주세요.|{}",
-            detail
+            "INVALID_INPUT|선택한 AI 모델명을 {}에서 인식하지 못했습니다. 상단 모델 선택을 '기본 모델 (자동)'으로 바꾸거나 해당 CLI에서 지원하는 모델명을 입력해 주세요.|{}",
+            label, detail
         );
     }
 
@@ -451,8 +673,8 @@ pub fn classify_cli_failure(code: Option<i32>, stdout: &str, stderr: &str) -> St
         || lower.contains("rate limit")
     {
         return format!(
-            "QUOTA_EXCEEDED|AI 모델 사용량 한도(Quota)에 도달했습니다. 잠시 후 다시 시도하거나 다른 모델명을 지정해 보세요.|{}",
-            detail
+            "QUOTA_EXCEEDED|{} 사용량 한도(Quota)에 도달했습니다. 잠시 후 다시 시도하거나 다른 모델/CLI를 선택해 보세요.|{}",
+            label, detail
         );
     }
 
@@ -461,8 +683,8 @@ pub fn classify_cli_failure(code: Option<i32>, stdout: &str, stderr: &str) -> St
         || lower.contains("deadline_exceeded")
     {
         return format!(
-            "TIMEOUT|Antigravity CLI 응답 시간이 초과되었습니다. AI 모델을 'gemini-helium-low'로 설정하거나 잠시 후 다시 시도해 주세요.|{}",
-            detail
+            "TIMEOUT|{} 응답 시간이 초과되었습니다. 빠른 모델을 선택하거나 잠시 후 다시 시도해 주세요.|{}",
+            label, detail
         );
     }
 
@@ -479,8 +701,8 @@ pub fn classify_cli_failure(code: Option<i32>, stdout: &str, stderr: &str) -> St
     }
 
     format!(
-        "AI_ERROR|Antigravity CLI 실행 중 오류가 발생했습니다 (종료코드 {:?}).|{}",
-        code, detail
+        "AI_ERROR|{} 실행 중 오류가 발생했습니다 (종료코드 {:?}).|{}",
+        label, code, detail
     )
 }
 
@@ -858,6 +1080,101 @@ mod tests {
         assert!(prompt.contains("글 길이 기반 동적 배치"));
         assert!(prompt.contains("5~8장"));
         assert!(prompt.contains("image_prompts"));
+    }
+
+    #[test]
+    fn multi_cli_args_sanitization_and_stdout_normalization() {
+        assert_eq!(
+            sanitize_model_for_cli(AiCliKind::Gemini, Some("gemini-helium-low")),
+            None
+        );
+        assert_eq!(
+            sanitize_model_for_cli(AiCliKind::Claude, Some("sonnet")),
+            Some("sonnet")
+        );
+        assert_eq!(
+            sanitize_model_for_cli(AiCliKind::Antigravity, Some("gemini-helium-low")),
+            Some("gemini-helium-low")
+        );
+
+        let agy_args = build_cli_args_for_kind(
+            AiCliKind::Antigravity,
+            "/opt/homebrew/bin/agy",
+            "hello",
+            Some("gemini-helium-low"),
+            130,
+            true,
+        );
+        assert!(agy_args.contains(&"--mode".to_string()));
+        assert!(agy_args.contains(&"--dangerously-skip-permissions".to_string()));
+
+        let gem_args = build_cli_args_for_kind(
+            AiCliKind::Gemini,
+            "/opt/homebrew/bin/gemini",
+            "hello",
+            Some("gemini-2.5-flash"),
+            120,
+            true,
+        );
+        assert!(gem_args.windows(2).any(|w| w == ["--approval-mode", "yolo"]));
+        assert!(gem_args.windows(2).any(|w| w == ["--model", "gemini-2.5-flash"]));
+
+        let claude_args = build_cli_args_for_kind(
+            AiCliKind::Claude,
+            "/opt/homebrew/bin/claude",
+            "hello",
+            Some("sonnet"),
+            120,
+            false,
+        );
+        assert!(claude_args.contains(&"--no-session-persistence".to_string()));
+        assert!(claude_args.windows(2).any(|w| w == ["--tools", ""]));
+
+        let codex_args = build_cli_args_for_kind(
+            AiCliKind::Gpt,
+            "/opt/homebrew/bin/codex",
+            "hello",
+            Some("gpt-5.4"),
+            120,
+            false,
+        );
+        assert_eq!(codex_args[0], "exec");
+        assert!(codex_args.contains(&"--skip-git-repo-check".to_string()));
+        assert!(codex_args.windows(2).any(|w| w == ["-m", "gpt-5.4"]));
+        assert_eq!(codex_args.last().map(String::as_str), Some("hello"));
+        assert_eq!(
+            strip_model_arg(&codex_args).unwrap().contains(&"-m".to_string()),
+            false
+        );
+
+        let claude_ok = normalize_cli_stdout(
+            AiCliKind::Claude,
+            r#"{"type":"result","is_error":false,"result":"{\"title\":\"A\",\"html\":\"<p>B</p>\",\"tags\":[]}"}"#,
+        )
+        .unwrap();
+        let parsed = parse_gemini_output(&claude_ok).unwrap();
+        assert_eq!(parsed.title, "A");
+
+        let claude_err = normalize_cli_stdout(
+            AiCliKind::Claude,
+            r#"{"type":"result","is_error":true,"result":"Please run /login"}"#,
+        );
+        assert!(matches!(claude_err, Err(msg) if msg.starts_with("AI_AUTH_REQUIRED|")));
+
+        let codex_jsonl = r#"{"type":"thread.started","thread_id":"t1"}
+{"type":"item.completed","item":{"type":"agent_message","text":"{\"title\":\"Codex\",\"html\":\"<p>OK</p>\",\"tags\":[]}"}}
+{"type":"turn.completed"}"#;
+        let codex_ok = normalize_cli_stdout(AiCliKind::Gpt, codex_jsonl).unwrap();
+        assert_eq!(parse_gemini_output(&codex_ok).unwrap().title, "Codex");
+
+        let codex_fail = normalize_cli_stdout(
+            AiCliKind::Gpt,
+            r#"{"type":"turn.failed","error":{"message":"401 unauthorized invalid api key"}}"#,
+        );
+        assert!(matches!(codex_fail, Err(msg) if msg.starts_with("AI_AUTH_REQUIRED|")));
+
+        let err = classify_cli_failure_for(AiCliKind::Claude, Some(1), "", "not logged in");
+        assert!(err.contains("Claude CLI"));
     }
 
     #[tokio::test]

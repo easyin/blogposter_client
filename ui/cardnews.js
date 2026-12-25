@@ -277,6 +277,9 @@
     snsPublishBox: document.getElementById("cn-sns-publish-box"),
     snsManageProfilesBtn: document.getElementById("cn-sns-manage-profiles-btn"),
     snsPublishBtn: document.getElementById("cn-sns-publish-btn"),
+    snsSelectedBadge: document.getElementById("cn-sns-selected-badge"),
+    activeProfilePill: document.getElementById("cn-active-profile-pill"),
+    checkAllLoginBtn: document.getElementById("cn-check-all-login-btn"),
     snsUploadHistory: document.getElementById("cn-sns-upload-history"),
     snsTargetsList: document.getElementById("cn-sns-targets-list"),
     snsProgressRow: document.getElementById("cn-sns-progress-row"),
@@ -373,7 +376,7 @@
     activeSlideIndex: 0,
     config: { modes: [], specs: [], hidden_builtin_modes: [], has_builtin_overrides: false },
     decks: [],
-    provider: "antigravity",
+    provider: "deapi",
     model: "",
     deck: null,
     deckProgress: new Map(), // deckId -> { pct, completed, total, stageText, shortText, kind }
@@ -497,7 +500,7 @@
         : cnState.provider === "kie"
           ? "Kie.ai"
           : "Antigravity CLI";
-    if (cnState.provider !== "antigravity" && cnState.model) {
+    if (cnState.model) {
       return `${provLabel} · ${cnState.model}`;
     }
     return provLabel;
@@ -834,19 +837,20 @@
     const hasKie = isProviderConfigured("kie");
 
     const preferred =
-      cnState.provider && cnState.provider !== "web"
+      cnState.provider && cnState.provider !== "web" && cnState.provider !== "antigravity"
         ? cnState.provider
         : sharedState.imageProvider !== "web"
           ? sharedState.imageProvider
-          : "antigravity";
-    cnState.provider = resolveEffectiveImageProvider(preferred);
-    if (cnState.provider === "web") cnState.provider = "antigravity";
-    const targetProvider = cnState.provider;
+          : "deapi";
+    let targetProvider = resolveEffectiveImageProvider(preferred);
+    if (targetProvider === "web") {
+      targetProvider = hasDeapi ? "deapi" : hasKie ? "kie" : "deapi";
+    }
+    cnState.provider = targetProvider;
 
     const options = [
       { value: "deapi", label: hasDeapi ? "deAPI (API 연결됨)" : "deAPI (API 키 미설정)", disabled: !hasDeapi },
       { value: "kie", label: hasKie ? "Kie.ai (API 연결됨)" : "Kie.ai (API 키 미설정)", disabled: !hasKie },
-      { value: "antigravity", label: "Antigravity CLI (기본 무료 할당량)", disabled: false },
     ];
     els.providerSelect.innerHTML = "";
     for (const o of options) {
@@ -866,12 +870,12 @@
     }
 
     els.modelSelect.innerHTML = "";
-    if (cnState.provider === "antigravity") {
+    if (!hasDeapi && !hasKie) {
       const opt = document.createElement("option");
-      opt.value = "antigravity-cli";
-      opt.textContent = "Antigravity CLI 내장 이미지";
+      opt.value = "";
+      opt.textContent = "API 키 설정 필요 (deAPI / Kie.ai)";
       els.modelSelect.appendChild(opt);
-      cnState.model = "antigravity-cli";
+      cnState.model = "";
       els.modelSelect.disabled = true;
     } else {
       els.modelSelect.disabled = false;
@@ -897,8 +901,8 @@
 
   function updatePriceBadge() {
     if (!els.priceBadge) return;
-    if (cnState.provider === "antigravity") {
-      els.priceBadge.textContent = "기본 할당량";
+    if (!isProviderConfigured("deapi") && !isProviderConfigured("kie")) {
+      els.priceBadge.textContent = "API 키 설정 필요";
       return;
     }
     const count = parseInt(els.slideCountSelect?.value || "6", 10) || 6;
@@ -4254,12 +4258,18 @@
   ];
 
   let snsPublishBusy = false;
-  let lastAppliedSnsBizProfKey = "";
-  let snsUploadTargets = [
-    { id: "cn_t_1", enabled: true, platform: "instagram", profile_id: "", target_url: "", authText: "미확인", authCls: "pill-neutral" },
-    { id: "cn_t_2", enabled: false, platform: "facebook", profile_id: "", target_url: "", authText: "미확인", authCls: "pill-neutral" },
-    { id: "cn_t_3", enabled: false, platform: "threads", profile_id: "", target_url: "", authText: "미확인", authCls: "pill-neutral" },
-  ];
+  const snsPublishBoard = bridge.createBlogStylePublishBoard
+    ? bridge.createBlogStylePublishBoard({
+        containerEl: els.snsTargetsList,
+        profilePillEl: els.activeProfilePill,
+        checkAllBtnEl: els.checkAllLoginBtn,
+        countBadgeEl: els.snsSelectedBadge,
+        platforms: SNS_PLATFORMS,
+        channel: "cardnews",
+        getBusinessId: () => cnState.deck?.business_id || els.businessSelect?.value || null,
+        defaultPrimaryPlatform: "instagram",
+      })
+    : null;
 
   function renderSnsPublishUi() {
     const deck = cnState.deck;
@@ -4271,147 +4281,7 @@
       els.confirmToggleBtn.className = `btn ${isConf ? "btn-success" : "btn-secondary"} btn-sm`;
     }
 
-    const bizId = deck.business_id || els.businessSelect?.value || null;
-    const defaultProf = bridge.getDefaultBrowserProfileForChannel?.(bizId, "cardnews") || "";
-    const bizProfKey = `${bizId || ""}|${defaultProf}`;
-    if (bizProfKey !== lastAppliedSnsBizProfKey) {
-      lastAppliedSnsBizProfKey = bizProfKey;
-      for (const rowData of snsUploadTargets) {
-        rowData.profile_id =
-          bridge.getDefaultBrowserProfileForChannel?.(bizId, "cardnews", rowData.platform) || "";
-        rowData.authText = "미확인";
-        rowData.authCls = "pill-neutral";
-      }
-    }
-    if (els.snsTargetsList) {
-      els.snsTargetsList.innerHTML = "";
-      for (const rowData of snsUploadTargets) {
-        const profiles = bridge.getSelectableBrowserProfiles?.(bizId, rowData.platform) || [
-          { id: "", displayLabel: "기본 프로필" },
-        ];
-        if (rowData.profile_id && !profiles.some((p) => p.id === rowData.profile_id)) {
-          profiles.push({ id: rowData.profile_id, displayLabel: `프로필 (${rowData.profile_id})` });
-        }
-
-        const row = document.createElement("div");
-        row.className = "upload-target-row";
-
-        const chk = document.createElement("input");
-        chk.type = "checkbox";
-        chk.checked = rowData.enabled;
-        chk.onchange = () => {
-          rowData.enabled = chk.checked;
-        };
-
-        const platSel = document.createElement("select");
-        platSel.className = "upload-target-plat-select";
-        for (const p of SNS_PLATFORMS) {
-          const opt = document.createElement("option");
-          opt.value = p.id;
-          opt.textContent = p.label;
-          platSel.appendChild(opt);
-        }
-        platSel.value = rowData.platform;
-        platSel.onchange = () => {
-          rowData.platform = platSel.value;
-          rowData.authText = "미확인";
-          rowData.authCls = "pill-neutral";
-          renderSnsPublishUi();
-        };
-
-        const profSel = document.createElement("select");
-        profSel.className = "upload-target-profile-select";
-        profSel.title = "이 업로드에 사용할 전용 Chrome 브라우저 프로필 선택";
-        for (const pr of profiles) {
-          const opt = document.createElement("option");
-          opt.value = pr.id;
-          opt.textContent = pr.displayLabel;
-          profSel.appendChild(opt);
-        }
-        profSel.value = rowData.profile_id || "";
-        profSel.onchange = () => {
-          rowData.profile_id = profSel.value;
-          rowData.authText = "미확인";
-          rowData.authCls = "pill-neutral";
-          renderSnsPublishUi();
-        };
-
-        const authPill = document.createElement("span");
-        authPill.className = `pill ${rowData.authCls || "pill-neutral"}`;
-        authPill.textContent = rowData.authText || "미확인";
-
-        const chkBtn = document.createElement("button");
-        chkBtn.type = "button";
-        chkBtn.className = "btn btn-ghost btn-sm";
-        chkBtn.textContent = "확인";
-        chkBtn.onclick = async () => {
-          rowData.authText = "확인 중...";
-          rowData.authCls = "pill-loading";
-          renderSnsPublishUi();
-          try {
-            const st = await invoke("check_platform_login", {
-              platform: rowData.platform,
-              businessId: bizId,
-              profileId: rowData.profile_id || null,
-            });
-            if (st?.logged_in) {
-              rowData.authText = st.account ? `로그인됨 (${st.account})` : "로그인됨";
-              rowData.authCls = "pill-ok";
-            } else {
-              rowData.authText = "로그인 필요";
-              rowData.authCls = "pill-warn";
-            }
-          } catch (_) {
-            rowData.authText = "확인 실패";
-            rowData.authCls = "pill-err";
-          }
-          renderSnsPublishUi();
-        };
-
-        const loginBtn = document.createElement("button");
-        loginBtn.type = "button";
-        loginBtn.className = "btn btn-secondary btn-sm";
-        loginBtn.textContent = "로그인 창";
-        loginBtn.onclick = async () => {
-          try {
-            const msg = await invoke("open_login_browser", {
-              platform: rowData.platform,
-              businessId: bizId,
-              profileId: rowData.profile_id || null,
-            });
-            showToast(msg || "전용 Chrome 로그인 창을 열었습니다.");
-          } catch (err) {
-            presentParsedError(err, "SNS 로그인 창 열기 실패");
-          }
-        };
-
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "btn btn-ghost btn-sm";
-        delBtn.textContent = "×";
-        delBtn.title = "이 업로드 대상 제거";
-        delBtn.onclick = () => {
-          snsUploadTargets = snsUploadTargets.filter((t) => t.id !== rowData.id);
-          renderSnsPublishUi();
-        };
-
-        row.append(chk, platSel, profSel, authPill, chkBtn, loginBtn, delBtn);
-
-        if (rowData.platform === "facebook") {
-          const fbIn = document.createElement("input");
-          fbIn.type = "url";
-          fbIn.className = "upload-target-extra-input";
-          fbIn.placeholder = "페이스북 페이지 URL (비우면 개인 피드)";
-          fbIn.value = rowData.target_url || "";
-          fbIn.oninput = () => {
-            rowData.target_url = fbIn.value;
-          };
-          row.appendChild(fbIn);
-        }
-
-        els.snsTargetsList.appendChild(row);
-      }
-    }
+    snsPublishBoard?.render();
 
     if (els.snsUploadHistory) {
       const uploads = Array.isArray(deck.uploads) ? deck.uploads : [];
@@ -4435,14 +4305,7 @@
 
   async function publishDeckToSelectedSns() {
     if (snsPublishBusy || !cnState.deck) return;
-    const activeTargets = snsUploadTargets
-      .filter((t) => t.enabled)
-      .map((t) => ({
-        platform: t.platform,
-        profile_id: t.profile_id || null,
-        target_url: t.platform === "facebook" && t.target_url?.trim() ? t.target_url.trim() : null,
-        visibility: null,
-      }));
+    const activeTargets = snsPublishBoard?.getSelectedTargets() || [];
     if (!activeTargets.length) {
       showToast("업로드할 SNS(인스타그램·페이스북·쓰레드) 대상을 1개 이상 체크해 주세요.");
       return;
@@ -4545,22 +4408,6 @@
     bridge.openBrowserProfileManager?.(bizId);
   });
   els.snsPublishBtn?.addEventListener("click", () => void publishDeckToSelectedSns());
-  els.snsPublishBox?.querySelectorAll(".cn-sns-add-target-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const plat = btn.dataset.platform || "instagram";
-      const bizId = cnState.deck?.business_id || els.businessSelect?.value || null;
-      snsUploadTargets.push({
-        id: `cn_t_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        enabled: true,
-        platform: plat,
-        profile_id: bridge.getDefaultBrowserProfileForChannel?.(bizId, "cardnews", plat) || "",
-        target_url: "",
-        authText: "미확인",
-        authCls: "pill-neutral",
-      });
-      renderSnsPublishUi();
-    });
-  });
 
   listen("sns-upload-progress", (event) => {
     const msg = String(event.payload || "");

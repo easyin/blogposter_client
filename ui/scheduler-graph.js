@@ -254,7 +254,7 @@
         model: "",
         auto_image_count: "auto",
         auto_image_dynamic: true,
-        image_provider: "antigravity",
+        image_provider: "deapi",
         image_ref_mode: "auto",
         auto_confirm: false,
       }),
@@ -279,7 +279,7 @@
         spec_id: "ig_4_5",
         slide_count: 6,
         generate_images: true,
-        image_provider: "antigravity",
+        image_provider: "deapi",
       }),
     },
     gen_shorts: {
@@ -299,6 +299,7 @@
       outputs: [{ id: "shorts", label: "생성된 쇼츠", type: "shorts" }],
       defaultData: () => ({
         model: "bytedance/seedance-2-fast",
+        resolution: "720p",
         aspect_ratio: "9:16",
         duration_sec: 8,
         scene_count: 1,
@@ -987,7 +988,7 @@
         spec_id: job.cardnews_config?.spec_id || "ig_4_5",
         slide_count: job.cardnews_config?.slide_count || 6,
         generate_images: job.cardnews_config?.generate_images !== false,
-        image_provider: job.cardnews_config?.image_provider || "antigravity",
+        image_provider: job.cardnews_config?.image_provider && job.cardnews_config.image_provider !== "antigravity" ? job.cardnews_config.image_provider : "deapi",
       });
       graph.nodes.push(nCn);
       addEdge(graph, nTrig.id, "exec", nCn.id, "exec");
@@ -1005,6 +1006,7 @@
     if (job.action === "generate_shorts" || job.action === "generate_and_upload_shorts") {
       const nSh = createNode("gen_shorts", 390, 170, {
         model: job.shorts_config?.model || "bytedance/seedance-2-fast",
+        resolution: job.shorts_config?.resolution || "720p",
         aspect_ratio: job.shorts_config?.aspect_ratio || "9:16",
         duration_sec: job.shorts_config?.duration_sec || 8,
         scene_count: job.shorts_config?.scene_count || 1,
@@ -1029,7 +1031,7 @@
         ? "auto"
         : (job.blog_config?.auto_image_count ?? 6),
       auto_image_dynamic: Boolean(job.blog_config?.auto_image_dynamic),
-      image_provider: job.blog_config?.image_provider || "antigravity",
+      image_provider: job.blog_config?.image_provider && job.blog_config.image_provider !== "antigravity" ? job.blog_config.image_provider : "deapi",
       image_ref_mode: job.blog_config?.image_ref_mode || "auto",
       auto_confirm: Boolean(job.blog_config?.auto_confirm),
     });
@@ -1552,7 +1554,7 @@
           gbData.auto_image_count === "auto" || Boolean(gbData.auto_image_dynamic)
             ? 6
             : Math.min(12, Math.max(0, parseInt(gbData.auto_image_count ?? 6, 10) || 0)),
-        image_provider: gbData.image_provider || "antigravity",
+        image_provider: gbData.image_provider && gbData.image_provider !== "antigravity" ? gbData.image_provider : "deapi",
         image_model: null,
         image_ref_mode: gbData.image_ref_mode || "auto",
         auto_confirm: Boolean(gbData.auto_confirm),
@@ -1564,7 +1566,7 @@
         layout_mode: "single",
         enrich_story: true,
         generate_images: gcData.generate_images !== false,
-        image_provider: gcData.image_provider || "antigravity",
+        image_provider: gcData.image_provider && gcData.image_provider !== "antigravity" ? gcData.image_provider : "deapi",
         image_model: null,
         model: fallbackModel,
       },
@@ -1589,6 +1591,7 @@
       },
       shorts_config: {
         model: String(gsData.model || "").trim() || "bytedance/seedance-2-fast",
+        resolution: String(gsData.resolution || "720p").trim() || "720p",
         aspect_ratio: gsData.aspect_ratio || "9:16",
         duration_sec: Math.min(60, Math.max(2, parseInt(gsData.duration_sec ?? 8, 10) || 8)),
         scene_count: Math.min(4, Math.max(1, parseInt(gsData.scene_count ?? 1, 10) || 1)),

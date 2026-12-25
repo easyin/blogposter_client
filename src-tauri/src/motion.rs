@@ -246,6 +246,12 @@ pub struct MotionProject {
     #[serde(default)]
     pub rendered_video_path: Option<String>,
     #[serde(default)]
+    pub caption: String,
+    #[serde(default)]
+    pub hashtags: Vec<String>,
+    #[serde(default)]
+    pub uploads: Vec<crate::shorts::ShortsUploadRecord>,
+    #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
     pub updated_at: u64,
@@ -556,6 +562,14 @@ pub fn sanitize_motion_project(mut project: MotionProject) -> MotionProject {
         .rendered_video_path
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    project.caption = project.caption.trim().to_string();
+    project.hashtags = project
+        .hashtags
+        .into_iter()
+        .map(|h| h.trim().trim_start_matches('#').trim().to_string())
+        .filter(|h| !h.is_empty())
+        .take(20)
+        .collect();
     if project.created_at == 0 {
         project.created_at = now;
     }
@@ -1162,6 +1176,9 @@ pub fn parse_motion_plan_json(raw: &str, req: &PlanMotionRequest) -> Result<Moti
         marquee_text: str_field("marquee_text", "MOTION GRAPHICS"),
         items: items_top,
         rendered_video_path: None,
+        caption: String::new(),
+        hashtags: Vec::new(),
+        uploads: Vec::new(),
         created_at: now,
         updated_at: now,
     }))
@@ -1173,7 +1190,6 @@ pub async fn generate_motion_slot_image(
     provider: &str,
     model: Option<&str>,
     settings: &ImageSettings,
-    agy_path: Option<&str>,
     on_progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<MotionProject, String> {
     let mut updated = sanitize_motion_project(project.clone());
@@ -1239,7 +1255,6 @@ pub async fn generate_motion_slot_image(
         model,
         &prompts,
         settings,
-        agy_path,
         on_progress,
     )
     .await?;
@@ -1274,20 +1289,16 @@ pub async fn plan_motion_project(
     }
     on_progress("AI가 프롬프트를 분석해 모션그래픽 효과 조합을 설계하는 중...");
     let prompt = build_motion_plan_prompt(req);
-    let mut cmd = tokio::process::Command::new(agy_path);
-    cmd.arg("-p").arg(&prompt).arg("--output-format").arg("json");
-    if let Some(m) = req.text_model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.arg("--model").arg(m);
-    }
-    let out = cmd
-        .output()
-        .await
-        .map_err(|e| format!("AI 기획 실행 실패: {}", e))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("AI_CLI_ERROR|AI 모션 기획 실패|{}", err.trim().chars().take(400).collect::<String>()));
-    }
-    let raw = String::from_utf8_lossy(&out.stdout).to_string();
+    let raw = crate::gemini::run_ai_prompt(
+        agy_path,
+        &prompt,
+        req.text_model.as_deref(),
+        &std::env::temp_dir(),
+        140,
+        "TIMEOUT|AI 모션 기획 응답 시간이 초과되었습니다 (140초).",
+        false,
+    )
+    .await?;
     parse_motion_plan_json(&raw, req)
 }
 
@@ -1518,6 +1529,49 @@ pub fn read_remotion_guide() -> Result<(String, String), String> {
     Err("docs/remotion-motion-guide.md 파일을 찾을 수 없습니다.".to_string())
 }
 
+pub fn format_motion_caption_with_hashtags(project: &MotionProject) -> String {
+    let body = if !project.caption.trim().is_empty() {
+        project.caption.trim()
+    } else if !project.headline.trim().is_empty() {
+        project.headline.trim()
+    } else {
+        project.title.trim()
+    };
+    let tags: Vec<String> = project
+        .hashtags
+        .iter()
+        .map(|h| h.trim().trim_start_matches('#').trim())
+        .filter(|h| !h.is_empty())
+        .map(|h| format!("#{}", h.replace(' ', "")))
+        .collect();
+    match (body.is_empty(), tags.is_empty()) {
+        (true, true) => project.title.trim().to_string(),
+        (false, true) => body.to_string(),
+        (true, false) => tags.join(" "),
+        (false, false) => format!("{}\n\n{}", body, tags.join(" ")),
+    }
+}
+
+pub fn record_motion_upload_in(
+    path: &Path,
+    project_id: &str,
+    mut record: crate::shorts::ShortsUploadRecord,
+) -> Result<MotionProject, String> {
+    let mut items = load_motion_projects_from(path)?;
+    let Some(target) = items.iter_mut().find(|p| p.id == project_id.trim()) else {
+        return Err("모션그래픽 프로젝트를 찾을 수 없습니다.".to_string());
+    };
+    record.platform = record.platform.trim().to_ascii_lowercase();
+    if record.uploaded_at == 0 {
+        record.uploaded_at = now_epoch_ms() as i64;
+    }
+    target.uploads.push(record);
+    target.updated_at = now_epoch_ms();
+    let updated = target.clone();
+    save_motion_projects_to(path, &items)?;
+    Ok(updated)
+}
+
 pub fn export_motion_video_to(project: &MotionProject, dest_dir: &Path) -> Result<String, String> {
     let src_str = project
         .rendered_video_path
@@ -1652,6 +1706,8 @@ mod tests {
         assert_eq!(norm.text_anim, "spring_up");
         assert_eq!(norm.camera_motion, "none");
         assert!(norm.overlay_fx.is_empty());
+        assert!(norm.caption.is_empty());
+        assert!(norm.uploads.is_empty());
     }
 
     #[test]
@@ -1699,6 +1755,9 @@ mod tests {
             marquee_text: "LIMITED".to_string(),
             items: vec![],
             rendered_video_path: None,
+            caption: String::new(),
+            hashtags: Vec::new(),
+            uploads: Vec::new(),
             created_at: 0,
             updated_at: 0,
         });

@@ -170,8 +170,15 @@ test("AgentPure supports Shorts and Card News SNS publishing tools and config de
   );
   assert.equal(draft.config.enable_shorts, true);
   assert.equal(draft.config.shorts_model, "veo-3-1");
+  assert.equal(draft.config.shorts_resolution, "720p");
   assert.deepEqual(draft.config.cardnews_publish_platforms, ["instagram", "facebook", "threads"]);
   assert.equal(draft.config.cardnews_publish_targets.length, 2);
   assert.equal(draft.config.shorts_publish_targets.length, 2);
   assert.equal(draft.config.shorts_publish_targets[1].platform, "naver_tv");
+
+  const draft1080 = pure.resolveDefaultAgentDraft(
+    { id: "biz_s", name: "성수카페" },
+    { shortsModel: "bytedance/seedance-2-6-flash", shortsResolution: "1080p" }
+  );
+  assert.equal(draft1080.config.shorts_resolution, "1080p");
 });

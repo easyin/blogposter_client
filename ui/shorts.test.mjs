@@ -207,3 +207,125 @@ test("formatTimecode, splitSubtitleToCues, Pro config clamping, and cue/hook win
   const afterHook = pure.computePreviewOverlayState(cfg, "기본", 3.5, 5.0, cues);
   assert.equal(afterHook.hookVisible, false);
 });
+
+test("long-form storyboard helpers calculate frames, duration, empty scenes, and roles", () => {
+  const s0 = pure.createEmptyStoryboardScene(0, 8, "hook");
+  const s1 = pure.createEmptyStoryboardScene(1, 10, "setup");
+  const s2 = pure.createEmptyStoryboardScene(2, 12, "climax");
+  const s3 = pure.createEmptyStoryboardScene(3, 6, "ending");
+  s0.ref_image_path = "/tmp/frame0.png";
+  s2.ref_image_path = "/tmp/frame2.png";
+  const proj = { duration_sec: 8, scenes: [s0, s1, s2, s3] };
+
+  assert.equal(pure.countFirstFrames(proj), 2);
+  assert.equal(pure.computeTotalDurationSec(proj), 36);
+  assert.equal(pure.formatDurationSummary(36), "36초");
+  assert.equal(pure.formatDurationSummary(72), "1분 12초");
+  assert.equal(pure.formatDurationSummary(60), "1분");
+  assert.equal(pure.formatSceneRoleLabel("intro"), "도입");
+  assert.equal(pure.formatSceneRoleLabel("setup"), "배경");
+  assert.equal(pure.formatSceneRoleLabel("climax"), "클라이맥스");
+  assert.equal(pure.formatSceneRoleLabel("ending"), "마무리");
+
+  const seq = pure.summarizeSequelContinuity({
+    part_number: 2,
+    total_parts: 3,
+    parent_project_id: "shorts_ep1",
+    visual_anchors: [{ label: "1화 앵커", path: "/tmp/a1.png" }],
+    character_bibles: [{ name: "민수", prompt: "male", path: "/tmp/c1.jpg" }],
+    background_bibles: [{ name: "폐교", prompt: "school", path: "/tmp/b1.jpg" }],
+    voice_refs: [
+      { speaker: "민수", description: "male", audio_path: "/tmp/v1.mp3" },
+      { speaker: "지영", description: "female", audio_path: "" },
+    ],
+  });
+  assert.equal(seq.isSequel, true);
+  assert.equal(seq.partNumber, 2);
+  assert.equal(seq.anchorCount, 1);
+  assert.equal(seq.charBibleCount, 1);
+  assert.equal(seq.bgBibleCount, 1);
+  assert.equal(seq.voiceCount, 2);
+  assert.equal(seq.voicesWithAudio, 1);
+  assert.equal(s0.transition_from_prev, "cut");
+  assert.deepEqual(s0.characters, []);
+  assert.deepEqual(s0.backgrounds, []);
+  assert.equal(s0.character_state, "");
+});
+
+test("Seedance 2.6 Flash and per-model resolution helpers work accurately", () => {
+  assert.equal(pure.normalizeShortsModelId("seedance-2-6-flash"), "bytedance/seedance-2-6-flash");
+  assert.equal(Math.max(...pure.getModelDurationOptions("bytedance/seedance-2-6-flash")), 30);
+  assert.deepEqual(pure.getModelResolutionOptions("bytedance/seedance-2-6-flash"), ["720p", "1080p"]);
+  assert.deepEqual(pure.getModelResolutionOptions("bytedance/seedance-2-6"), ["720p", "1080p", "4k"]);
+  assert.deepEqual(pure.getModelResolutionOptions("muse/video-2-0"), ["720p"]);
+  assert.deepEqual(pure.getModelResolutionOptions("pixverse-v7/reference-to-video"), ["480p", "720p", "1080p", "2k"]);
+  assert.deepEqual(pure.getModelResolutionOptions("ltx/2-5-fast-audio-to-video"), ["720p", "1080p", "1440p"]);
+
+  assert.equal(pure.pickNearestResolution(["720p", "1080p"], "4k"), "1080p");
+  assert.equal(pure.pickNearestResolution(["480p", "720p"], "1080p"), "720p");
+  assert.equal(pure.pickNearestResolution(["720p"], "4k"), "720p");
+  assert.equal(pure.formatResolutionLabel("720p", { isFixed: true }), "720p (고정)");
+  assert.equal(pure.formatResolutionLabel("4k"), "4K");
+
+  assert.equal(Math.max(...pure.getModelDurationOptions("ltx/2-5-fast-audio-to-video", "1440p")), 10);
+  assert.equal(Math.max(...pure.getModelDurationOptions("ltx/2-5-fast-audio-to-video", "1080p")), 20);
+
+  const sd26f = {
+    id: "bytedance/seedance-2-6-flash",
+    billing_mode: "per_second",
+    credits_per_second: 27.5,
+    credits_per_second_by_resolution: { "720p": 27.5, "1080p": 56.5 },
+    default_duration: 5,
+    durations: [4, 5, 8, 10, 15, 20, 25, 30],
+    resolutions: ["720p", "1080p"],
+  };
+  const est1080 = pure.estimateShortsCost(sd26f, {
+    durationSec: 5,
+    sceneCount: 1,
+    withAudio: true,
+    resolution: "1080p",
+  });
+  assert.ok(Math.abs(est1080.credits - 282.5) < 1e-6);
+  assert.match(est1080.display, /1080p/);
+  assert.match(est1080.display, /초당 56\.5cr/);
+
+  const qProj = pure.buildQuickShortsProject({
+    prompt: "Seedance 2.6 Flash 테스트",
+    model: "bytedance/seedance-2-6-flash",
+    resolution: "1080p",
+    durationSec: 5,
+  });
+  assert.equal(qProj.resolution, "1080p");
+  assert.deepEqual(qProj.scenes[0].storyboard_beats, []);
+  assert.equal(qProj.scenes[0].storyboard_sheet_path, null);
+});
+
+test("dynamic storyboard sheet helpers allow >8 beats and pick grid dimensions", () => {
+  const emptyScene = pure.createEmptyStoryboardScene(0, 8, "hook");
+  assert.deepEqual(emptyScene.storyboard_beats, []);
+  assert.equal(emptyScene.storyboard_sheet_path, null);
+
+  const beats = pure.parseStoryboardBeatsInput(
+    Array.from({ length: 12 }, (_, i) => `Beat ${i + 1}`).join("\n") + "\n   \n"
+  );
+  assert.equal(beats.length, 12);
+  assert.equal(beats[0], "Beat 1");
+  assert.equal(beats[11], "Beat 12");
+
+  assert.deepEqual(pure.getStoryboardGridInfo(4, 8), { cols: 2, rows: 2, count: 4, label: "4컷 (2×2)" });
+  assert.deepEqual(pure.getStoryboardGridInfo(8, 8), { cols: 4, rows: 2, count: 8, label: "8컷 (4×2)" });
+  assert.deepEqual(pure.getStoryboardGridInfo(12, 8), { cols: 4, rows: 3, count: 12, label: "12컷 (4×3)" });
+  assert.deepEqual(pure.getStoryboardGridInfo(16, 8), { cols: 4, rows: 4, count: 16, label: "16컷 (4×4)" });
+  assert.equal(pure.getStoryboardGridInfo(0, 5).count, 4);
+  assert.equal(pure.getStoryboardGridInfo(0, 10).count, 8);
+  assert.equal(pure.getStoryboardGridInfo(0, 18).count, 12);
+
+  const proj = {
+    scenes: [
+      { storyboard_sheet_path: "/tmp/s1_sheet.jpg" },
+      { storyboard_sheet_path: null },
+      { storyboard_sheet_path: "  /tmp/s3_sheet.jpg  " },
+    ],
+  };
+  assert.equal(pure.countStoryboardSheets(proj), 2);
+});

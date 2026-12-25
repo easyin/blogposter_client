@@ -1,6 +1,7 @@
+use crate::env_check::AiCliKind;
 use crate::gemini::{
-    classify_cli_failure, extract_json_object, run_agy_print_command, strip_code_fences,
-    BusinessContext, BusinessContextImage,
+    classify_cli_failure, extract_json_object, run_ai_prompt, sanitize_model_for_cli,
+    strip_code_fences, BusinessContext, BusinessContextImage,
 };
 use crate::image_fetch::encode_base64;
 use crate::image_gen::{
@@ -1725,39 +1726,39 @@ fn parse_cli_json_value<T: for<'de> Deserialize<'de>>(raw: &str, label: &str) ->
 
 const DEFAULT_CARDNEWS_MODEL: &str = "gemini-helium-low";
 
-fn resolve_cardnews_model(model: Option<&str>) -> &str {
-    model
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .unwrap_or(DEFAULT_CARDNEWS_MODEL)
-}
-
-fn build_cardnews_cli_args(prompt: &str, model: Option<&str>, timeout_secs: u64) -> Vec<String> {
-    let mut args = vec![
-        "-p".to_string(),
-        prompt.to_string(),
-        "--output-format".to_string(),
-        "json".to_string(),
-        "--disable-slash-commands".to_string(),
-        "--print-timeout".to_string(),
-        format!("{}s", timeout_secs.max(30)),
-    ];
-    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
-        args.push("--model".to_string());
-        args.push(m.to_string());
+fn resolve_cardnews_model<'a>(kind: AiCliKind, model: Option<&'a str>) -> Option<&'a str> {
+    if let Some(m) = sanitize_model_for_cli(kind, model) {
+        return Some(m);
     }
-    args
+    if kind == AiCliKind::Antigravity {
+        Some(DEFAULT_CARDNEWS_MODEL)
+    } else {
+        None
+    }
 }
 
-async fn run_agy_cli_stdout(
-    agy_path: &str,
-    args: &[String],
+async fn run_cardnews_ai_prompt(
+    cli_path: &str,
+    prompt: &str,
+    model: Option<&str>,
     work_dir: &Path,
     timeout_secs: u64,
     label: &str,
+    allow_tools: bool,
 ) -> Result<String, String> {
+    let kind = AiCliKind::from_binary_path(cli_path);
+    let resolved_model = resolve_cardnews_model(kind, model);
     let timeout_msg = format!("TIMEOUT|{} 시간이 초과되었습니다 ({}초).", label, timeout_secs);
-    run_agy_print_command(agy_path, args, work_dir, timeout_secs, &timeout_msg).await
+    run_ai_prompt(
+        cli_path,
+        prompt,
+        resolved_model,
+        work_dir,
+        timeout_secs,
+        &timeout_msg,
+        allow_tools,
+    )
+    .await
 }
 
 fn apply_shared_style_bible(target: &mut StyleBible, shared: &StyleBible) {
@@ -1794,14 +1795,14 @@ pub async fn plan_cardnews_deck(
     let spec = find_spec(&config.specs, &req.spec_id);
 
     let prompt = build_cardnews_plan_prompt(req, &mode, &spec);
-    let model = resolve_cardnews_model(req.model.as_deref());
-    let args = build_cardnews_cli_args(&prompt, Some(model), 140);
-    let stdout = run_agy_cli_stdout(
+    let stdout = run_cardnews_ai_prompt(
         agy_path,
-        &args,
+        &prompt,
+        req.model.as_deref(),
         &std::env::temp_dir(),
         150,
         "카드뉴스 스토리보드 기획",
+        false,
     )
     .await?;
 
@@ -3461,7 +3462,6 @@ fn build_slide_prompt_input(
 pub async fn generate_cardnews_slides(
     req: &GenerateCardSlidesRequest,
     settings: &ImageSettings,
-    agy_path: Option<&str>,
     images_root: &Path,
     on_progress: &(dyn Fn(CardSlideProgress) + Send + Sync),
 ) -> Result<Vec<CardSlideGeneratedItem>, String> {
@@ -3545,7 +3545,6 @@ pub async fn generate_cardnews_slides(
                 req.model.as_deref(),
                 &[input0],
                 settings,
-                agy_path,
                 &sub_progress,
                 &|_| {},
             )
@@ -3626,7 +3625,6 @@ pub async fn generate_cardnews_slides(
                 req.model.as_deref(),
                 &[input],
                 settings,
-                agy_path,
                 &sub_progress,
                 &|_| {},
             )
@@ -3717,7 +3715,6 @@ pub async fn generate_cardnews_slides(
                 req.model.as_deref(),
                 &batch_inputs,
                 settings,
-                agy_path,
                 &sub_progress,
                 &|item| {
                     let done_now = completed_count.fetch_add(1, Ordering::SeqCst) + 1;
@@ -4242,25 +4239,16 @@ pub async fn review_cardnews_consistency(
 
     let qc_prompt = build_consistency_qc_prompt(deck, &sheet_path, &indexed_slides, focus_indices);
 
-    let chosen_model = resolve_cardnews_model(model);
-    let args: Vec<String> = [
-        "-p",
+    let stdout = run_cardnews_ai_prompt(
+        agy_path,
         &qc_prompt,
-        "--mode",
-        "auto",
-        "--dangerously-skip-permissions",
-        "--model",
-        chosen_model,
-        "--output-format",
-        "json",
-        "--disable-slash-commands",
-        "--print-timeout",
-        "120s",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
-    let stdout = run_agy_cli_stdout(agy_path, &args, &deck_dir, 130, "일관성 검수").await?;
+        model,
+        &deck_dir,
+        130,
+        "일관성 검수",
+        true,
+    )
+    .await?;
 
     let mut report: ConsistencyReport = parse_cli_json_value(&stdout, "일관성 검수")?;
     let valid_indices: Vec<usize> = indexed_slides.iter().map(|(i, _)| *i).collect();
@@ -4311,10 +4299,16 @@ pub async fn draft_cardnews_mode(
         return Err("INVALID_INPUT|어떤 모드를 추가할지 설명을 입력해 주세요.".to_string());
     }
     let prompt = build_mode_draft_prompt(&req.idea, &config.specs);
-    let model = resolve_cardnews_model(req.model.as_deref());
-    let args = build_cardnews_cli_args(&prompt, Some(model), 85);
-    let stdout =
-        run_agy_cli_stdout(agy_path, &args, &std::env::temp_dir(), 90, "모드 분석").await?;
+    let stdout = run_cardnews_ai_prompt(
+        agy_path,
+        &prompt,
+        req.model.as_deref(),
+        &std::env::temp_dir(),
+        90,
+        "모드 분석",
+        false,
+    )
+    .await?;
 
     let mut draft: CardNewsModeDraft = parse_cli_json_value(&stdout, "모드 자동 설계")?;
     draft.name = draft.name.trim().to_string();
@@ -4539,14 +4533,14 @@ pub async fn split_cardnews_series(
     });
 
     let prompt = build_series_split_prompt(req, &mode, &spec);
-    let model = resolve_cardnews_model(req.model.as_deref());
-    let args = build_cardnews_cli_args(&prompt, Some(model), 110);
-    let stdout = run_agy_cli_stdout(
+    let stdout = run_cardnews_ai_prompt(
         agy_path,
-        &args,
+        &prompt,
+        req.model.as_deref(),
         &std::env::temp_dir(),
         120,
         "시리즈 분할 설계",
+        false,
     )
     .await?;
 
@@ -5137,7 +5131,7 @@ mod tests {
             Some(&biz),
             None,
             &[],
-            "antigravity",
+            "kie",
             false,
         );
         assert_eq!(p_biz, vec![biz, anchor]);
@@ -5870,7 +5864,7 @@ mod tests {
         let spec = find_spec(&cfg.specs, "ig_4_5");
         let gen_req = GenerateCardSlidesRequest {
             deck_id: deck_id.clone(),
-            provider: "antigravity".to_string(),
+            provider: "kie".to_string(),
             model: None,
             spec: spec.clone(),
             mode_id: "swipe_comic".to_string(),
@@ -5891,7 +5885,6 @@ mod tests {
         let items = generate_cardnews_slides(
             &gen_req,
             &settings,
-            Some(&agy_path),
             &live_root,
             &|prog| println!("PROGRESS: {}", prog.message),
         )

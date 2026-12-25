@@ -29,11 +29,113 @@ pub struct ToolStatus {
     pub install_guide: InstallGuide,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiCliKind {
+    #[default]
+    Antigravity,
+    Gemini,
+    Claude,
+    Gpt,
+}
+
+impl AiCliKind {
+    pub fn all() -> &'static [AiCliKind] {
+        &[
+            AiCliKind::Antigravity,
+            AiCliKind::Gemini,
+            AiCliKind::Claude,
+            AiCliKind::Gpt,
+        ]
+    }
+
+    pub fn as_id(&self) -> &'static str {
+        match self {
+            AiCliKind::Antigravity => "antigravity",
+            AiCliKind::Gemini => "gemini",
+            AiCliKind::Claude => "claude",
+            AiCliKind::Gpt => "gpt",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Option<AiCliKind> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "antigravity" | "agy" => Some(AiCliKind::Antigravity),
+            "gemini" | "gemini-cli" => Some(AiCliKind::Gemini),
+            "claude" | "claude-cli" => Some(AiCliKind::Claude),
+            "gpt" | "gpt-cli" | "codex" | "openai" => Some(AiCliKind::Gpt),
+            _ => None,
+        }
+    }
+
+    pub fn from_binary_path(path: &str) -> AiCliKind {
+        let stem = Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match stem.as_str() {
+            "gemini" => AiCliKind::Gemini,
+            "claude" => AiCliKind::Claude,
+            "codex" | "gpt-cli" => AiCliKind::Gpt,
+            _ => AiCliKind::Antigravity,
+        }
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            AiCliKind::Antigravity => "Antigravity CLI (agy)",
+            AiCliKind::Gemini => "Gemini CLI (gemini)",
+            AiCliKind::Claude => "Claude CLI (claude)",
+            AiCliKind::Gpt => "GPT / Codex CLI (codex)",
+        }
+    }
+
+    pub fn short_label(&self) -> &'static str {
+        match self {
+            AiCliKind::Antigravity => "Antigravity",
+            AiCliKind::Gemini => "Gemini CLI",
+            AiCliKind::Claude => "Claude CLI",
+            AiCliKind::Gpt => "GPT CLI",
+        }
+    }
+
+    pub fn binary_label(&self) -> &'static str {
+        match self {
+            AiCliKind::Antigravity => "agy",
+            AiCliKind::Gemini => "gemini",
+            AiCliKind::Claude => "claude",
+            AiCliKind::Gpt => "codex",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct AiCliSettings {
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiCliOptionStatus {
+    pub id: String,
+    pub label: String,
+    pub short_label: String,
+    pub binary_name: String,
+    pub installed: bool,
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub install_guide: InstallGuide,
+    pub login_guide: InstallGuide,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvStatus {
     pub os: String,
     pub chrome: ToolStatus,
     pub ai_cli: ToolStatus,
+    pub active_ai_cli: String,
+    pub ai_cli_options: Vec<AiCliOptionStatus>,
     pub agy_login_guide: InstallGuide,
     pub profile_dir: String,
     pub profile_exists: bool,
@@ -132,6 +234,48 @@ pub fn image_settings_file_path() -> PathBuf {
     app_data_dir().join("image_settings.json")
 }
 
+/// Returns the path where selected AI CLI provider settings are persisted.
+pub fn ai_settings_file_path() -> PathBuf {
+    app_data_dir().join("ai_settings.json")
+}
+
+pub fn load_ai_settings_from(path: &Path) -> Result<AiCliSettings, String> {
+    if !path.exists() {
+        return Ok(AiCliSettings::default());
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("AI CLI 설정 파일을 읽지 못했습니다: {}", e))?;
+    if raw.trim().is_empty() {
+        return Ok(AiCliSettings::default());
+    }
+    serde_json::from_str(&raw).map_err(|e| format!("AI CLI 설정 JSON 파싱 실패: {}", e))
+}
+
+pub fn save_ai_settings_to(
+    path: &Path,
+    settings: &AiCliSettings,
+) -> Result<AiCliSettings, String> {
+    let normalized = AiCliSettings {
+        provider: settings
+            .provider
+            .as_deref()
+            .and_then(AiCliKind::from_id)
+            .map(|k| k.as_id().to_string()),
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("AI CLI 설정 저장 폴더 생성 실패: {}", e))?;
+    }
+    let json = serde_json::to_string_pretty(&normalized)
+        .map_err(|e| format!("AI CLI 설정 직렬화 실패: {}", e))?;
+    let tmp_path = path.with_extension("json.tmp");
+    std::fs::write(&tmp_path, json)
+        .map_err(|e| format!("AI CLI 설정 임시 파일 저장 실패: {}", e))?;
+    std::fs::rename(&tmp_path, path)
+        .map_err(|e| format!("AI CLI 설정 파일 저장 실패: {}", e))?;
+    Ok(normalized)
+}
+
 /// Returns the directory where AI-generated images are stored locally.
 pub fn generated_images_dir() -> PathBuf {
     app_data_dir().join("generated-images")
@@ -218,11 +362,57 @@ pub fn agent_history_file_path(agent_id: &str) -> PathBuf {
 pub fn check_environment() -> EnvStatus {
     let os = current_os_name();
     let profile = dedicated_profile_dir();
+    let ai_cli_options: Vec<AiCliOptionStatus> = AiCliKind::all()
+        .iter()
+        .map(|&kind| find_ai_cli_option(kind))
+        .collect();
+
+    let saved_kind = load_ai_settings_from(&ai_settings_file_path())
+        .ok()
+        .and_then(|s| s.provider.as_deref().and_then(AiCliKind::from_id));
+
+    let active_kind = saved_kind
+        .or_else(|| {
+            AiCliKind::all().iter().copied().find(|k| {
+                ai_cli_options
+                    .iter()
+                    .any(|opt| opt.id == k.as_id() && opt.installed)
+            })
+        })
+        .unwrap_or(AiCliKind::Antigravity);
+
+    let active_opt = ai_cli_options
+        .iter()
+        .find(|opt| opt.id == active_kind.as_id())
+        .expect("active CLI option must exist");
+
+    let ai_cli = if active_opt.installed {
+        ToolStatus {
+            installed: true,
+            path: active_opt.path.clone(),
+            version: active_opt.version.clone(),
+            authenticated: None,
+            auth_message: None,
+            install_guide: active_opt.install_guide.clone(),
+        }
+    } else {
+        ToolStatus {
+            installed: false,
+            path: None,
+            version: None,
+            authenticated: Some(false),
+            auth_message: Some(format!("{}가 설치되어 있지 않습니다.", active_opt.label)),
+            install_guide: active_opt.install_guide.clone(),
+        }
+    };
+
     EnvStatus {
         os: os.to_string(),
         chrome: find_chrome(),
-        ai_cli: find_agy_cli(),
-        agy_login_guide: agy_login_guide(os),
+        ai_cli,
+        active_ai_cli: active_kind.as_id().to_string(),
+        agy_login_guide: active_opt.login_guide.clone(),
+        ai_cli_options,
         profile_dir: profile.to_string_lossy().to_string(),
         profile_exists: profile.exists(),
     }
@@ -476,10 +666,111 @@ fn read_chrome_version(path: &Path) -> Option<String> {
     }
 }
 
+pub fn ai_cli_install_guide(kind: AiCliKind, os: &str) -> InstallGuide {
+    match kind {
+        AiCliKind::Antigravity => agy_install_guide(os),
+        AiCliKind::Gemini => InstallGuide {
+            summary: "AI 블로그·콘텐츠 생성을 위해 Gemini CLI (gemini)를 설치해야 합니다.".to_string(),
+            commands: match os {
+                "macos" => vec![
+                    "brew install gemini-cli".to_string(),
+                    "npm install -g @google/gemini-cli".to_string(),
+                ],
+                _ => vec!["npm install -g @google/gemini-cli".to_string()],
+            },
+            download_url: Some("https://github.com/google-gemini/gemini-cli".to_string()),
+            steps: vec![
+                "터미널(또는 PowerShell)을 열고 위 설치 명령어 중 하나를 실행하세요.".to_string(),
+                "설치가 끝나면 `gemini --version`으로 설치를 확인한 뒤 '다시 확인'을 눌러주세요.".to_string(),
+            ],
+        },
+        AiCliKind::Claude => InstallGuide {
+            summary: "AI 블로그·콘텐츠 생성을 위해 Claude CLI (claude)를 설치해야 합니다.".to_string(),
+            commands: match os {
+                "macos" => vec![
+                    "brew install --cask claude-code".to_string(),
+                    "npm install -g @anthropic-ai/claude-code".to_string(),
+                ],
+                _ => vec!["npm install -g @anthropic-ai/claude-code".to_string()],
+            },
+            download_url: Some("https://docs.anthropic.com/en/docs/claude-code".to_string()),
+            steps: vec![
+                "터미널(또는 PowerShell)을 열고 위 설치 명령어 중 하나를 실행하세요.".to_string(),
+                "설치가 끝나면 `claude --version`으로 설치를 확인한 뒤 '다시 확인'을 눌러주세요.".to_string(),
+            ],
+        },
+        AiCliKind::Gpt => InstallGuide {
+            summary: "AI 블로그·콘텐츠 생성을 위해 GPT / Codex CLI (codex)를 설치해야 합니다.".to_string(),
+            commands: match os {
+                "macos" => vec![
+                    "brew install --cask codex".to_string(),
+                    "npm install -g @openai/codex".to_string(),
+                ],
+                _ => vec!["npm install -g @openai/codex".to_string()],
+            },
+            download_url: Some("https://github.com/openai/codex".to_string()),
+            steps: vec![
+                "터미널(또는 PowerShell)을 열고 위 설치 명령어 중 하나를 실행하세요.".to_string(),
+                "설치가 끝나면 `codex --version`으로 설치를 확인한 뒤 '다시 확인'을 눌러주세요.".to_string(),
+            ],
+        },
+    }
+}
+
+pub fn ai_cli_login_guide(kind: AiCliKind, os: &str) -> InstallGuide {
+    match kind {
+        AiCliKind::Antigravity => agy_login_guide(os),
+        AiCliKind::Gemini => InstallGuide {
+            summary: "Gemini CLI가 설치되어 있습니다. AI 생성을 사용하려면 Google 계정 로그인을 완료해 주세요.".to_string(),
+            commands: vec!["gemini".to_string()],
+            download_url: Some("https://github.com/google-gemini/gemini-cli".to_string()),
+            steps: vec![
+                "아래 '터미널에서 로그인 열기' 버튼을 누르거나 터미널에서 `gemini`를 실행하세요.".to_string(),
+                "안내에 따라 Google 계정 인증을 완료한 뒤 '다시 확인' 버튼을 눌러주세요.".to_string(),
+            ],
+        },
+        AiCliKind::Claude => InstallGuide {
+            summary: "Claude CLI가 설치되어 있습니다. AI 생성을 사용하려면 Anthropic 계정 로그인을 완료해 주세요.".to_string(),
+            commands: vec!["claude".to_string()],
+            download_url: Some("https://docs.anthropic.com/en/docs/claude-code".to_string()),
+            steps: vec![
+                "아래 '터미널에서 로그인 열기' 버튼을 누르거나 터미널에서 `claude`를 실행하세요.".to_string(),
+                "브라우저 안내에 따라 로그인을 완료한 뒤 '다시 확인' 버튼을 눌러주세요.".to_string(),
+            ],
+        },
+        AiCliKind::Gpt => InstallGuide {
+            summary: "GPT / Codex CLI가 설치되어 있습니다. AI 생성을 사용하려면 OpenAI 계정 로그인을 완료해 주세요.".to_string(),
+            commands: vec!["codex login".to_string(), "codex".to_string()],
+            download_url: Some("https://github.com/openai/codex".to_string()),
+            steps: vec![
+                "아래 '터미널에서 로그인 열기' 버튼을 누르거나 터미널에서 `codex login`을 실행하세요.".to_string(),
+                "브라우저 안내에 따라 OpenAI 계정 로그인을 완료한 뒤 '다시 확인' 버튼을 눌러주세요.".to_string(),
+            ],
+        },
+    }
+}
+
+pub fn find_ai_cli_option(kind: AiCliKind) -> AiCliOptionStatus {
+    let os = current_os_name();
+    let path = locate_ai_cli_binary(kind);
+    let version = path.as_deref().and_then(read_cli_version);
+    AiCliOptionStatus {
+        id: kind.as_id().to_string(),
+        label: kind.display_name().to_string(),
+        short_label: kind.short_label().to_string(),
+        binary_name: kind.binary_label().to_string(),
+        installed: path.is_some(),
+        path: path.map(|p| p.to_string_lossy().to_string()),
+        version,
+        install_guide: ai_cli_install_guide(kind, os),
+        login_guide: ai_cli_login_guide(kind, os),
+    }
+}
+
 pub fn find_agy_cli() -> ToolStatus {
     let guide = agy_install_guide(current_os_name());
     if let Some(path) = locate_agy_binary() {
-        let version = read_agy_version(&path);
+        let version = read_cli_version(&path);
         ToolStatus {
             installed: true,
             path: Some(path.to_string_lossy().to_string()),
@@ -547,6 +838,149 @@ pub fn augmented_path_for_bin(bin_path: Option<&Path>) -> String {
         .map(|p| p.to_string_lossy().to_string())
         .collect::<Vec<_>>()
         .join(sep)
+}
+
+fn is_disallowed_system_binary(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    // macOS ships `/usr/sbin/gpt` (GUID Partition Table utility) which is not an AI CLI.
+    s.starts_with("/usr/sbin/") || s.starts_with("/sbin/")
+}
+
+fn find_in_path_filtered(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() && !is_disallowed_system_binary(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn locate_ai_cli_binary(kind: AiCliKind) -> Option<PathBuf> {
+    match kind {
+        AiCliKind::Antigravity => locate_agy_binary(),
+        AiCliKind::Gemini => {
+            let mut candidates = Vec::new();
+            #[cfg(not(windows))]
+            {
+                candidates.push(PathBuf::from("/opt/homebrew/bin/gemini"));
+                candidates.push(PathBuf::from("/usr/local/bin/gemini"));
+                if let Some(home) = std::env::var_os("HOME") {
+                    let h = PathBuf::from(home);
+                    candidates.push(h.join(".npm-global/bin/gemini"));
+                    candidates.push(h.join(".volta/bin/gemini"));
+                    candidates.push(h.join(".local/bin/gemini"));
+                }
+            }
+            #[cfg(windows)]
+            {
+                if let Some(appdata) = std::env::var_os("APPDATA") {
+                    candidates.push(PathBuf::from(appdata).join("npm").join("gemini.cmd"));
+                }
+                if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                    candidates.push(PathBuf::from(local).join("npm").join("gemini.cmd"));
+                }
+            }
+            for c in candidates {
+                if c.is_file() && !is_disallowed_system_binary(&c) {
+                    return Some(c);
+                }
+            }
+            #[cfg(windows)]
+            let names = ["gemini.cmd", "gemini.exe", "gemini"];
+            #[cfg(not(windows))]
+            let names = ["gemini"];
+            for name in names {
+                if let Some(found) = find_in_path_filtered(name) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        AiCliKind::Claude => {
+            let mut candidates = Vec::new();
+            #[cfg(not(windows))]
+            {
+                candidates.push(PathBuf::from("/opt/homebrew/bin/claude"));
+                candidates.push(PathBuf::from("/usr/local/bin/claude"));
+                if let Some(home) = std::env::var_os("HOME") {
+                    let h = PathBuf::from(home);
+                    candidates.push(h.join(".local/bin/claude"));
+                    candidates.push(h.join(".claude/local/claude"));
+                    candidates.push(h.join(".npm-global/bin/claude"));
+                    candidates.push(h.join(".volta/bin/claude"));
+                }
+            }
+            #[cfg(windows)]
+            {
+                if let Some(appdata) = std::env::var_os("APPDATA") {
+                    candidates.push(PathBuf::from(appdata).join("npm").join("claude.cmd"));
+                }
+                if let Some(profile) = std::env::var_os("USERPROFILE") {
+                    candidates.push(PathBuf::from(profile).join(".local").join("bin").join("claude.exe"));
+                }
+            }
+            for c in candidates {
+                if c.is_file() && !is_disallowed_system_binary(&c) {
+                    return Some(c);
+                }
+            }
+            #[cfg(windows)]
+            let names = ["claude.exe", "claude.cmd", "claude"];
+            #[cfg(not(windows))]
+            let names = ["claude"];
+            for name in names {
+                if let Some(found) = find_in_path_filtered(name) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        AiCliKind::Gpt => {
+            // Never search bare `gpt` because macOS ships `/usr/sbin/gpt` (disk partition tool).
+            let mut candidates = Vec::new();
+            #[cfg(not(windows))]
+            {
+                for bin in ["codex", "gpt-cli"] {
+                    candidates.push(PathBuf::from("/opt/homebrew/bin").join(bin));
+                    candidates.push(PathBuf::from("/usr/local/bin").join(bin));
+                    if let Some(home) = std::env::var_os("HOME") {
+                        let h = PathBuf::from(home);
+                        candidates.push(h.join(".npm-global/bin").join(bin));
+                        candidates.push(h.join(".volta/bin").join(bin));
+                        candidates.push(h.join(".local/bin").join(bin));
+                    }
+                }
+            }
+            #[cfg(windows)]
+            {
+                for bin in ["codex.cmd", "codex.exe", "gpt-cli.cmd", "gpt-cli.exe"] {
+                    if let Some(appdata) = std::env::var_os("APPDATA") {
+                        candidates.push(PathBuf::from(appdata).join("npm").join(bin));
+                    }
+                    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                        candidates.push(PathBuf::from(local).join("npm").join(bin));
+                    }
+                }
+            }
+            for c in candidates {
+                if c.is_file() && !is_disallowed_system_binary(&c) {
+                    return Some(c);
+                }
+            }
+            #[cfg(windows)]
+            let names = ["codex.cmd", "codex.exe", "codex", "gpt-cli.cmd", "gpt-cli.exe", "gpt-cli"];
+            #[cfg(not(windows))]
+            let names = ["codex", "gpt-cli"];
+            for name in names {
+                if let Some(found) = find_in_path_filtered(name) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+    }
 }
 
 fn locate_agy_binary() -> Option<PathBuf> {
@@ -684,54 +1118,133 @@ pub fn strip_ansi(input: &str) -> String {
     out
 }
 
-pub async fn verify_agy_auth_live(agy_path: &str) -> (bool, String) {
-    let mut cmd = build_agy_tokio_command(agy_path);
-    cmd.args([
-        "-p",
-        "Reply with OK",
-        "--effort",
-        "low",
-        "--output-format",
-        "json",
-        "--disable-slash-commands",
-        "--print-timeout",
-        "15s",
-    ])
-    .current_dir(std::env::temp_dir())
-    .env("CI", "true")
-    .env("NO_BROWSER", "true")
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+pub async fn verify_ai_cli_auth_live(kind: AiCliKind, cli_path: &str) -> (bool, String) {
+    let label = kind.display_name();
+    let stem = Path::new(cli_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let (args, timeout_secs): (Vec<&str>, u64) = match kind {
+        AiCliKind::Antigravity => (
+            vec![
+                "-p",
+                "Reply with OK",
+                "--effort",
+                "low",
+                "--output-format",
+                "json",
+                "--disable-slash-commands",
+                "--print-timeout",
+                "15s",
+            ],
+            20,
+        ),
+        AiCliKind::Gemini => (vec!["-p", "Reply with OK", "--output-format", "json"], 25),
+        AiCliKind::Claude => (
+            vec![
+                "-p",
+                "Reply with OK",
+                "--output-format",
+                "json",
+                "--no-session-persistence",
+                "--tools",
+                "",
+            ],
+            25,
+        ),
+        AiCliKind::Gpt => {
+            if stem == "codex" {
+                (
+                    vec!["exec", "--skip-git-repo-check", "--json", "Reply with OK"],
+                    25,
+                )
+            } else {
+                (vec!["Reply with OK"], 25)
+            }
+        }
+    };
+
+    let mut cmd = build_agy_tokio_command(cli_path);
+    cmd.args(&args)
+        .current_dir(std::env::temp_dir())
+        .env("CI", "true")
+        .env("NO_BROWSER", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return (false, format!("Antigravity CLI 실행 실패: {}", e)),
+        Err(e) => return (false, format!("{} 실행 실패: {}", label, e)),
     };
 
-    let output = match tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await
-    {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => return (false, format!("Antigravity CLI 인증 확인 오류: {}", e)),
-        Err(_) => {
-            return (
-                false,
-                "Antigravity CLI 인증 확인 응답 시간이 초과되었습니다. 터미널에서 `agy` 로그인 상태를 확인해 주세요."
-                    .to_string(),
-            )
-        }
-    };
+    let output =
+        match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+            .await
+        {
+            Ok(Ok(out)) => out,
+            Ok(Err(e)) => return (false, format!("{} 인증 확인 오류: {}", label, e)),
+            Err(_) => {
+                return (
+                    false,
+                    format!(
+                        "{} 인증 확인 응답 시간이 초과되었습니다. 터미널에서 `{}` 로그인 상태를 확인해 주세요.",
+                        label,
+                        kind.binary_label()
+                    ),
+                )
+            }
+        };
 
     let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     if output.status.success() {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
-            if val.get("status").and_then(|v| v.as_str()) == Some("SUCCESS") {
-                return (true, "Antigravity CLI 인증이 확인되었습니다.".to_string());
+        let trimmed = stdout.trim();
+        let ok_by_payload = match kind {
+            AiCliKind::Antigravity => {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    val.get("status").and_then(|v| v.as_str()) == Some("SUCCESS")
+                } else {
+                    !trimmed.is_empty()
+                }
             }
-        } else if !stdout.trim().is_empty() {
-            return (true, "Antigravity CLI 인증이 확인되었습니다.".to_string());
+            AiCliKind::Gemini => {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    val.get("error").is_none()
+                } else {
+                    !trimmed.is_empty()
+                }
+            }
+            AiCliKind::Claude => {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    val.get("is_error").and_then(|v| v.as_bool()) != Some(true)
+                } else {
+                    !trimmed.is_empty()
+                }
+            }
+            AiCliKind::Gpt => {
+                if stem == "codex" {
+                    let has_err_event = trimmed.lines().any(|line| {
+                        serde_json::from_str::<serde_json::Value>(line.trim())
+                            .ok()
+                            .is_some_and(|v| {
+                                matches!(
+                                    v.get("type").and_then(|t| t.as_str()),
+                                    Some("turn.failed") | Some("error")
+                                )
+                            })
+                    });
+                    !trimmed.is_empty() && !has_err_event
+                } else {
+                    !trimmed.is_empty()
+                }
+            }
+        };
+        if ok_by_payload {
+            return (true, format!("{} 인증이 확인되었습니다.", label));
         }
     }
 
@@ -742,14 +1255,19 @@ pub async fn verify_agy_auth_live(agy_path: &str) -> (bool, String) {
         || lower.contains("sign in")
         || lower.contains("login")
         || lower.contains("log in")
+        || lower.contains("not logged in")
         || lower.contains("unauthorized")
         || lower.contains("oauth")
         || lower.contains("credentials")
+        || lower.contains("api key")
+        || lower.contains("api_key")
     {
         return (
             false,
-            "Antigravity CLI 로그인이 필요하거나 세션이 만료되었습니다. 'Antigravity CLI 로그인' 버튼으로 로그인해 주세요."
-                .to_string(),
+            format!(
+                "{} 로그인이 필요하거나 세션이 만료되었습니다. 로그인 버튼으로 인증을 완료해 주세요.",
+                label
+            ),
         );
     }
 
@@ -758,14 +1276,31 @@ pub async fn verify_agy_auth_live(agy_path: &str) -> (bool, String) {
     } else {
         stderr.trim()
     };
-    (false, format!("Antigravity CLI 인증 확인 실패: {}", detail))
+    (false, format!("{} 인증 확인 실패: {}", label, detail))
 }
 
-pub fn launch_agy_login_terminal(agy_path: &str) -> Result<String, String> {
+pub async fn verify_agy_auth_live(agy_path: &str) -> (bool, String) {
+    verify_ai_cli_auth_live(AiCliKind::Antigravity, agy_path).await
+}
+
+pub fn launch_ai_cli_login_terminal(kind: AiCliKind, cli_path: &str) -> Result<String, String> {
+    let label = kind.display_name();
+    let stem = Path::new(cli_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let needs_login_subcmd = kind == AiCliKind::Gpt && stem == "codex";
+
     #[cfg(target_os = "macos")]
     {
-        let escaped = agy_path.replace('\'', "'\\''");
-        let shell_cmd = format!("'{}'", escaped).replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped = cli_path.replace('\'', "'\\''");
+        let base_cmd = if needs_login_subcmd {
+            format!("'{}' login", escaped)
+        } else {
+            format!("'{}'", escaped)
+        };
+        let shell_cmd = base_cmd.replace('\\', "\\\\").replace('"', "\\\"");
         let script = format!(
             "tell application \"Terminal\" to activate\ntell application \"Terminal\" to do script \"{}\"",
             shell_cmd
@@ -773,39 +1308,73 @@ pub fn launch_agy_login_terminal(agy_path: &str) -> Result<String, String> {
         let out = Command::new("osascript")
             .args(["-e", &script])
             .output()
-            .map_err(|e| format!("터미널 실행 실패: {}. 직접 터미널에서 `agy`를 실행해 로그인해 주세요.", e))?;
+            .map_err(|e| {
+                format!(
+                    "터미널 실행 실패: {}. 직접 터미널에서 `{}`를 실행해 로그인해 주세요.",
+                    e,
+                    if needs_login_subcmd { "codex login" } else { kind.binary_label() }
+                )
+            })?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             return Err(format!(
-                "터미널 자동 열기가 허용되지 않았습니다({}). 직접 터미널 앱을 열고 `agy`를 실행해 로그인한 뒤 '다시 확인'을 눌러주세요.",
-                err
+                "터미널 자동 열기가 허용되지 않았습니다({}). 직접 터미널 앱을 열고 `{}`를 실행해 로그인한 뒤 '다시 확인'을 눌러주세요.",
+                err,
+                if needs_login_subcmd { "codex login" } else { kind.binary_label() }
             ));
         }
-        Ok("터미널에서 Antigravity CLI (agy)를 열었습니다. Google 로그인을 완료한 뒤 앱에서 '다시 확인'을 눌러주세요.".to_string())
+        Ok(format!(
+            "터미널에서 {}를 열었습니다. 로그인을 완료한 뒤 앱에서 '다시 확인'을 눌러주세요.",
+            label
+        ))
     }
 
     #[cfg(target_os = "windows")]
     {
         let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "start", "Antigravity CLI Login", "cmd", "/K", agy_path]);
-        cmd.spawn()
-            .map_err(|e| format!("명령 프롬프트 실행 실패: {}. 직접 PowerShell/CMD에서 `agy`를 실행해 로그인해 주세요.", e))?;
-        Ok("명령 프롬프트에서 Antigravity CLI (agy)를 열었습니다. Google 로그인을 완료한 뒤 앱에서 '다시 확인'을 눌러주세요.".to_string())
+        if needs_login_subcmd {
+            cmd.args(["/C", "start", "AI CLI Login", "cmd", "/K", cli_path, "login"]);
+        } else {
+            cmd.args(["/C", "start", "AI CLI Login", "cmd", "/K", cli_path]);
+        }
+        cmd.spawn().map_err(|e| {
+            format!(
+                "명령 프롬프트 실행 실패: {}. 직접 PowerShell/CMD에서 `{}`를 실행해 로그인해 주세요.",
+                e,
+                if needs_login_subcmd { "codex login" } else { kind.binary_label() }
+            )
+        })?;
+        Ok(format!(
+            "명령 프롬프트에서 {}를 열었습니다. 로그인을 완료한 뒤 앱에서 '다시 확인'을 눌러주세요.",
+            label
+        ))
     }
 
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
-        let _ = agy_path;
-        Err("터미널에서 `agy`를 실행해 Google 로그인을 완료한 뒤 '다시 확인'을 눌러주세요.".to_string())
+        let _ = (cli_path, needs_login_subcmd);
+        Err(format!(
+            "터미널에서 `{}`를 실행해 로그인을 완료한 뒤 '다시 확인'을 눌러주세요.",
+            if needs_login_subcmd { "codex login" } else { kind.binary_label() }
+        ))
     }
 }
 
-fn read_agy_version(path: &Path) -> Option<String> {
+pub fn launch_agy_login_terminal(agy_path: &str) -> Result<String, String> {
+    launch_ai_cli_login_terminal(AiCliKind::Antigravity, agy_path)
+}
+
+fn read_cli_version(path: &Path) -> Option<String> {
     let mut cmd = build_agy_command(&path.to_string_lossy());
     cmd.arg("--version");
     let out = cmd.output().ok()?;
     if out.status.success() {
-        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let v = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .to_string();
         if !v.is_empty() {
             return Some(v);
         }
@@ -894,9 +1463,54 @@ mod tests {
     #[tokio::test]
     async fn verify_agy_auth_live_does_not_hang() {
         let env = check_environment();
-        let path = env.ai_cli.path.expect("agy cli path");
-        let (ok, msg) = verify_agy_auth_live(&path).await;
+        let path = env.ai_cli.path.expect("ai cli path");
+        let kind = AiCliKind::from_id(&env.active_ai_cli).unwrap_or_default();
+        let (ok, msg) = verify_ai_cli_auth_live(kind, &path).await;
         assert!(!msg.is_empty());
-        assert!(ok, "Expected agy to be authenticated on test host, got: {}", msg);
+        assert!(ok, "Expected active AI CLI to be authenticated on test host, got: {}", msg);
+    }
+
+    #[test]
+    fn ai_cli_kind_parsing_and_system_gpt_filter() {
+        assert_eq!(AiCliKind::from_id("agy"), Some(AiCliKind::Antigravity));
+        assert_eq!(AiCliKind::from_id("gemini-cli"), Some(AiCliKind::Gemini));
+        assert_eq!(AiCliKind::from_id("claude-cli"), Some(AiCliKind::Claude));
+        assert_eq!(AiCliKind::from_id("codex"), Some(AiCliKind::Gpt));
+        assert_eq!(AiCliKind::from_id("gpt-cli"), Some(AiCliKind::Gpt));
+        assert_eq!(AiCliKind::from_id("unknown"), None);
+
+        assert_eq!(AiCliKind::from_binary_path("/opt/homebrew/bin/gemini"), AiCliKind::Gemini);
+        assert_eq!(AiCliKind::from_binary_path("/opt/homebrew/bin/claude"), AiCliKind::Claude);
+        assert_eq!(AiCliKind::from_binary_path("/opt/homebrew/bin/codex"), AiCliKind::Gpt);
+        assert_eq!(AiCliKind::from_binary_path("/opt/homebrew/bin/gpt-cli"), AiCliKind::Gpt);
+        assert_eq!(AiCliKind::from_binary_path("/opt/homebrew/bin/agy"), AiCliKind::Antigravity);
+
+        assert!(is_disallowed_system_binary(Path::new("/usr/sbin/gpt")));
+        assert!(is_disallowed_system_binary(Path::new("/sbin/gpt")));
+        assert!(!is_disallowed_system_binary(Path::new("/opt/homebrew/bin/codex")));
+    }
+
+    #[test]
+    fn ai_settings_roundtrip_and_guides() {
+        let dir = std::env::temp_dir().join(format!("bp_ai_settings_{}", std::process::id()));
+        let path = dir.join("ai_settings.json");
+        let saved = save_ai_settings_to(
+            &path,
+            &AiCliSettings {
+                provider: Some("claude-cli".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.provider.as_deref(), Some("claude"));
+        let loaded = load_ai_settings_from(&path).unwrap();
+        assert_eq!(loaded.provider.as_deref(), Some("claude"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        for kind in AiCliKind::all() {
+            let ig = ai_cli_install_guide(*kind, "macos");
+            let lg = ai_cli_login_guide(*kind, "macos");
+            assert!(!ig.commands.is_empty());
+            assert!(!lg.commands.is_empty());
+        }
     }
 }

@@ -232,7 +232,7 @@
       audio_path: null,
       audio_volume: 1.0,
       ai_rationale: "",
-      image_provider: "gemini",
+      image_provider: "deapi",
       image_model: null,
       needed_images: [],
       scenes: [],
@@ -269,6 +269,9 @@
         { name: "시그니처 C", tag: "HOT", price: "18,000원", bg_color: "#14532D", image_path: null },
       ],
       rendered_video_path: null,
+      caption: "",
+      hashtags: [],
+      uploads: [],
       created_at: now,
       updated_at: now,
     };
@@ -290,6 +293,9 @@
       stat_value: String(raw.stat_value || ""),
       stat_label: String(raw.stat_label || ""),
       audio_volume: raw.audio_volume == null ? 1.0 : Math.min(1, Math.max(0, Number(raw.audio_volume))),
+      caption: String(raw.caption || ""),
+      hashtags: Array.isArray(raw.hashtags) ? raw.hashtags.map((h) => String(h || "").replace(/^#/, "").trim()).filter(Boolean) : [],
+      uploads: Array.isArray(raw.uploads) ? raw.uploads : [],
       needed_images: Array.isArray(raw.needed_images) ? raw.needed_images : [],
       scenes: rawScenes.map((sc) => ({
         ...sc,
@@ -564,9 +570,12 @@
 
     stepTabSetup: document.getElementById("motion-step-tab-setup"),
     stepTabStudio: document.getElementById("motion-step-tab-studio"),
+    stepTabPublish: document.getElementById("motion-step-tab-publish"),
     stepStudioBadge: document.getElementById("motion-step-studio-badge"),
+    stepPublishBadge: document.getElementById("motion-step-publish-badge"),
     stepSetup: document.getElementById("motion-step-setup"),
     stepStudio: document.getElementById("motion-step-studio"),
+    stepPublish: document.getElementById("motion-step-publish"),
 
     statusStrip: document.getElementById("motion-action-status-strip"),
     cancelBtn: document.getElementById("motion-cancel-btn"),
@@ -601,11 +610,23 @@
 
     studioHeading: document.getElementById("motion-studio-heading"),
     studioMeta: document.getElementById("motion-studio-meta"),
-    browserProfileSelect: document.getElementById("motion-browser-profile-select"),
-    openChromeBtn: document.getElementById("motion-open-chrome-btn"),
     renderBtn: document.getElementById("motion-render-btn"),
     exportBtn: document.getElementById("motion-export-btn"),
     openFolderBtn: document.getElementById("motion-open-folder-btn"),
+    goPublishBtn: document.getElementById("motion-go-publish-btn"),
+    captionInput: document.getElementById("motion-caption-input"),
+    hashtagsInput: document.getElementById("motion-hashtags-input"),
+    copyCaptionBtn: document.getElementById("motion-copy-caption-btn"),
+    activeProfilePill: document.getElementById("motion-active-profile-pill"),
+    checkAllLoginBtn: document.getElementById("motion-check-all-login-btn"),
+    manageProfilesBtn: document.getElementById("motion-manage-profiles-btn"),
+    uploadHistory: document.getElementById("motion-upload-history"),
+    uploadTargetsList: document.getElementById("motion-upload-targets-list"),
+    publishBtn: document.getElementById("motion-publish-btn"),
+    selectedBadge: document.getElementById("motion-selected-badge"),
+    uploadProgressRow: document.getElementById("motion-upload-progress-row"),
+    uploadStatusText: document.getElementById("motion-upload-status-text"),
+    uploadResultsList: document.getElementById("motion-upload-results-list"),
     modeLive: document.getElementById("motion-mode-live"),
     modeRendered: document.getElementById("motion-mode-rendered"),
     refPill: document.getElementById("motion-ref-pill"),
@@ -716,7 +737,7 @@
     if (!sel) return;
     sel.innerHTML = '<option value="">불러오는 중...</option>';
     try {
-      const models = await invoke("list_image_models", { provider: provider || "gemini" });
+      const models = await invoke("list_image_models", { provider: provider || "deapi" });
       sel.innerHTML = "";
       for (const m of Array.isArray(models) ? models : []) {
         const opt = document.createElement("option");
@@ -933,50 +954,162 @@
     }
   }
 
+  const MOTION_VIDEO_PLATFORMS = [
+    { id: "youtube", label: "유튜브 (Shorts)" },
+    { id: "tiktok", label: "틱톡" },
+    { id: "instagram", label: "인스타그램 (릴스)" },
+    { id: "threads", label: "쓰레드" },
+    { id: "naver_tv", label: "네이버TV" },
+  ];
+
+  const motionPublishBoard = bridge.createBlogStylePublishBoard
+    ? bridge.createBlogStylePublishBoard({
+        containerEl: els.uploadTargetsList,
+        profilePillEl: els.activeProfilePill,
+        checkAllBtnEl: els.checkAllLoginBtn,
+        countBadgeEl: els.selectedBadge,
+        platforms: MOTION_VIDEO_PLATFORMS,
+        channel: "motion",
+        getBusinessId: () => mState.activeProject?.business_id || els.businessSelect?.value || null,
+        defaultPrimaryPlatform: "youtube",
+      })
+    : null;
+
+  let motionPublishBusy = false;
+
+  function renderMotionPublishUi() {
+    const p = mState.activeProject;
+    if (!p) return;
+    if (els.captionInput && document.activeElement !== els.captionInput) {
+      els.captionInput.value = p.caption || p.headline || "";
+    }
+    if (els.hashtagsInput && document.activeElement !== els.hashtagsInput) {
+      els.hashtagsInput.value = (p.hashtags || []).join(", ");
+    }
+    motionPublishBoard?.render();
+
+    if (els.uploadHistory) {
+      const uploads = Array.isArray(p.uploads) ? p.uploads : [];
+      if (!uploads.length) {
+        els.uploadHistory.classList.add("hidden");
+        els.uploadHistory.innerHTML = "";
+      } else {
+        els.uploadHistory.classList.remove("hidden");
+        els.uploadHistory.innerHTML = "";
+        for (const u of uploads.slice(-8).reverse()) {
+          const meta = MOTION_VIDEO_PLATFORMS.find((x) => x.id === u.platform);
+          const profTag = u.profile_id ? ` · ${u.profile_id}` : "";
+          const chip = document.createElement("span");
+          chip.className = "pill pill-ok";
+          chip.textContent = `${meta?.label || u.platform}${profTag} 업로드됨 (${formatShortTimestamp ? formatShortTimestamp(u.uploaded_at) : ""})`;
+          els.uploadHistory.appendChild(chip);
+        }
+      }
+    }
+  }
+
+  async function publishActiveMotionToTargets() {
+    if (motionPublishBusy || !mState.activeProject) return;
+    const targets = motionPublishBoard?.getSelectedTargets() || [];
+    if (!targets.length) {
+      showToast("업로드할 영상 플랫폼(유튜브·틱톡·인스타·쓰레드·네이버TV)을 1개 이상 체크해 주세요.");
+      return;
+    }
+    if (!mState.activeProject.rendered_video_path) {
+      showToast("렌더된 MP4 영상이 없습니다. 먼저 2단계에서 리모션 MP4 렌더링을 실행해 주세요.");
+      return;
+    }
+    flushPendingAutoSave();
+    motionPublishBusy = true;
+    if (els.publishBtn) els.publishBtn.disabled = true;
+    if (els.uploadProgressRow) els.uploadProgressRow.classList.remove("hidden");
+    if (els.uploadStatusText) els.uploadStatusText.textContent = "업로드 준비 중...";
+    if (els.uploadResultsList) {
+      els.uploadResultsList.classList.add("hidden");
+      els.uploadResultsList.innerHTML = "";
+    }
+    try {
+      const captionRaw = String(els.captionInput?.value || "").trim();
+      const tagTokens = String(els.hashtagsInput?.value || "")
+        .split(/[\s,]+/)
+        .map((t) => t.replace(/^#/, "").trim())
+        .filter(Boolean);
+      const captionOverride = tagTokens.length
+        ? `${captionRaw}\n\n${tagTokens.map((t) => `#${t}`).join(" ")}`.trim()
+        : captionRaw || null;
+      const res = await invoke("publish_motion_video", {
+        projectId: mState.activeProject.id,
+        targets,
+        businessId: mState.activeProject.business_id || els.businessSelect?.value || null,
+        titleOverride: mState.activeProject.title || null,
+        captionOverride,
+      });
+      if (res?.project) {
+        mState.activeProject = pure.normalizeMotionProject(res.project);
+        const idx = mState.projects.findIndex((x) => x.id === res.project.id);
+        if (idx >= 0) mState.projects[idx] = mState.activeProject;
+        renderSidebar();
+      }
+      if (els.uploadResultsList && Array.isArray(res?.outcomes)) {
+        els.uploadResultsList.classList.remove("hidden");
+        els.uploadResultsList.innerHTML = "";
+        for (const o of res.outcomes) {
+          const item = document.createElement("div");
+          item.className = `pill ${o.success ? "pill-ok" : "pill-err"}`;
+          item.textContent = `${o.platform}${o.profile_id ? ` (${o.profile_id})` : ""}: ${o.success ? "업로드 완료" : o.error_message || "실패"}`;
+          els.uploadResultsList.appendChild(item);
+        }
+      }
+      renderMotionPublishUi();
+      showToast(`${res?.success_count || 0}개 플랫폼에 업로드를 완료했습니다.`);
+    } catch (err) {
+      presentParsedError(err, "모션그래픽 영상 업로드 실패");
+    } finally {
+      motionPublishBusy = false;
+      if (els.publishBtn) els.publishBtn.disabled = false;
+    }
+  }
+
   function setStep(step) {
     const hasProj = Boolean(mState.activeProject);
-    mState.activeStep = step === "studio" && hasProj ? "studio" : "setup";
-    els.stepTabSetup?.classList.toggle("active", mState.activeStep === "setup");
-    els.stepTabStudio?.classList.toggle("active", mState.activeStep === "studio");
+    const nextStep = !hasProj
+      ? "setup"
+      : step === "studio" || step === "publish"
+        ? step
+        : "setup";
+    mState.activeStep = nextStep;
+    els.stepTabSetup?.classList.toggle("active", nextStep === "setup");
+    els.stepTabStudio?.classList.toggle("active", nextStep === "studio");
+    els.stepTabPublish?.classList.toggle("active", nextStep === "publish");
+    els.stepTabSetup?.setAttribute("aria-selected", String(nextStep === "setup"));
+    els.stepTabStudio?.setAttribute("aria-selected", String(nextStep === "studio"));
+    els.stepTabPublish?.setAttribute("aria-selected", String(nextStep === "publish"));
     if (els.stepTabStudio) els.stepTabStudio.disabled = !hasProj;
+    if (els.stepTabPublish) els.stepTabPublish.disabled = !hasProj;
     if (els.stepStudioBadge) {
       els.stepStudioBadge.classList.toggle("hidden", !hasProj);
       els.stepStudioBadge.textContent = mState.activeProject?.rendered_video_path ? "렌더됨" : "편집";
     }
-    els.stepSetup?.classList.toggle("hidden", mState.activeStep !== "setup");
-    els.stepStudio?.classList.toggle("hidden", !hasProj || mState.activeStep !== "studio");
-    if (mState.activeStep === "studio") {
+    if (els.stepPublishBadge) {
+      const upCnt = Array.isArray(mState.activeProject?.uploads) ? mState.activeProject.uploads.length : 0;
+      els.stepPublishBadge.classList.toggle("hidden", !hasProj || upCnt === 0);
+      els.stepPublishBadge.textContent = `${upCnt}곳`;
+    }
+    els.stepSetup?.classList.toggle("hidden", nextStep !== "setup");
+    els.stepStudio?.classList.toggle("hidden", !hasProj || nextStep !== "studio");
+    els.stepPublish?.classList.toggle("hidden", !hasProj || nextStep !== "publish");
+    if (nextStep === "studio") {
       syncStudioUi();
+    } else if (nextStep === "publish") {
+      stopPreviewLoop();
+      renderMotionPublishUi();
     } else {
       stopPreviewLoop();
     }
   }
 
   function syncMotionBrowserProfileUi() {
-    const sel = els.browserProfileSelect;
-    if (!sel) return;
-    const bizId = mState.activeProject?.business_id || els.businessSelect?.value || null;
-    const profiles = bridge.getSelectableBrowserProfilesForChannel?.(bizId, "motion") || [
-      { id: "", displayLabel: "공용 기본 프로필 (기본)" },
-    ];
-    const defaultProf = bridge.getDefaultBrowserProfileForChannel?.(bizId, "motion") || "";
-    const bizProfKey = `${bizId || ""}|${defaultProf}`;
-    const prevVal = sel.value;
-    sel.innerHTML = "";
-    for (const pr of profiles) {
-      const opt = document.createElement("option");
-      opt.value = pr.id;
-      opt.textContent = pr.displayLabel;
-      sel.appendChild(opt);
-    }
-    if (bizProfKey !== mState.lastAppliedBizProfKey) {
-      mState.lastAppliedBizProfKey = bizProfKey;
-      sel.value = profiles.some((p) => p.id === defaultProf) ? defaultProf : "";
-    } else if (profiles.some((p) => p.id === prevVal)) {
-      sel.value = prevVal;
-    } else {
-      sel.value = profiles.some((p) => p.id === defaultProf) ? defaultProf : "";
-    }
+    renderMotionPublishUi();
   }
 
   function selectProject(id) {
@@ -1719,7 +1852,7 @@
       });
       card.querySelector('[data-act="gen"]').onclick = async () => {
         if (mState.busy) return;
-        const provider = els.imgProviderSelect?.value || p.image_provider || "gemini";
+        const provider = els.imgProviderSelect?.value || p.image_provider || "deapi";
         const model = els.imgModelSelect?.value || p.image_model || null;
         setBusy(true, `"${slot.label}" 이미지 생성 중 (${provider})...`, 25, {
           id: mState.activeProject.id,
@@ -1986,7 +2119,7 @@
     populateSelectOptions(els.edCamera, pure.MOTION_CAMERA_MOTIONS);
     syncBusinessSelect();
     renderSetupAssets();
-    await loadMotionImageModels(els.imgProviderSelect?.value || "gemini");
+    await loadMotionImageModels(els.imgProviderSelect?.value || "deapi");
     await loadProjects();
   }
 
@@ -2021,20 +2154,41 @@
     renderSetupAssets();
     syncMotionBrowserProfileUi();
   });
-  els.openChromeBtn?.addEventListener("click", async () => {
+  els.stepTabPublish?.addEventListener("click", () => setStep("publish"));
+  els.goPublishBtn?.addEventListener("click", () => setStep("publish"));
+  els.manageProfilesBtn?.addEventListener("click", () => {
     const bizId = mState.activeProject?.business_id || els.businessSelect?.value || null;
-    const profileId = els.browserProfileSelect?.value || null;
-    try {
-      const msg = await invoke("open_browser_profile_window", {
-        businessId: bizId,
-        profileId,
-        url: null,
-      });
-      showToast(msg || "선택한 브라우저 프로필로 Chrome 창을 열었습니다.");
-    } catch (err) {
-      presentParsedError(err, "Chrome 프로필 열기 실패");
-    }
+    bridge.openBrowserProfileManager?.(bizId);
   });
+  els.captionInput?.addEventListener("input", () => {
+    if (!mState.activeProject) return;
+    mState.activeProject.caption = els.captionInput.value;
+    scheduleAutoSave();
+  });
+  els.hashtagsInput?.addEventListener("input", () => {
+    if (!mState.activeProject) return;
+    mState.activeProject.hashtags = els.hashtagsInput.value
+      .split(/[\s,]+/)
+      .map((t) => t.replace(/^#/, "").trim())
+      .filter(Boolean);
+    scheduleAutoSave();
+  });
+  els.copyCaptionBtn?.addEventListener("click", async () => {
+    const cap = String(els.captionInput?.value || "").trim();
+    const tags = String(els.hashtagsInput?.value || "")
+      .split(/[\s,]+/)
+      .map((t) => t.replace(/^#/, "").trim())
+      .filter(Boolean)
+      .map((t) => `#${t}`)
+      .join(" ");
+    const combined = [cap, tags].filter(Boolean).join("\n\n");
+    if (!combined) return;
+    try {
+      await navigator.clipboard.writeText(combined);
+      showToast("캡션과 해시태그를 복사했습니다.");
+    } catch (_) {}
+  });
+  els.publishBtn?.addEventListener("click", () => void publishActiveMotionToTargets());
   els.pickSrcImagesBtn?.addEventListener("click", async () => {
     try {
       const paths = await invoke("pick_images");
@@ -2091,7 +2245,7 @@
 
   els.genMissingImagesBtn?.addEventListener("click", async () => {
     if (!mState.activeProject || mState.busy) return;
-    const provider = els.imgProviderSelect?.value || mState.activeProject.image_provider || "gemini";
+    const provider = els.imgProviderSelect?.value || mState.activeProject.image_provider || "deapi";
     const model = els.imgModelSelect?.value || mState.activeProject.image_model || null;
     setBusy(true, `미등록 이미지 일괄 생성 중 (${provider})...`, 20, {
       id: mState.activeProject.id,
@@ -2161,7 +2315,7 @@
           business_id: els.businessSelect?.value || null,
           uploaded_image_paths: mState.srcImagePaths.slice(),
           audio_path: mState.audioPath || null,
-          image_provider: els.imgProviderSelect?.value || "gemini",
+          image_provider: els.imgProviderSelect?.value || "deapi",
           image_model: els.imgModelSelect?.value || null,
           text_model: getTextModel?.() || null,
         },
@@ -2379,6 +2533,14 @@
       };
       updateSidebarProgressRow(mState.activeProgress);
       reportTrayProgress?.("motion", nextPct, msg);
+    }
+  });
+
+  listen("motion-upload-progress", (event) => {
+    const msg = String(event.payload || "");
+    if (msg && els.uploadStatusText) {
+      els.uploadProgressRow?.classList.remove("hidden");
+      els.uploadStatusText.textContent = msg;
     }
   });
 

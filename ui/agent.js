@@ -117,6 +117,7 @@
         enable_cardnews: opts.enableCardnews !== false,
         enable_shorts: Boolean(opts.enableShorts),
         shorts_model: opts.shortsModel || "bytedance/seedance-2-fast",
+        shorts_resolution: opts.shortsResolution || "720p",
         shorts_aspect_ratio: opts.shortsAspectRatio || "9:16",
         shorts_duration_sec: Number.isFinite(opts.shortsDurationSec) ? opts.shortsDurationSec : 8,
         shorts_scene_count: Number.isFinite(opts.shortsSceneCount) ? opts.shortsSceneCount : 1,
@@ -140,7 +141,7 @@
         blog_category: opts.blogCategory || null,
         blog_image_count: Number.isFinite(opts.blogImageCount) ? opts.blogImageCount : 6,
         blog_image_dynamic: opts.blogImageDynamic !== false,
-        image_provider: opts.imageProvider || "antigravity",
+        image_provider: opts.imageProvider && opts.imageProvider !== "antigravity" ? opts.imageProvider : "deapi",
         image_model: opts.imageModel || null,
         image_ref_mode: opts.imageRefMode || "auto",
         cardnews_mode_id: opts.cardnewsModeId || "auto",
@@ -321,6 +322,7 @@
     cfgShortsAddTargetBtn: document.getElementById("agent-cfg-shorts-add-target-btn"),
     cfgShortsTargetsList: document.getElementById("agent-cfg-shorts-targets-list"),
     cfgShortsModel: document.getElementById("agent-cfg-shorts-model"),
+    cfgShortsResolution: document.getElementById("agent-cfg-shorts-resolution"),
     cfgShortsDuration: document.getElementById("agent-cfg-shorts-duration"),
     cfgTextModel: document.getElementById("agent-cfg-text-model"),
     cfgBlogPlatform: document.getElementById("agent-cfg-blog-platform"),
@@ -1310,6 +1312,7 @@
       }
       els.cfgShortsModel.value = targetModel;
     }
+    syncAgentShortsResolutionOptions(c.shorts_resolution || "720p");
     syncAgentShortsDurationOptions(c.shorts_duration_sec ?? 8);
     if (els.cfgTextModel) els.cfgTextModel.value = c.text_model || "";
     const plat = c.blog_platform || "naver";
@@ -1327,7 +1330,7 @@
     if (els.cfgBlogImgCount) {
       els.cfgBlogImgCount.value = c.blog_image_dynamic ? "auto" : String(c.blog_image_count ?? 6);
     }
-    if (els.cfgImgProvider) els.cfgImgProvider.value = c.image_provider || "antigravity";
+    if (els.cfgImgProvider) els.cfgImgProvider.value = c.image_provider && c.image_provider !== "antigravity" ? c.image_provider : "deapi";
     if (els.cfgImgRefMode) els.cfgImgRefMode.value = c.image_ref_mode || "auto";
     if (els.cfgCnMode) els.cfgCnMode.value = c.cardnews_mode_id || "auto";
     if (els.cfgCnSpec) els.cfgCnSpec.value = c.cardnews_spec_id || "ig_4_5";
@@ -1773,6 +1776,7 @@
         enable_cardnews: enableCardnews,
         enable_shorts: enableShorts,
         shorts_model: els.cfgShortsModel?.value || "bytedance/seedance-2-fast",
+        shorts_resolution: els.cfgShortsResolution?.value || "720p",
         shorts_duration_sec: Math.min(60, Math.max(2, parseInt(els.cfgShortsDuration?.value ?? "8", 10) || 8)),
         cardnews_publish_platforms: snsPlatforms,
         facebook_page_url: firstFbUrl,
@@ -1789,7 +1793,7 @@
           (els.cfgBlogImgCount?.value ?? "auto") === "auto"
             ? 6
             : Math.min(12, Math.max(0, parseInt(els.cfgBlogImgCount?.value ?? "6", 10) || 0)),
-        image_provider: els.cfgImgProvider?.value || "antigravity",
+        image_provider: els.cfgImgProvider?.value || "deapi",
         image_ref_mode: els.cfgImgRefMode?.value || "auto",
         cardnews_mode_id: els.cfgCnMode?.value || "auto",
         cardnews_spec_id: els.cfgCnSpec?.value || "ig_4_5",
@@ -2015,13 +2019,36 @@
       { showFbUrl: true }
     );
   });
-  function syncAgentShortsDurationOptions(preferredDur = null) {
-    const sel = els.cfgShortsDuration;
+  function syncAgentShortsResolutionOptions(preferredRes = null) {
+    const sel = els.cfgShortsResolution;
     if (!sel) return;
     const modelId = els.cfgShortsModel?.value || "bytedance/seedance-2-fast";
     const liveModels = window.ShortsStudio?.getModels?.() || [];
     const modelObj = liveModels.find((m) => m.id === modelId) || modelId;
-    const opts = window.ShortsPure?.getModelDurationOptions?.(modelObj) || [5, 6, 8, 10, 12, 15, 20, 30];
+    const opts = window.ShortsPure?.getModelResolutionOptions?.(modelObj) || ["480p", "720p", "1080p", "4k"];
+    const defaultRes = (typeof modelObj === "object" && modelObj?.default_resolution) || (opts.includes("720p") ? "720p" : opts[0]);
+    const prev = preferredRes !== null ? String(preferredRes) : sel.value;
+    const isFixed = opts.length <= 1;
+    sel.innerHTML = "";
+    for (const r of opts) {
+      const opt = document.createElement("option");
+      opt.value = r;
+      opt.textContent = window.ShortsPure?.formatResolutionLabel?.(r, { isDefault: r === defaultRes, isFixed }) || r;
+      sel.appendChild(opt);
+    }
+    const next = window.ShortsPure?.pickNearestResolution?.(opts, prev, defaultRes) ?? (opts.includes(prev) ? prev : defaultRes);
+    sel.value = next;
+    sel.disabled = isFixed;
+  }
+
+  function syncAgentShortsDurationOptions(preferredDur = null) {
+    const sel = els.cfgShortsDuration;
+    if (!sel) return;
+    const modelId = els.cfgShortsModel?.value || "bytedance/seedance-2-fast";
+    const resolution = els.cfgShortsResolution?.value || null;
+    const liveModels = window.ShortsStudio?.getModels?.() || [];
+    const modelObj = liveModels.find((m) => m.id === modelId) || modelId;
+    const opts = window.ShortsPure?.getModelDurationOptions?.(modelObj, resolution) || [5, 6, 8, 10, 12, 15, 20, 30];
     const defaultDur = (typeof modelObj === "object" && modelObj?.default_duration) || (opts.includes(8) ? 8 : opts[0]);
     const prev = preferredDur !== null ? Number(preferredDur) : Number(sel.value);
     sel.innerHTML = "";
@@ -2035,7 +2062,11 @@
     sel.value = String(next);
   }
 
-  els.cfgShortsModel?.addEventListener("change", () => syncAgentShortsDurationOptions());
+  els.cfgShortsModel?.addEventListener("change", () => {
+    syncAgentShortsResolutionOptions();
+    syncAgentShortsDurationOptions();
+  });
+  els.cfgShortsResolution?.addEventListener("change", () => syncAgentShortsDurationOptions());
   els.cfgShortsAddTargetBtn?.addEventListener("click", () => {
     const active = getActiveAgent();
     const opts = ["youtube", "tiktok", "instagram", "threads", "naver_tv"];

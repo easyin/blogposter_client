@@ -77,10 +77,10 @@ test("parseImageProgressPct parses done/total monotonically", () => {
   assert.equal(singleImage.parseImageProgressPct("[kie] 이미지 생성 완료 (4/4)", 55), 95);
 });
 
-test("formatSingleImagePrice formats antigravity, kie credits, and deapi USD", () => {
+test("formatSingleImagePrice formats unconfigured, kie credits, and deapi USD", () => {
   assert.equal(
-    singleImage.formatSingleImagePrice({ provider: "antigravity", count: 4 }),
-    "기본 할당량"
+    singleImage.formatSingleImagePrice({ provider: "unknown", count: 4 }),
+    "API 키 설정 필요"
   );
   assert.equal(
     singleImage.formatSingleImagePrice({

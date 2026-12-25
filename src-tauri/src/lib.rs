@@ -183,16 +183,51 @@ async fn check_environment() -> Result<EnvStatus, String> {
     check_env_async().await
 }
 
+fn resolve_ai_cli_option_for_command(
+    env: &EnvStatus,
+    provider: Option<&str>,
+) -> Option<(env_check::AiCliKind, String)> {
+    let target_kind = provider
+        .and_then(env_check::AiCliKind::from_id)
+        .or_else(|| env_check::AiCliKind::from_id(&env.active_ai_cli))
+        .unwrap_or_default();
+    let opt = env
+        .ai_cli_options
+        .iter()
+        .find(|o| o.id == target_kind.as_id())?;
+    let path = opt.path.clone()?;
+    Some((target_kind, path))
+}
+
 #[tauri::command]
-async fn verify_ai_auth() -> Result<AiAuthResult, String> {
+async fn load_ai_settings() -> Result<env_check::AiCliSettings, String> {
+    tokio::task::spawn_blocking(|| {
+        env_check::load_ai_settings_from(&env_check::ai_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("AI CLI 설정 불러오기 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn save_ai_settings(settings: env_check::AiCliSettings) -> Result<EnvStatus, String> {
+    tokio::task::spawn_blocking(move || {
+        env_check::save_ai_settings_to(&env_check::ai_settings_file_path(), &settings)?;
+        Ok::<EnvStatus, String>(env_check::check_environment())
+    })
+    .await
+    .map_err(|e| format!("AI CLI 설정 저장 작업 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn verify_ai_auth(provider: Option<String>) -> Result<AiAuthResult, String> {
     let env = check_env_async().await?;
-    let Some(agy_path) = env.ai_cli.path else {
+    let Some((kind, cli_path)) = resolve_ai_cli_option_for_command(&env, provider.as_deref()) else {
         return Ok(AiAuthResult {
             authenticated: false,
-            message: "Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string(),
+            message: "선택한 AI CLI 프로그램이 설치되어 있지 않습니다.".to_string(),
         });
     };
-    let (authenticated, message) = env_check::verify_agy_auth_live(&agy_path).await;
+    let (authenticated, message) = env_check::verify_ai_cli_auth_live(kind, &cli_path).await;
     Ok(AiAuthResult {
         authenticated,
         message,
@@ -200,13 +235,11 @@ async fn verify_ai_auth() -> Result<AiAuthResult, String> {
 }
 
 #[tauri::command]
-async fn open_ai_login() -> Result<String, String> {
+async fn open_ai_login(provider: Option<String>) -> Result<String, String> {
     let env = check_env_async().await?;
-    let agy_path = env
-        .ai_cli
-        .path
-        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 먼저 설치 안내를 따라 설치해 주세요.".to_string())?;
-    tokio::task::spawn_blocking(move || env_check::launch_agy_login_terminal(&agy_path))
+    let (kind, cli_path) = resolve_ai_cli_option_for_command(&env, provider.as_deref())
+        .ok_or_else(|| "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 먼저 설치 안내를 따라 설치해 주세요.".to_string())?;
+    tokio::task::spawn_blocking(move || env_check::launch_ai_cli_login_terminal(kind, &cli_path))
         .await
         .map_err(|e| format!("로그인 터미널 실행 실패: {}", e))?
 }
@@ -472,7 +505,7 @@ async fn generate_post(
     let agy_path = env
         .ai_cli
         .path
-        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 설치 가이드에 따라 설치해 주세요.".to_string())?;
+        .ok_or_else(|| "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요.".to_string())?;
 
     run_cancellable(&state.cancel_gen, gemini::generate_with_cli(&agy_path, &req)).await
 }
@@ -1025,19 +1058,6 @@ async fn list_image_models(provider: String) -> Result<Vec<image_gen::ImageModel
             Ok(image_gen::fetch_deapi_models(key_opt.as_deref()).await)
         }
         "kie" => Ok(image_gen::kie_models()),
-        "antigravity" => Ok(vec![image_gen::ImageModelInfo {
-            id: "antigravity-cli".to_string(),
-            name: "Antigravity CLI (내장 이미지 생성)".to_string(),
-            description: "API 키 없이 agy 에이전트가 직접 이미지 생성".to_string(),
-            default_width: 1024,
-            default_height: 768,
-            default_steps: 1,
-            default_guidance: None,
-            approx_price_usd: Some(0.0),
-            approx_credits: None,
-            price_display: "무료 (Antigravity 계정 할당량 사용)".to_string(),
-            supports_img2img: true,
-        }]),
         other => Err(format!(
             "INVALID_INPUT|지원하지 않는 이미지 플랫폼입니다: {}",
             other
@@ -1078,15 +1098,6 @@ async fn get_image_model_price(
             .await)
         }
         "kie" => Ok(image_gen::kie_model_price(&model)),
-        "antigravity" => Ok(image_gen::ModelPriceResult {
-            provider: "antigravity".to_string(),
-            model: "antigravity-cli".to_string(),
-            unit_price_usd: Some(0.0),
-            unit_credits: None,
-            display: "무료 (Antigravity 계정 할당량 사용)".to_string(),
-            live: false,
-            note: Some("별도 API 과금 없이 agy CLI 에이전트 할당량으로 생성합니다.".to_string()),
-        }),
         other => Err(format!(
             "INVALID_INPUT|단가 조회를 지원하지 않는 플랫폼입니다: {}",
             other
@@ -1108,13 +1119,6 @@ async fn generate_ai_images(
     .await
     .map_err(|e| format!("이미지 설정 불러오기 작업 실패: {}", e))??;
 
-    let agy_path = if provider.trim().eq_ignore_ascii_case("antigravity") {
-        let env = check_env_async().await?;
-        env.ai_cli.path
-    } else {
-        None
-    };
-
     let app_handle = app.clone();
     let on_progress = move |msg: &str| {
         let _ = app_handle.emit("image-progress", msg);
@@ -1127,7 +1131,6 @@ async fn generate_ai_images(
             model.as_deref(),
             &prompts,
             &settings,
-            agy_path.as_deref(),
             &on_progress,
         ),
     )
@@ -1321,7 +1324,7 @@ async fn draft_cardnews_mode(
     let agy_path = env
         .ai_cli
         .path
-        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
+        .ok_or_else(|| "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요.".to_string())?;
     let config = tokio::task::spawn_blocking(|| {
         cardnews::load_cardnews_config_from(&env_check::cardnews_config_file_path())
     })
@@ -1344,7 +1347,7 @@ async fn plan_cardnews_deck(
     let agy_path = env
         .ai_cli
         .path
-        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
+        .ok_or_else(|| "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요.".to_string())?;
     let config = tokio::task::spawn_blocking(|| {
         cardnews::load_cardnews_config_from(&env_check::cardnews_config_file_path())
     })
@@ -1368,7 +1371,7 @@ async fn split_cardnews_series(
     let agy_path = env
         .ai_cli
         .path
-        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
+        .ok_or_else(|| "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요.".to_string())?;
     let config = tokio::task::spawn_blocking(|| {
         cardnews::load_cardnews_config_from(&env_check::cardnews_config_file_path())
     })
@@ -1399,13 +1402,6 @@ async fn generate_cardnews_slides(
     .await
     .map_err(|e| format!("이미지 설정 불러오기 작업 실패: {}", e))??;
 
-    let agy_path = if req.provider.trim().eq_ignore_ascii_case("antigravity") {
-        let env = check_env_async().await?;
-        env.ai_cli.path
-    } else {
-        None
-    };
-
     let app_handle = app.clone();
     let on_progress = move |prog: cardnews::CardSlideProgress| {
         let _ = app_handle.emit("cardnews-progress", prog);
@@ -1416,7 +1412,6 @@ async fn generate_cardnews_slides(
         cardnews::generate_cardnews_slides(
             &req,
             &settings,
-            agy_path.as_deref(),
             &env_check::cardnews_images_dir(),
             &on_progress,
         ),
@@ -1435,7 +1430,7 @@ async fn review_cardnews_consistency(
     let agy_path = env
         .ai_cli
         .path
-        .ok_or_else(|| "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())?;
+        .ok_or_else(|| "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요.".to_string())?;
 
     run_cancellable(
         &state.cancel_gen,
@@ -1967,6 +1962,164 @@ async fn set_shorts_confirmed(
     .map_err(|e| format!("쇼츠 승인 상태 변경 실패: {}", e))?
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishMotionVideoResponse {
+    pub project: motion::MotionProject,
+    pub outcomes: Vec<platforms::sns::SnsPlatformPublishOutcome>,
+    pub success_count: usize,
+}
+
+#[tauri::command]
+async fn publish_motion_video(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    targets: Vec<platforms::sns::SnsUploadTarget>,
+    business_id: Option<String>,
+    title_override: Option<String>,
+    caption_override: Option<String>,
+) -> Result<PublishMotionVideoResponse, String> {
+    let state_ref = &state;
+    run_cancellable(&state.cancel_gen, async move {
+        let targets = platforms::video_sns::normalize_video_targets(&targets);
+        if targets.is_empty() {
+            return Err(
+                "INVALID_INPUT|업로드할 영상 플랫폼(유튜브·틱톡·인스타그램·쓰레드·네이버TV)을 1개 이상 선택해 주세요."
+                    .to_string(),
+            );
+        }
+
+        let proj_path = env_check::motion_projects_file_path();
+        let pid_owned = project_id.trim().to_string();
+        let list = tokio::task::spawn_blocking(move || motion::load_motion_projects_from(&proj_path))
+            .await
+            .map_err(|e| format!("모션그래픽 프로젝트 조회 실패: {}", e))??;
+        let mut project = list
+            .into_iter()
+            .find(|p| p.id == pid_owned)
+            .ok_or_else(|| "업로드할 모션그래픽 프로젝트를 찾을 수 없습니다.".to_string())?;
+
+        let video_path = project
+            .rendered_video_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && Path::new(p).is_file())
+            .map(str::to_string)
+            .ok_or_else(|| {
+                "INVALID_INPUT|업로드할 렌더된 MP4 영상이 없습니다. 먼저 2단계에서 리모션 MP4 렌더링을 실행해 주세요."
+                    .to_string()
+            })?;
+
+        let title = title_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| project.title.clone());
+        let caption = caption_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| motion::format_motion_caption_with_hashtags(&project));
+
+        let env = check_env_async().await?;
+        let chrome_path = env.chrome.path.ok_or_else(|| {
+            "CHROME_NOT_FOUND|Google Chrome이 설치되어 있지 않습니다. 설치 가이드에 따라 Chrome을 설치해 주세요."
+                .to_string()
+        })?;
+
+        let eff_biz: Option<String> = business_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                project
+                    .business_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(str::to_string);
+
+        let vpost = platforms::video_sns::ShortsVideoPost {
+            title,
+            caption,
+            tags: project.hashtags.clone(),
+            video_path,
+        };
+
+        let mut outcomes = Vec::new();
+        let mut success_count = 0usize;
+
+        for target in targets {
+            let plat = target.platform;
+            let chosen_prof = target.profile_id;
+            let display = platforms::video_sns::video_platform_display_name(&plat).to_string();
+            let profile_dir = env_check::profile_dir_for(eff_biz.as_deref(), chosen_prof.as_deref());
+            let port = {
+                let mut mgr = state_ref.chrome.lock().await;
+                mgr.ensure_running(&chrome_path, &profile_dir, None)
+                    .await?
+                    .port
+            };
+
+            let opts = platforms::video_sns::VideoPublishOptions {
+                visibility: target.visibility.clone(),
+                target_url: target.target_url.clone(),
+            };
+
+            let app_handle = app.clone();
+            let prefix = format!("[{}] ", display);
+            let on_progress: ProgressFn = Box::new(move |msg: &str| {
+                let _ = app_handle.emit("motion-upload-progress", format!("{}{}", prefix, msg));
+            });
+
+            let res = platforms::video_sns::publish_video_to_platform(
+                &plat,
+                port,
+                &vpost,
+                &opts,
+                &on_progress,
+            )
+            .await;
+
+            if let Ok(ref pub_res) = res {
+                success_count += 1;
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let rec = shorts::ShortsUploadRecord {
+                    platform: plat.clone(),
+                    profile_id: chosen_prof.clone(),
+                    account: None,
+                    video_url: pub_res.url.clone(),
+                    uploaded_at: now_ms,
+                };
+                let proj_path_rec = env_check::motion_projects_file_path();
+                let pid_rec = project.id.clone();
+                if let Ok(Ok(updated_proj)) = tokio::task::spawn_blocking(move || {
+                    motion::record_motion_upload_in(&proj_path_rec, &pid_rec, rec)
+                })
+                .await
+                {
+                    project = updated_proj;
+                }
+            }
+            outcomes.push(platforms::video_sns::make_video_outcome(
+                plat,
+                chosen_prof,
+                res,
+            ));
+        }
+
+        Ok(PublishMotionVideoResponse {
+            project,
+            outcomes,
+            success_count,
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 async fn publish_shorts_video(
     app: tauri::AppHandle,
@@ -2035,6 +2188,66 @@ async fn delete_shorts_project(id: String) -> Result<Vec<shorts::ShortsProject>,
 }
 
 #[tauri::command]
+async fn prepare_shorts_sequel(
+    source_project_id: String,
+) -> Result<shorts::ShortsProject, String> {
+    tokio::task::spawn_blocking(move || {
+        let path = env_check::shorts_projects_file_path();
+        let videos_root = env_check::shorts_videos_dir();
+        let items = shorts::load_shorts_projects_from(&path)?;
+        let (updated_source, next_draft) =
+            shorts::build_sequel_draft_from_series(&items, &source_project_id, &videos_root)?;
+        shorts::upsert_shorts_project_in(&path, updated_source)?;
+        shorts::upsert_shorts_project_in(&path, next_draft)
+    })
+    .await
+    .map_err(|e| format!("후속편 초안 생성 실패: {}", e))?
+}
+
+#[tauri::command]
+async fn sync_shorts_sequel_continuity(
+    project_id: String,
+) -> Result<shorts::ShortsProject, String> {
+    tokio::task::spawn_blocking(move || {
+        let path = env_check::shorts_projects_file_path();
+        let videos_root = env_check::shorts_videos_dir();
+        let items = shorts::load_shorts_projects_from(&path)?;
+        let mut target = items
+            .iter()
+            .find(|p| p.id == project_id)
+            .cloned()
+            .ok_or_else(|| "NOT_FOUND|영상 프로젝트를 찾지 못했습니다.".to_string())?;
+        let parent_id = target
+            .parent_project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "INVALID_INPUT|이전 화가 연결되지 않은 단독 프로젝트입니다.".to_string())?;
+        let source = items
+            .iter()
+            .find(|p| p.id == parent_id)
+            .ok_or_else(|| "NOT_FOUND|연결된 이전 화 프로젝트를 찾지 못했습니다.".to_string())?;
+        let refs_dir = videos_root
+            .join(crate::business::sanitize_business_id(&target.id))
+            .join("sequel_refs");
+        let bundle = shorts::collect_sequel_continuity(&items, source, Some(&refs_dir));
+        target.visual_anchors = bundle.visual_anchors;
+        target.character_bibles = bundle.character_bibles;
+        target.background_bibles = bundle.background_bibles;
+        target.voice_refs = bundle.voice_refs;
+        if !bundle.inherited_style.is_empty() {
+            target.style_direction = bundle.inherited_style;
+        }
+        if !bundle.sequel_recap.is_empty() {
+            target.sequel_recap = bundle.sequel_recap;
+        }
+        shorts::upsert_shorts_project_in(&path, target)
+    })
+    .await
+    .map_err(|e| format!("이전 화 외모·음성 갱신 실패: {}", e))?
+}
+
+#[tauri::command]
 async fn plan_shorts_project(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -2061,7 +2274,7 @@ async fn plan_shorts_project(
     }
     let env = check_env_async().await?;
     let agy_path = env.ai_cli.path.ok_or_else(|| {
-        "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 설치 가이드에 따라 설치해 주세요."
+        "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요."
             .to_string()
     })?;
     let mut planned = run_cancellable(
@@ -2070,7 +2283,10 @@ async fn plan_shorts_project(
     )
     .await?;
 
-    if req.generate_first_frames {
+    // Generate per-character & background visual bibles once.
+    // Opening/first-frame images are no longer AI-generated from scratch;
+    // only `continuous` scenes inherit the prior episode/scene's last frame.
+    {
         let settings = tokio::task::spawn_blocking(|| {
             image_gen::load_image_settings_from(&env_check::image_settings_file_path())
         })
@@ -2078,14 +2294,11 @@ async fn plan_shorts_project(
         .ok()
         .and_then(|r| r.ok())
         .unwrap_or_default();
-        let prov = req
-            .image_provider
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| settings.provider.as_deref())
-            .unwrap_or("antigravity")
-            .to_string();
+        let prov = image_gen::resolve_image_provider(
+            req.image_provider.as_deref(),
+            &settings,
+            true,
+        );
         let model = req
             .image_model
             .clone()
@@ -2094,22 +2307,44 @@ async fn plan_shorts_project(
         let on_progress = move |msg: &str| {
             let _ = app_handle.emit("shorts-progress", msg);
         };
-        on_progress("스토리보드 첫 프레임 이미지 생성 중...");
-        if let Ok(with_frames) = run_cancellable(
-            &state.cancel_gen,
-            shorts::generate_shorts_first_frames(
-                &planned,
-                None,
-                &prov,
-                model.as_deref(),
-                &settings,
-                Some(&agy_path),
-                &on_progress,
-            ),
-        )
-        .await
-        {
-            planned = with_frames;
+        if !planned.character_bibles.is_empty() || !planned.background_bibles.is_empty() {
+            on_progress("비주얼 바이블 시트(캐릭터 1인 1시트 · 배경 콜라주) 생성 중...");
+            match run_cancellable(
+                &state.cancel_gen,
+                shorts::generate_shorts_visual_bibles(
+                    &planned,
+                    None,
+                    None,
+                    &prov,
+                    model.as_deref(),
+                    &settings,
+                    &on_progress,
+                ),
+            )
+            .await
+            {
+                Ok(with_bibles) => {
+                    planned = with_bibles;
+                }
+                Err(e) => {
+                    on_progress(&format!(
+                        "일부 비주얼 바이블 생성을 건너뛰었습니다 (스토리보드에서 다시 생성 가능): {}",
+                        e
+                    ));
+                }
+            }
+        }
+        if !planned.scenes.is_empty() {
+            let is_continuous = shorts::normalize_scene_transition(&planned.scenes[0].transition_from_prev) == "continuous";
+            if is_continuous {
+                if let Some(a) = planned.visual_anchors.iter().find(|a| {
+                    (a.label.contains("마지막 프레임") || a.label.contains("엔딩"))
+                        && std::path::Path::new(a.path.trim()).is_file()
+                }) {
+                    planned.scenes[0].ref_image_path = Some(a.path.trim().to_string());
+                    on_progress("후속편 씬 1 시작 프레임에 이전 화 마지막 프레임을 연결했습니다.");
+                }
+            }
         }
     }
 
@@ -2135,16 +2370,11 @@ async fn generate_shorts_first_frame(
     })
     .await
     .map_err(|e| format!("API 설정 불러오기 실패: {}", e))??;
-    let env = check_env_async().await.ok();
-    let agy_path = env.and_then(|e| e.ai_cli.path);
-    let prov = image_provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| project.image_provider.as_deref())
-        .or_else(|| settings.provider.as_deref())
-        .unwrap_or("antigravity")
-        .to_string();
+    let prov = image_gen::resolve_image_provider(
+        image_provider.as_deref().or(project.image_provider.as_deref()),
+        &settings,
+        true,
+    );
     let model = image_model
         .filter(|s| !s.trim().is_empty())
         .or_else(|| project.image_model.clone());
@@ -2161,7 +2391,6 @@ async fn generate_shorts_first_frame(
             &prov,
             model.as_deref(),
             &settings,
-            agy_path.as_deref(),
             &on_progress,
         ),
     )
@@ -2171,6 +2400,101 @@ async fn generate_shorts_first_frame(
     })
     .await
     .map_err(|e| format!("첫 프레임 이미지 저장 실패: {}", e))??;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn generate_shorts_storyboard_sheet(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project: shorts::ShortsProject,
+    scene_index: Option<usize>,
+    image_provider: Option<String>,
+    image_model: Option<String>,
+) -> Result<shorts::ShortsProject, String> {
+    let settings = tokio::task::spawn_blocking(|| {
+        image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("API 설정 불러오기 실패: {}", e))??;
+    let prov = image_gen::resolve_image_provider(
+        image_provider.as_deref().or(project.image_provider.as_deref()),
+        &settings,
+        true,
+    );
+    let model = image_model
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| project.image_model.clone());
+    let indices = scene_index.map(|i| vec![i]);
+    let app_handle = app.clone();
+    let on_progress = move |msg: &str| {
+        let _ = app_handle.emit("shorts-progress", msg);
+    };
+    let updated = run_cancellable(
+        &state.cancel_gen,
+        shorts::generate_shorts_storyboard_sheets(
+            &project,
+            indices.as_deref(),
+            &prov,
+            model.as_deref(),
+            &settings,
+            &on_progress,
+        ),
+    )
+    .await?;
+    let saved = tokio::task::spawn_blocking(move || {
+        shorts::upsert_shorts_project_in(&env_check::shorts_projects_file_path(), updated)
+    })
+    .await
+    .map_err(|e| format!("8컷 스토리보드 지시 이미지 저장 실패: {}", e))??;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn generate_shorts_visual_bibles(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project: shorts::ShortsProject,
+    target_kind: Option<String>,
+    target_index: Option<usize>,
+    image_provider: Option<String>,
+    image_model: Option<String>,
+) -> Result<shorts::ShortsProject, String> {
+    let settings = tokio::task::spawn_blocking(|| {
+        image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+    })
+    .await
+    .map_err(|e| format!("API 설정 불러오기 실패: {}", e))??;
+    let prov = image_gen::resolve_image_provider(
+        image_provider.as_deref().or(project.image_provider.as_deref()),
+        &settings,
+        true,
+    );
+    let model = image_model
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| project.image_model.clone());
+    let app_handle = app.clone();
+    let on_progress = move |msg: &str| {
+        let _ = app_handle.emit("shorts-progress", msg);
+    };
+    let updated = run_cancellable(
+        &state.cancel_gen,
+        shorts::generate_shorts_visual_bibles(
+            &project,
+            target_kind.as_deref(),
+            target_index,
+            &prov,
+            model.as_deref(),
+            &settings,
+            &on_progress,
+        ),
+    )
+    .await?;
+    let saved = tokio::task::spawn_blocking(move || {
+        shorts::upsert_shorts_project_in(&env_check::shorts_projects_file_path(), updated)
+    })
+    .await
+    .map_err(|e| format!("비주얼 바이블 저장 실패: {}", e))??;
     Ok(saved)
 }
 
@@ -2194,6 +2518,10 @@ async fn generate_shorts_videos(
     let on_progress = move |msg: &str| {
         let _ = app_handle.emit("shorts-progress", msg);
     };
+    let projects_path = env_check::shorts_projects_file_path();
+    let on_scene_saved = move |snapshot: &shorts::ShortsProject| {
+        let _ = shorts::upsert_shorts_project_in(&projects_path, snapshot.clone());
+    };
 
     let generated = run_cancellable(
         &state.cancel_gen,
@@ -2202,6 +2530,7 @@ async fn generate_shorts_videos(
             &settings,
             scene_indices.as_deref(),
             &on_progress,
+            &on_scene_saved,
         ),
     )
     .await?;
@@ -2210,7 +2539,7 @@ async fn generate_shorts_videos(
         shorts::upsert_shorts_project_in(&env_check::shorts_projects_file_path(), generated)
     })
     .await
-    .map_err(|e| format!("생성된 쇼츠 저장 실패: {}", e))??;
+    .map_err(|e| format!("생성된 영상 저장 실패: {}", e))??;
     Ok(saved)
 }
 
@@ -2323,16 +2652,11 @@ async fn generate_motion_slot_image(
     })
     .await
     .map_err(|e| format!("API 설정 불러오기 실패: {}", e))??;
-    let env = check_env_async().await.ok();
-    let agy_path = env.and_then(|e| e.ai_cli.path);
-    let prov = image_provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| project.image_provider.as_deref())
-        .or_else(|| settings.provider.as_deref())
-        .unwrap_or("antigravity")
-        .to_string();
+    let prov = image_gen::resolve_image_provider(
+        image_provider.as_deref().or(project.image_provider.as_deref()),
+        &settings,
+        false,
+    );
     let model = image_model
         .filter(|s| !s.trim().is_empty())
         .or_else(|| project.image_model.clone());
@@ -2348,7 +2672,6 @@ async fn generate_motion_slot_image(
             &prov,
             model.as_deref(),
             &settings,
-            agy_path.as_deref(),
             &on_progress,
         ),
     )
@@ -2415,7 +2738,7 @@ async fn plan_motion_project(
     }
     let env = check_env_async().await?;
     let agy_path = env.ai_cli.path.ok_or_else(|| {
-        "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 설치 가이드에 따라 설치해 주세요."
+        "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요."
             .to_string()
     })?;
     let app_handle = app.clone();
@@ -3007,7 +3330,7 @@ async fn analyze_trend(
 ) -> Result<trend::TrendReport, String> {
     let env = check_env_async().await?;
     let agy_path = env.ai_cli.path.ok_or_else(|| {
-        "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 먼저 설치해 주세요."
+        "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요."
             .to_string()
     })?;
     let settings = tokio::task::spawn_blocking(|| {
@@ -3153,7 +3476,7 @@ async fn evaluate_quality_audit(
 ) -> Result<quality::QualityAudit, String> {
     let env = check_env_async().await?;
     let agy_path = env.ai_cli.path.ok_or_else(|| {
-        "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 먼저 설치해 주세요."
+        "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요."
             .to_string()
     })?;
 
@@ -3217,7 +3540,7 @@ async fn submit_conversion_feedback(
 ) -> Result<quality::QualityAudit, String> {
     let env = check_env_async().await?;
     let agy_path = env.ai_cli.path.ok_or_else(|| {
-        "AI_NOT_FOUND|Antigravity CLI (agy)가 설치되어 있지 않습니다. 먼저 설치해 주세요."
+        "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요."
             .to_string()
     })?;
 
@@ -3695,6 +4018,8 @@ pub fn run() {
             check_for_update,
             install_update,
             check_environment,
+            load_ai_settings,
+            save_ai_settings,
             verify_ai_auth,
             open_ai_login,
             get_browser_profile_info,
@@ -3749,7 +4074,11 @@ pub fn run() {
             upsert_shorts_project,
             delete_shorts_project,
             plan_shorts_project,
+            prepare_shorts_sequel,
+            sync_shorts_sequel_continuity,
             generate_shorts_first_frame,
+            generate_shorts_storyboard_sheet,
+            generate_shorts_visual_bibles,
             generate_shorts_videos,
             render_shorts_remotion,
             list_motion_templates,
@@ -3765,6 +4094,7 @@ pub fn run() {
             export_shorts_project,
             set_shorts_confirmed,
             publish_shorts_video,
+            publish_motion_video,
             read_video_data_url,
             open_folder_path,
             read_image_data_url,

@@ -1,6 +1,5 @@
 use crate::gemini::{
-    build_cli_args, classify_cli_failure, extract_json_object, run_agy_print_command,
-    strip_code_fences, BusinessContext,
+    classify_cli_failure, extract_json_object, run_ai_prompt, strip_code_fences, BusinessContext,
 };
 use crate::image_fetch::encode_base64;
 use crate::scheduler::ScheduleQueueItem;
@@ -1481,13 +1480,14 @@ async fn run_agy_json<T: for<'de> Deserialize<'de>>(
     prompt: &str,
     model: Option<&str>,
 ) -> Result<T, String> {
-    let args = build_cli_args(prompt, model);
-    let stdout = run_agy_print_command(
+    let stdout = run_ai_prompt(
         agy_path,
-        &args,
+        prompt,
+        model,
         &std::env::temp_dir(),
         AGY_TIMEOUT_SECS,
         "TIMEOUT|AI 트렌드 분석 응답 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.",
+        false,
     )
     .await?;
 

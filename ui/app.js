@@ -20,6 +20,7 @@ const STORAGE_KEYS = {
   selectedBusinessId: "blogposter.selectedBusinessId",
   imageRefMode: "blogposter.imageRefMode",
   textModel: "blogposter.textModel",
+  textModelsByCli: "blogposter.textModelsByCli",
   perBlogGenerate: "blogposter.perBlogGenerate",
   defaultExtraProfiles: "blogposter.defaultExtraProfiles",
 };
@@ -357,8 +358,8 @@ const state = {
     deapi_model: null,
     kie_model: null,
   },
-  imageProvider: "antigravity",
-  imageModelsByProvider: { deapi: [], kie: [], antigravity: [] },
+  imageProvider: "web",
+  imageModelsByProvider: { deapi: [], kie: [] },
   imagePriceCache: {},
   activeImagePrice: null,
   balances: { deapi: null, kie: null },
@@ -463,8 +464,18 @@ const els = {
   themeIconSun: document.getElementById("theme-icon-sun"),
   themeIconMoon: document.getElementById("theme-icon-moon"),
   topbarSectionTitle: document.getElementById("topbar-section-title"),
+  topbarAiCliPill: document.getElementById("topbar-ai-cli-pill"),
+  topbarAiCliSelect: document.getElementById("topbar-ai-cli-select"),
   topbarModelPill: document.getElementById("topbar-model-pill"),
   topbarModelSelect: document.getElementById("topbar-model-select"),
+  onboardingCliPicker: document.getElementById("onboarding-cli-picker"),
+  checkStepCliLabel: document.getElementById("check-step-cli-label"),
+  checkStepAuthLabel: document.getElementById("check-step-auth-label"),
+  aiCliProviderSelect: document.getElementById("ai-cli-provider-select"),
+  aiCliStatusPill: document.getElementById("ai-cli-status-pill"),
+  aiCliVerifyBtn: document.getElementById("ai-cli-verify-btn"),
+  aiCliLoginBtn: document.getElementById("ai-cli-login-btn"),
+  modelPresets: document.getElementById("model-presets"),
   topbarImagePill: document.getElementById("topbar-image-pill"),
   topbarImageLabel: document.getElementById("topbar-image-label"),
 
@@ -508,24 +519,25 @@ const els = {
   bizNewPresetText: document.getElementById("biz-new-preset-text"),
   bizAddPresetBtn: document.getElementById("biz-add-preset-btn"),
 
-  // Blog 3-Step Tabs & Panels
+  // Blog 3-Step Tabs & Panels (1: setup, 2: editor, 3: upload)
   blogStepTabs: [
     document.getElementById("blog-step-tab-setup"),
-    document.getElementById("blog-step-tab-targets"),
     document.getElementById("blog-step-tab-editor"),
+    document.getElementById("blog-step-tab-targets"),
   ],
   blogStepTargetsBadge: document.getElementById("blog-step-targets-badge"),
   blogStepEditorBadge: document.getElementById("blog-step-editor-badge"),
   blogSetupGenerateBtn: document.getElementById("blog-setup-generate-btn"),
+  blogManageProfilesBtn: document.getElementById("blog-manage-profiles-btn"),
   funnelSteps: [
     document.getElementById("blog-step-setup"),
-    document.getElementById("blog-step-targets"),
     document.getElementById("blog-step-editor"),
+    document.getElementById("blog-step-targets"),
   ],
   errorStepTopic: document.getElementById("error-step-topic"),
   errorStepTargets: document.getElementById("error-step-targets"),
   nextStepTopicBtn: document.getElementById("next-step-topic-btn"),
-  nextStepTargetsBtn: document.getElementById("next-step-targets-btn"),
+  nextStepEditorBtn: document.getElementById("next-step-editor-btn"),
   skipToManualBtn: document.getElementById("skip-to-manual-btn"),
 
   // Sidebar
@@ -772,6 +784,197 @@ function showOnboardingView() {
 
 // ---------- Progressive Disclosure Funnel State Machine ----------
 
+const AI_CLI_MODEL_PRESETS = {
+  antigravity: [
+    { value: "gemini-helium-low", label: "gemini-helium-low (추천)" },
+    { value: "gemini-helium-medium", label: "gemini-helium-medium" },
+    { value: "gemini-4-carbon-low", label: "gemini-4-carbon-low (균형)" },
+    { value: "gemini-4-neon-low", label: "gemini-4-neon-low (고품질)" },
+    { value: "claude-sonnet-5-5-low", label: "claude-sonnet-5-5-low" },
+    { value: "gemini-4-hydrogen-low", label: "gemini-4-hydrogen-low" },
+  ],
+  gemini: [
+    { value: "gemini-2.5-flash", label: "gemini-2.5-flash (빠름)" },
+    { value: "gemini-2.5-pro", label: "gemini-2.5-pro (고품질)" },
+    { value: "gemini-2.0-flash", label: "gemini-2.0-flash" },
+  ],
+  claude: [
+    { value: "sonnet", label: "sonnet (균형 · 추천)" },
+    { value: "haiku", label: "haiku (빠름)" },
+    { value: "opus", label: "opus (고품질)" },
+  ],
+  gpt: [
+    { value: "gpt-5.4", label: "gpt-5.4" },
+    { value: "gpt-5.3-codex", label: "gpt-5.3-codex" },
+    { value: "o4-mini", label: "o4-mini (빠름)" },
+  ],
+};
+
+function getActiveAiCliId() {
+  return state.env?.active_ai_cli || "antigravity";
+}
+
+function getActiveAiCliOption(cliId = getActiveAiCliId()) {
+  const list = state.env?.ai_cli_options || [];
+  return list.find((o) => o.id === cliId) || null;
+}
+
+function getActiveAiCliLabel(cliId = getActiveAiCliId()) {
+  const opt = getActiveAiCliOption(cliId);
+  if (opt?.label) return opt.label;
+  return {
+    antigravity: "Antigravity CLI (agy)",
+    gemini: "Gemini CLI (gemini)",
+    claude: "Claude CLI (claude)",
+    gpt: "GPT / Codex CLI (codex)",
+  }[cliId] || "AI CLI";
+}
+
+function getActiveAiCliPresets(cliId = getActiveAiCliId()) {
+  return AI_CLI_MODEL_PRESETS[cliId] || AI_CLI_MODEL_PRESETS.antigravity;
+}
+
+function loadTextModelsByCli() {
+  const saved = loadJsonStorage(STORAGE_KEYS.textModelsByCli, null);
+  if (saved && typeof saved === "object") return saved;
+  const legacy = localStorage.getItem(STORAGE_KEYS.textModel);
+  return legacy ? { antigravity: legacy } : {};
+}
+
+function getSavedModelForCli(cliId) {
+  const map = loadTextModelsByCli();
+  if (Object.prototype.hasOwnProperty.call(map, cliId)) {
+    return String(map[cliId] || "").trim();
+  }
+  return "";
+}
+
+function saveModelForCli(cliId, modelVal) {
+  const clean = String(modelVal || "").trim();
+  const map = loadTextModelsByCli();
+  map[cliId] = clean;
+  localStorage.setItem(STORAGE_KEYS.textModelsByCli, JSON.stringify(map));
+  localStorage.setItem(STORAGE_KEYS.textModel, clean);
+}
+
+function populateModelPresetsForCli(cliId = getActiveAiCliId()) {
+  const presets = getActiveAiCliPresets(cliId);
+  if (els.modelPresets) {
+    els.modelPresets.innerHTML = "";
+    for (const p of presets) {
+      const opt = document.createElement("option");
+      opt.value = p.value;
+      opt.textContent = p.label;
+      els.modelPresets.appendChild(opt);
+    }
+  }
+  if (els.topbarModelSelect) {
+    els.topbarModelSelect.innerHTML = "";
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = "기본 모델 (자동)";
+    els.topbarModelSelect.appendChild(defOpt);
+    for (const p of presets) {
+      const opt = document.createElement("option");
+      opt.value = p.value;
+      opt.textContent = p.label;
+      els.topbarModelSelect.appendChild(opt);
+    }
+  }
+}
+
+function renderAiCliSelectors() {
+  const opts = state.env?.ai_cli_options || [];
+  const activeId = getActiveAiCliId();
+
+  if (els.topbarAiCliSelect && opts.length > 0) {
+    els.topbarAiCliSelect.innerHTML = "";
+    for (const o of opts) {
+      const el = document.createElement("option");
+      el.value = o.id;
+      el.textContent = o.installed ? o.short_label : `${o.short_label} (미설치)`;
+      el.disabled = !o.installed;
+      els.topbarAiCliSelect.appendChild(el);
+    }
+    els.topbarAiCliSelect.value = activeId;
+  }
+
+  if (els.aiCliProviderSelect && opts.length > 0) {
+    els.aiCliProviderSelect.innerHTML = "";
+    for (const o of opts) {
+      const el = document.createElement("option");
+      el.value = o.id;
+      el.textContent = o.installed
+        ? `${o.label}${o.version ? ` · ${o.version}` : ""}`
+        : `${o.label} (미설치)`;
+      els.aiCliProviderSelect.appendChild(el);
+    }
+    els.aiCliProviderSelect.value = activeId;
+  }
+
+  if (els.aiCliStatusPill) {
+    const activeOpt = getActiveAiCliOption(activeId);
+    if (!activeOpt?.installed) {
+      setPillState(els.aiCliStatusPill, "err", "미설치");
+    } else if (state.aiAuthOk) {
+      setPillState(els.aiCliStatusPill, "ok", "인증 완료");
+    } else {
+      setPillState(els.aiCliStatusPill, "warn", "로그인 필요");
+    }
+  }
+
+  if (els.onboardingCliPicker && opts.length > 0) {
+    els.onboardingCliPicker.innerHTML = "";
+    for (const o of opts) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `cli-pick-pill${o.id === activeId ? " is-active" : ""}${o.installed ? " is-installed" : ""}`;
+      btn.title = o.installed ? `${o.label} (${o.path || "설치됨"})` : `${o.label} 미설치 — 클릭하여 설치 안내 보기`;
+      btn.innerHTML = `<span class="cli-dot" aria-hidden="true"></span><span>${o.short_label}</span>`;
+      btn.addEventListener("click", async () => {
+        if (o.id === getActiveAiCliId()) return;
+        await switchActiveAiCli(o.id, { rerunOnboarding: true });
+      });
+      els.onboardingCliPicker.appendChild(btn);
+    }
+  }
+}
+
+async function switchActiveAiCli(cliId, { rerunOnboarding = false } = {}) {
+  try {
+    const env = await invoke("save_ai_settings", { settings: { provider: cliId } });
+    state.env = env;
+    state.aiAuthOk = false;
+    populateModelPresetsForCli(env.active_ai_cli);
+    if (els.modelInput) {
+      els.modelInput.value = getSavedModelForCli(env.active_ai_cli);
+    }
+    renderAiCliSelectors();
+    syncTopbarChips();
+    updateFunnelSummaries();
+    if (rerunOnboarding) {
+      await runEnvironmentCheck({ autoEnter: false });
+      return;
+    }
+    if (env.ai_cli?.installed) {
+      const auth = await invoke("verify_ai_auth", { provider: env.active_ai_cli });
+      state.aiAuthOk = Boolean(auth?.authenticated);
+      if (!state.aiAuthOk) {
+        showToast(`${getActiveAiCliLabel(env.active_ai_cli)} 로그인이 필요합니다. 설정에서 로그인해 주세요.`);
+      } else {
+        showToast(`${getActiveAiCliLabel(env.active_ai_cli)}로 전환되었습니다.`);
+      }
+    } else {
+      showToast(`${getActiveAiCliLabel(env.active_ai_cli)}가 설치되어 있지 않습니다.`);
+    }
+    renderAiCliSelectors();
+    updateEnvStatusButton();
+    syncActionButtonsState();
+  } catch (err) {
+    presentParsedError(err, "AI CLI 전환 실패");
+  }
+}
+
 function syncTopbarModelLabel() {
   if (!els.topbarModelSelect) return;
   const val = (els.modelInput?.value ?? "").trim();
@@ -797,6 +1000,7 @@ function syncTopbarChips() {
   const showModel = tab === "blog" || tab === "cardnews" || tab === "shorts" || tab === "trend";
   const showImage = tab === "blog" || tab === "cardnews" || tab === "single-image";
 
+  els.topbarAiCliPill?.classList.toggle("hidden", !showModel);
   els.topbarModelPill?.classList.toggle("hidden", !showModel);
   els.topbarImagePill?.classList.toggle("hidden", !showImage);
 
@@ -809,17 +1013,15 @@ function syncTopbarChips() {
       const provTitleMap = {
         deapi: "deAPI",
         kie: "Kie.ai",
-        antigravity: "Antigravity CLI",
         web: "웹 이미지 검색",
       };
-      const activeProvLabel = provTitleMap[state.imageProvider] || state.imageProvider;
+      const activeProvLabel = provTitleMap[state.imageProvider] || "이미지 API 미설정";
       const activeModelId = isAiImageProvider(state.imageProvider)
         ? getSelectedImageModel(state.imageProvider)
         : null;
-      els.topbarImageLabel.textContent =
-        activeModelId && state.imageProvider !== "antigravity"
-          ? `${activeProvLabel} · ${activeModelId}`
-          : activeProvLabel;
+      els.topbarImageLabel.textContent = activeModelId
+        ? `${activeProvLabel} · ${activeModelId}`
+        : activeProvLabel;
     }
   }
 }
@@ -852,7 +1054,7 @@ function updateFunnelSummaries() {
 }
 
 function setStepError(stepIdx, message = "") {
-  const errEls = [els.errorStepTopic, els.errorStepTargets];
+  const errEls = [els.errorStepTopic, null, els.errorStepTargets];
   const el = errEls[stepIdx];
   if (!el) return;
   if (message) {
@@ -866,10 +1068,8 @@ function setStepError(stepIdx, message = "") {
 
 function getStepFocusTarget(stepIdx) {
   if (stepIdx === 0) return els.topicInput;
-  if (stepIdx === 1) {
-    return els.platformAccountsList.querySelector('input[type="checkbox"]') || els.nextStepTargetsBtn;
-  }
-  return els.startBtn;
+  if (stepIdx === 1) return els.postTitle || els.generateOnlyBtn;
+  return els.platformAccountsList.querySelector('input[type="checkbox"]') || els.startBtn;
 }
 
 function renderFunnel({ animate = true, focus = true } = {}) {
@@ -905,9 +1105,9 @@ function renderFunnel({ animate = true, focus = true } = {}) {
 function openFunnelStep(idx) {
   if (idx < 0 || idx >= els.funnelSteps.length) return;
   setStepError(0, "");
-  setStepError(1, "");
+  setStepError(2, "");
   state.activeStep = idx;
-  if (idx === 2) {
+  if (idx === 1) {
     setEditorExpanded(true, { animate: false });
   }
   const sc = document.querySelector(".stage-content");
@@ -917,7 +1117,7 @@ function openFunnelStep(idx) {
 
 function getShakeTargetForStep(stepIdx) {
   if (stepIdx === 0) return els.topicInput;
-  if (stepIdx === 1) return els.platformAccountsList;
+  if (stepIdx === 2) return els.platformAccountsList;
   return els.funnelSteps[stepIdx];
 }
 
@@ -927,16 +1127,17 @@ async function advanceFunnelStep(fromIdx) {
   setStepError(fromIdx, "");
 
   state.activeStep = nextIdx;
-  if (nextIdx === 2) {
+  if (nextIdx === 1) {
     setEditorExpanded(true, { animate: false });
   }
   renderFunnel({ animate: true, focus: true });
 
+  if (fromIdx !== 0) return;
+
   const seq = ++state.stepValidationSeq;
   const checked = getCheckedTargets();
-  const stepName = fromIdx === 0 ? "topic" : "targets";
   const req = {
-    step: stepName,
+    step: "topic",
     topic: els.topicInput.value,
     target_count: checked.length,
     blog_urls: checked.map((t) => t.blogUrl || "").filter(Boolean),
@@ -954,7 +1155,7 @@ async function advanceFunnelStep(fromIdx) {
       getMotion().springShake(getShakeTargetForStep(fromIdx));
       return;
     }
-    if (fromIdx === 0 && res.normalized && els.topicInput.value !== res.normalized) {
+    if (res.normalized && els.topicInput.value !== res.normalized) {
       els.topicInput.value = res.normalized;
       updateFunnelSummaries();
     }
@@ -1293,7 +1494,7 @@ function presentParsedError(err, fallbackTitle, platformHint = null) {
       title:
         parsed.code === "CHROME_NOT_FOUND"
           ? "Google Chrome이 필요합니다"
-          : "Antigravity CLI (agy)가 필요합니다",
+          : `${getActiveAiCliLabel()} 설치가 필요합니다`,
       message: parsed.friendly,
       detail: parsed.detail,
       actionLabel: "설치 가이드 보기",
@@ -1323,7 +1524,7 @@ function presentParsedError(err, fallbackTitle, platformHint = null) {
     NETWORK_ERROR: "네트워크 연결을 확인해 주세요",
     PARSE_ERROR: "응답 형식을 읽지 못했습니다",
     INVALID_INPUT: "입력을 확인해 주세요",
-    AI_ERROR: "Antigravity CLI 실행 오류",
+    AI_ERROR: `${getActiveAiCliLabel()} 실행 오류`,
     IMAGE_GEN_ERROR: "AI 이미지 생성 오류",
   };
 
@@ -1538,17 +1739,28 @@ async function runEnvironmentCheck({ autoEnter = false } = {}) {
   updateCheckStep(els.checkStepCli, {
     status: "loading",
     badgeText: "확인 중",
-    detailText: "Antigravity CLI (agy) 바이너리를 찾는 중입니다...",
+    detailText: "설치된 AI CLI 바이너리를 찾는 중입니다...",
   });
   updateCheckStep(els.checkStepAuth, {
     status: "loading",
     badgeText: "대기 중",
-    detailText: "Antigravity CLI 설치 확인 후 Google 로그인 상태를 점검합니다...",
+    detailText: "AI CLI 설치 확인 후 계정 로그인 상태를 점검합니다...",
   });
 
   try {
     const env = await invoke("check_environment");
     state.env = env;
+    const activeCliOpt = getActiveAiCliOption(env.active_ai_cli);
+    const cliShort = activeCliOpt?.short_label || "AI CLI";
+    const cliLabel = activeCliOpt?.label || "AI CLI";
+    if (els.checkStepCliLabel) els.checkStepCliLabel.textContent = cliShort;
+    if (els.checkStepAuthLabel) els.checkStepAuthLabel.textContent = "계정 인증";
+    renderAiCliSelectors();
+    populateModelPresetsForCli(env.active_ai_cli);
+    if (els.modelInput) {
+      els.modelInput.value = getSavedModelForCli(env.active_ai_cli);
+    }
+    syncTopbarChips();
 
     const osLabel = env.os === "macos" ? "macOS" : env.os === "windows" ? "Windows" : env.os;
     els.onboardingOsBadge.textContent = osLabel;
@@ -1582,20 +1794,20 @@ async function runEnvironmentCheck({ autoEnter = false } = {}) {
       updateCheckStep(els.checkStepCli, {
         status: "ok",
         badgeText: "완료",
-        detailText: `${env.ai_cli.version || "agy"} · ${env.ai_cli.path || ""}`,
+        detailText: `${env.ai_cli.version || cliShort} · ${env.ai_cli.path || ""}`,
       });
     } else {
       state.aiAuthOk = false;
       updateCheckStep(els.checkStepCli, {
         status: "err",
         badgeText: "미설치",
-        detailText: "Antigravity CLI (agy)가 설치되어 있지 않습니다.",
+        detailText: `${cliLabel}가 설치되어 있지 않습니다.`,
         guide: env.ai_cli.install_guide,
       });
       updateCheckStep(els.checkStepAuth, {
         status: "warn",
         badgeText: "대기",
-        detailText: "먼저 Antigravity CLI를 설치해 주세요.",
+        detailText: `먼저 ${cliLabel}를 설치해 주세요.`,
       });
     }
 
@@ -1605,24 +1817,24 @@ async function runEnvironmentCheck({ autoEnter = false } = {}) {
       updateCheckStep(els.checkStepAuth, {
         status: "loading",
         badgeText: "확인 중",
-        detailText: "Antigravity CLI Google 계정 로그인 세션을 확인하고 있습니다...",
+        detailText: `${cliLabel} 로그인 세션을 확인하고 있습니다...`,
       });
 
-      const auth = await invoke("verify_ai_auth");
+      const auth = await invoke("verify_ai_auth", { provider: env.active_ai_cli });
       if (auth.authenticated) {
         state.aiAuthOk = true;
         passed += 1;
         updateCheckStep(els.checkStepAuth, {
           status: "ok",
           badgeText: "완료",
-          detailText: auth.message || "Google 계정 인증이 확인되었습니다.",
+          detailText: auth.message || `${cliLabel} 인증이 확인되었습니다.`,
         });
       } else {
         state.aiAuthOk = false;
         updateCheckStep(els.checkStepAuth, {
           status: "warn",
           badgeText: "로그인 필요",
-          detailText: auth.message || "Google 계정 로그인을 완료해 주세요.",
+          detailText: auth.message || `${cliLabel} 로그인을 완료해 주세요.`,
           guide: env.agy_login_guide,
           extraAction: {
             label: "터미널에서 로그인 열기",
@@ -1633,6 +1845,7 @@ async function runEnvironmentCheck({ autoEnter = false } = {}) {
       updateOnboardingProgress(passed);
     }
 
+    renderAiCliSelectors();
     updateEnvStatusButton();
     renderPlatformList();
     syncActionButtonsState();
@@ -1641,7 +1854,7 @@ async function runEnvironmentCheck({ autoEnter = false } = {}) {
       els.onboardingSubtitle.textContent = "모든 준비가 완료되었습니다! 잠시 후 작업 화면으로 이동합니다.";
       els.onboardingEnterBtn.classList.remove("hidden");
       els.onboardingSkipBtn.classList.add("hidden");
-      appendLog("환경 점검 완료 — Chrome 및 Antigravity CLI 준비됨");
+      appendLog(`환경 점검 완료 — Chrome 및 ${cliLabel} 준비됨`);
       if (autoEnter) {
         setTimeout(() => {
           if (!els.onboardingView.classList.contains("hidden")) {
@@ -1663,7 +1876,7 @@ async function runEnvironmentCheck({ autoEnter = false } = {}) {
 
 async function triggerAiLoginFromOnboarding() {
   try {
-    const msg = await invoke("open_ai_login");
+    const msg = await invoke("open_ai_login", { provider: getActiveAiCliId() });
     els.onboardingSubtitle.textContent = msg;
     appendLog(msg);
   } catch (err) {
@@ -2368,13 +2581,13 @@ function renderPlatformList() {
         const rawInput = input.value;
         const parsed = normalizeTistoryInput(rawInput);
         if (!parsed) {
-          setStepError(1, "예: myblog 또는 https://myblog.tistory.com 형식으로 입력해 주세요.");
+          setStepError(2, "예: myblog 또는 https://myblog.tistory.com 형식으로 입력해 주세요.");
           getMotion().springShake(input);
           input.focus();
           return;
         }
         clearAlert();
-        setStepError(1, "");
+        setStepError(2, "");
         const prevManual = [...state.manualTistoryBlogs];
         const prevPrefs = { ...state.targetPrefs };
         const key = `tistory:${parsed.url}`;
@@ -2408,7 +2621,7 @@ function renderPlatformList() {
               renderPlatformList();
               syncSelectionUi();
             }, { preset: "snappy" });
-            setStepError(1, check?.message || "올바른 티스토리 주소를 입력해 주세요.");
+            setStepError(2, check?.message || "올바른 티스토리 주소를 입력해 주세요.");
             const restoredInput = els.platformAccountsList.querySelector(".manual-blog-row input");
             if (restoredInput) {
               restoredInput.value = rawInput;
@@ -2423,7 +2636,7 @@ function renderPlatformList() {
           persistTargetPrefs();
           renderPlatformList();
           syncSelectionUi();
-          setStepError(1, String(err));
+          setStepError(2, String(err));
         }
       };
 
@@ -2912,14 +3125,14 @@ function updateStartButtonLabel() {
     : isDraftReady(state.sharedDraft);
 
   if (allReady) {
-    els.startBtnLabel.textContent = "현재 글 포스팅하기";
+    els.startBtnLabel.textContent = "선택한 블로그에 업로드";
     if (els.generateOnlyBtn) els.generateOnlyBtn.textContent = "새 글로 다시 생성";
   } else if (hasAny) {
-    els.startBtnLabel.textContent = "시작하기 (선택 · 포스팅)";
-    if (els.generateOnlyBtn) els.generateOnlyBtn.textContent = "글만 먼저 생성";
+    els.startBtnLabel.textContent = "선택 · 블로그 업로드";
+    if (els.generateOnlyBtn) els.generateOnlyBtn.textContent = "AI 글 생성";
   } else {
-    els.startBtnLabel.textContent = "시작하기 (생성 · 포스팅)";
-    if (els.generateOnlyBtn) els.generateOnlyBtn.textContent = "글만 먼저 생성";
+    els.startBtnLabel.textContent = "생성 · 블로그 업로드";
+    if (els.generateOnlyBtn) els.generateOnlyBtn.textContent = "AI 글 생성";
   }
 }
 
@@ -3753,11 +3966,11 @@ function selectSavedPost(postId) {
   syncActionButtonsState();
   renderPostsSidebar();
 
-  // Switch directly to Editor / Publish tab
-  state.activeStep = 2;
+  // Switch directly to Editor step
+  state.activeStep = 1;
   setEditorExpanded(true, { animate: false });
   setStepError(0, "");
-  setStepError(1, "");
+  setStepError(2, "");
   if (state.logVisible) {
     state.logVisible = false;
     els.progressLog.classList.add("hidden");
@@ -3798,7 +4011,7 @@ function resetForNewPost() {
   // Reset to Step 0
   state.activeStep = 0;
   setStepError(0, "");
-  setStepError(1, "");
+  setStepError(2, "");
   renderFunnel({ animate: true, focus: true });
 }
 
@@ -4199,22 +4412,22 @@ async function fetchImagePoolForTargets(query, targets, perTargetCount, { silent
 // ---------- AI Image Providers, Settings, Balance & Pricing ----------
 
 function isAiImageProvider(provider) {
-  return provider === "deapi" || provider === "kie" || provider === "antigravity";
+  return provider === "deapi" || provider === "kie";
 }
 
 function isProviderConfigured(provider) {
   if (provider === "deapi") return Boolean(state.imageSettings.deapi_api_key?.trim());
   if (provider === "kie") return Boolean(state.imageSettings.kie_api_key?.trim());
-  return provider === "antigravity" || provider === "web";
+  return provider === "web";
 }
 
 function resolveEffectiveImageProvider(preferred) {
-  if (["deapi", "kie", "antigravity", "web"].includes(preferred) && isProviderConfigured(preferred)) {
+  if (["deapi", "kie", "web"].includes(preferred) && isProviderConfigured(preferred)) {
     return preferred;
   }
   if (isProviderConfigured("deapi")) return "deapi";
   if (isProviderConfigured("kie")) return "kie";
-  return "antigravity";
+  return "web";
 }
 
 function getSelectedImageModel(provider) {
@@ -4232,7 +4445,6 @@ function getSelectedImageModel(provider) {
       "z-image"
     );
   }
-  if (provider === "antigravity") return "antigravity-cli";
   return null;
 }
 
@@ -4247,11 +4459,6 @@ function updateImagePriceDisplay() {
   if (state.imageProvider === "web") {
     els.imagePriceText.textContent = "";
     els.imagePriceNote.textContent = "";
-    return;
-  }
-  if (state.imageProvider === "antigravity") {
-    els.imagePriceText.textContent = "무료 (Antigravity 할당량)";
-    els.imagePriceNote.textContent = "API 키 없이 agy CLI로 생성";
     return;
   }
 
@@ -4542,7 +4749,7 @@ function setStageTab(tab) {
             : isCard
               ? "카드뉴스 스튜디오"
               : isShorts
-                ? "쇼츠 영상 스튜디오"
+                ? "영상 생성 스튜디오"
                 : isMotion
                   ? "모션그래픽 스튜디오"
                   : isSingleImage
@@ -5367,7 +5574,7 @@ async function loadImageSettings() {
   } catch (err) {
     appendLog(`이미지 설정 불러오기 실패: ${err}`);
   }
-  const preferred = state.imageSettings.provider || (isProviderConfigured("deapi") ? "deapi" : "antigravity");
+  const preferred = state.imageSettings.provider || (isProviderConfigured("deapi") ? "deapi" : isProviderConfigured("kie") ? "kie" : "web");
   state.imageProvider = resolveEffectiveImageProvider(preferred);
   syncImageProviderUi({ reloadModels: true });
 }
@@ -5477,9 +5684,10 @@ function closeSettingsModal() {
 
 function openSettingsModal({ focusModel = false, focusNaverTrend = false, focusKie = false } = {}) {
   if (!els.settingsModal) return;
+  renderAiCliSelectors();
+  populateModelPresetsForCli(getActiveAiCliId());
   if (els.modelInput) {
-    const savedModel = localStorage.getItem(STORAGE_KEYS.textModel);
-    if (savedModel !== null) els.modelInput.value = savedModel;
+    els.modelInput.value = getSavedModelForCli(getActiveAiCliId());
   }
   els.deapiKeyInput.value = state.imageSettings.deapi_api_key || "";
   els.kieKeyInput.value = state.imageSettings.kie_api_key || "";
@@ -5544,8 +5752,12 @@ function openSettingsModal({ focusModel = false, focusNaverTrend = false, focusK
 
 async function saveSettingsFromModal() {
   if (state.busySettingsSave) return;
+  const selectedCli = els.aiCliProviderSelect?.value || getActiveAiCliId();
+  if (selectedCli !== getActiveAiCliId()) {
+    await switchActiveAiCli(selectedCli, { rerunOnboarding: false });
+  }
   if (els.modelInput) {
-    localStorage.setItem(STORAGE_KEYS.textModel, els.modelInput.value.trim());
+    saveModelForCli(selectedCli, els.modelInput.value.trim());
     syncTopbarChips();
     updateFunnelSummaries();
   }
@@ -5560,10 +5772,10 @@ async function saveSettingsFromModal() {
   let nextProvider = state.imageProvider;
   if (!prevHadDeapi && nextDeapi) {
     nextProvider = "deapi";
-  } else if (!prevHadKie && nextKie && !nextDeapi && nextProvider === "antigravity") {
+  } else if (!prevHadKie && nextKie && !nextDeapi && nextProvider === "web") {
     nextProvider = "kie";
   } else if ((nextProvider === "deapi" && !nextDeapi) || (nextProvider === "kie" && !nextKie)) {
-    nextProvider = nextDeapi ? "deapi" : nextKie ? "kie" : "antigravity";
+    nextProvider = nextDeapi ? "deapi" : nextKie ? "kie" : "web";
   }
 
   const nextSettings = {
@@ -5928,7 +6140,7 @@ async function generateForTarget(target, topic, model, idx, total, prevTitles, e
         selectedBiz
       );
       draft.html = ensureImagePlaceholdersInHtml(draft.html, prompts.length);
-      const provLabel = { deapi: "deAPI", kie: "Kie.ai", antigravity: "Antigravity CLI" }[state.imageProvider] || state.imageProvider;
+      const provLabel = { deapi: "deAPI", kie: "Kie.ai" }[state.imageProvider] || state.imageProvider;
       const selectedModel = getSelectedImageModel(state.imageProvider);
       appendLog(`[${provLabel} · ${selectedModel}] 본문 문맥 맞춤 이미지 ${prompts.length}장 생성 시작`);
       els.progressStage.textContent = `${provLabel}로 문맥 맞춤 이미지 ${prompts.length}장 생성 중...`;
@@ -6273,8 +6485,8 @@ async function runStartPipeline() {
   const checked = getCheckedTargets();
   if (checked.length === 0) {
     setInlineStatus(els.publishStatus, "2단계(발행 블로그)에서 포스팅할 블로그를 1개 이상 선택해 주세요.", true);
-    openFunnelStep(1);
-    setStepError(1, "포스팅할 블로그를 1개 이상 선택해 주세요.");
+    openFunnelStep(2);
+    setStepError(2, "포스팅할 블로그를 1개 이상 선택해 주세요.");
     getMotion().springShake(els.platformAccountsList);
     return;
   }
@@ -7101,7 +7313,10 @@ document.querySelectorAll("[data-open-step]").forEach((btn) => {
 });
 
 els.nextStepTopicBtn.addEventListener("click", () => advanceFunnelStep(0));
-els.nextStepTargetsBtn.addEventListener("click", () => advanceFunnelStep(1));
+els.nextStepEditorBtn?.addEventListener("click", () => openFunnelStep(2));
+els.blogManageProfilesBtn?.addEventListener("click", () => {
+  window.BlogPosterBridge?.openBrowserProfileManager?.(state.selectedBusinessId || null);
+});
 els.blogSetupGenerateBtn?.addEventListener("click", () => {
   const topic = els.topicInput.value.trim();
   if (!topic) {
@@ -7110,7 +7325,7 @@ els.blogSetupGenerateBtn?.addEventListener("click", () => {
     els.topicInput.focus();
     return;
   }
-  openFunnelStep(2);
+  openFunnelStep(1);
   void runGenerateOnly();
 });
 
@@ -7151,7 +7366,7 @@ document.querySelectorAll(".quick-topic-chip").forEach((chip) => {
 });
 
 els.skipToManualBtn.addEventListener("click", () => {
-  state.activeStep = 2;
+  state.activeStep = 1;
   setEditorExpanded(true, { animate: false });
   renderFunnel({ animate: true, focus: false });
   const sc = document.querySelector(".stage-content");
@@ -7174,9 +7389,47 @@ document.querySelectorAll('input[name="visibility"]').forEach((radio) => {
 });
 
 els.modelInput?.addEventListener("input", () => {
-  localStorage.setItem(STORAGE_KEYS.textModel, els.modelInput.value.trim());
+  const cliId = els.aiCliProviderSelect?.value || getActiveAiCliId();
+  saveModelForCli(cliId, els.modelInput.value.trim());
   syncTopbarChips();
   updateFunnelSummaries();
+});
+
+els.aiCliProviderSelect?.addEventListener("change", () => {
+  const cliId = els.aiCliProviderSelect.value;
+  populateModelPresetsForCli(cliId);
+  if (els.modelInput) els.modelInput.value = getSavedModelForCli(cliId);
+});
+
+els.aiCliVerifyBtn?.addEventListener("click", async () => {
+  const cliId = els.aiCliProviderSelect?.value || getActiveAiCliId();
+  try {
+    els.aiCliVerifyBtn.disabled = true;
+    const auth = await invoke("verify_ai_auth", { provider: cliId });
+    if (cliId === getActiveAiCliId()) {
+      state.aiAuthOk = Boolean(auth?.authenticated);
+      updateEnvStatusButton();
+      syncActionButtonsState();
+    }
+    if (els.aiCliStatusPill) {
+      setPillState(els.aiCliStatusPill, auth?.authenticated ? "ok" : "warn", auth?.authenticated ? "인증 완료" : "로그인 필요");
+    }
+    showToast(auth?.message || (auth?.authenticated ? "인증이 확인되었습니다." : "로그인이 필요합니다."));
+  } catch (err) {
+    presentParsedError(err, "AI CLI 인증 확인 실패");
+  } finally {
+    els.aiCliVerifyBtn.disabled = false;
+  }
+});
+
+els.aiCliLoginBtn?.addEventListener("click", async () => {
+  const cliId = els.aiCliProviderSelect?.value || getActiveAiCliId();
+  try {
+    const msg = await invoke("open_ai_login", { provider: cliId });
+    showToast(msg);
+  } catch (err) {
+    presentParsedError(err, "AI CLI 로그인 열기 실패");
+  }
 });
 
 document.querySelectorAll('input[name="blog-image-mode"]').forEach((radio) => {
@@ -7642,10 +7895,17 @@ els.navStudioSingleImage?.addEventListener("click", () => setStageTab("single-im
 els.businessTabBtn?.addEventListener("click", () => setStageTab("business"));
 els.navStudioScheduler?.addEventListener("click", () => setStageTab("scheduler"));
 
+els.topbarAiCliSelect?.addEventListener("change", () => {
+  const chosen = els.topbarAiCliSelect.value;
+  if (chosen && chosen !== getActiveAiCliId()) {
+    void switchActiveAiCli(chosen, { rerunOnboarding: false });
+  }
+});
+
 els.topbarModelSelect?.addEventListener("change", () => {
   const chosen = els.topbarModelSelect.value.trim();
   if (els.modelInput) els.modelInput.value = chosen;
-  localStorage.setItem(STORAGE_KEYS.textModel, chosen);
+  saveModelForCli(getActiveAiCliId(), chosen);
   syncTopbarChips();
   updateFunnelSummaries();
 });
@@ -7915,6 +8175,7 @@ window.BlogPosterBridge = {
   clearAlert,
   showToast,
   getTextModel: () => els.modelInput?.value.trim() || null,
+  getModelPresets: () => getActiveAiCliPresets(),
   syncTopbarForActiveTab: syncTopbarChips,
   attachImageToBlog(path, meta = {}) {
     if (!path) return false;
@@ -7964,6 +8225,314 @@ window.BlogPosterBridge = {
     getSelectableBrowserProfilesForChannel(businessId || null, channel),
   getDefaultBrowserProfileForChannel: (businessId, channel, platformId = null) =>
     getDefaultBrowserProfileForChannel(businessId || null, channel, platformId),
+  createBlogStylePublishBoard({
+    containerEl,
+    profilePillEl = null,
+    checkAllBtnEl = null,
+    countBadgeEl = null,
+    platforms = [],
+    channel = "cardnews",
+    getBusinessId = () => null,
+    defaultPrimaryPlatform = "",
+    onChange = null,
+  }) {
+    const selectedMap = new Map(); // key: `${platId}::${profId}` -> { checked, visibility, target_url }
+    let lastBizProfKey = "__init__";
+    let checkingAll = false;
+
+    const makeKey = (platId, profId) => `${platId}::${profId || ""}`;
+    const ensureRow = (platId, profId) => {
+      const k = makeKey(platId, profId);
+      if (!selectedMap.has(k)) {
+        selectedMap.set(k, { checked: false, visibility: "public", target_url: "" });
+      }
+      return selectedMap.get(k);
+    };
+
+    const syncSummary = () => {
+      const count = getSelectedTargets().length;
+      if (countBadgeEl) {
+        countBadgeEl.textContent = `선택 ${count}곳`;
+        countBadgeEl.className = `pill ${count > 0 ? "pill-accent" : "pill-neutral"}`;
+      }
+    };
+
+    const getSelectedTargets = () => {
+      const bizId = getBusinessId() || null;
+      const out = [];
+      for (const plat of platforms) {
+        const profiles = getSelectableBrowserProfiles(bizId, plat.id);
+        for (const pr of profiles) {
+          const st = selectedMap.get(makeKey(plat.id, pr.id));
+          if (!st?.checked) continue;
+          out.push({
+            platform: plat.id,
+            profile_id: pr.id || null,
+            visibility: plat.id === "youtube" ? st.visibility || "public" : null,
+            target_url: plat.id === "facebook" && st.target_url?.trim() ? st.target_url.trim() : null,
+          });
+        }
+      }
+      return out;
+    };
+
+    const checkOne = async (platId, profId) => {
+      const bizId = getBusinessId() || null;
+      const auth = ensureAuthForProfile(bizId, profId || null);
+      auth[platId] = { ...(auth[platId] || {}), status: "loading", account: auth[platId]?.account || "" };
+      render();
+      try {
+        const st = await invoke("check_platform_login", {
+          platform: platId,
+          businessId: bizId,
+          profileId: profId || null,
+        });
+        if (st?.logged_in) {
+          auth[platId] = { status: "ok", account: st.account || "" };
+        } else {
+          auth[platId] = { status: "warn", account: "" };
+        }
+      } catch (_) {
+        auth[platId] = { status: "err", account: "" };
+      }
+      render();
+    };
+
+    const checkAllLogins = async () => {
+      if (checkingAll) return;
+      checkingAll = true;
+      if (checkAllBtnEl) {
+        checkAllBtnEl.disabled = true;
+        checkAllBtnEl.textContent = "확인 중...";
+      }
+      try {
+        const bizId = getBusinessId() || null;
+        for (const plat of platforms) {
+          await checkOne(plat.id, "");
+          const extras = getExtraProfilesFor(bizId, plat.id);
+          for (const ep of extras) {
+            if (selectedMap.get(makeKey(plat.id, ep.id))?.checked) {
+              await checkOne(plat.id, ep.id);
+            }
+          }
+        }
+      } finally {
+        checkingAll = false;
+        if (checkAllBtnEl) {
+          checkAllBtnEl.disabled = false;
+          checkAllBtnEl.textContent = "전체 로그인 확인";
+        }
+      }
+    };
+
+    if (checkAllBtnEl) {
+      checkAllBtnEl.onclick = () => void checkAllLogins();
+    }
+
+    const render = () => {
+      if (!containerEl) return;
+      const bizId = getBusinessId() || null;
+      const biz = bizId ? state.businesses.find((b) => b.id === bizId) : null;
+      const defChanProf = getDefaultBrowserProfileForChannel(bizId, channel) || "";
+      const defProfObj = defChanProf
+        ? (biz?.extra_profiles || []).find((ep) => ep.id === defChanProf) || null
+        : null;
+
+      if (profilePillEl) {
+        setPillState(
+          profilePillEl,
+          biz ? "accent" : "neutral",
+          biz
+            ? defProfObj
+              ? `프로필: ${biz.name} · ${defProfObj.label}`
+              : `프로필: ${biz.name}`
+            : "프로필: 미지정 (기본)"
+        );
+      }
+
+      const bizProfKey = `${bizId || ""}|${defChanProf}`;
+      if (bizProfKey !== lastBizProfKey) {
+        lastBizProfKey = bizProfKey;
+        const primaryPlat = defaultPrimaryPlatform || platforms[0]?.id || "";
+        if (primaryPlat) {
+          const autoProf = getDefaultBrowserProfileForChannel(bizId, channel, primaryPlat) || "";
+          for (const st of selectedMap.values()) {
+            st.checked = false;
+          }
+          ensureRow(primaryPlat, autoProf).checked = true;
+        }
+      }
+
+      const chromeReady = Boolean(state.env?.chrome?.installed);
+      containerEl.innerHTML = "";
+      for (const plat of platforms) {
+        const meta = ALL_UPLOAD_PLATFORMS.find((x) => x.id === plat.id) || {
+          id: plat.id,
+          label: plat.label,
+          badge: plat.id.slice(0, 2).toUpperCase(),
+        };
+        const defAuth = ensureAuthForProfile(bizId, null)[plat.id] || { status: "neutral", account: "" };
+        const isOk = defAuth.status === "ok";
+
+        const card = document.createElement("div");
+        card.className = "platform-card";
+
+        const head = document.createElement("div");
+        head.className = "platform-head";
+
+        const titleWrap = document.createElement("div");
+        titleWrap.className = "platform-title";
+
+        const mark = document.createElement("span");
+        mark.className = `platform-mark platform-mark-${plat.id}`;
+        mark.textContent = meta.badge;
+        mark.setAttribute("aria-hidden", "true");
+
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = plat.label;
+
+        const badge = document.createElement("span");
+        const [kind, label] = formatAuthBadge(defAuth);
+        setPillState(badge, kind, label);
+        titleWrap.append(mark, nameSpan, badge);
+
+        const actions = document.createElement("div");
+        actions.className = "platform-actions";
+
+        const loginBtn = document.createElement("button");
+        loginBtn.type = "button";
+        loginBtn.className = isOk
+          ? "btn btn-ghost btn-sm"
+          : defAuth.status === "warn"
+            ? "btn btn-primary btn-sm"
+            : "btn btn-secondary btn-sm";
+        loginBtn.textContent = isOk ? "재로그인" : "로그인 창";
+        loginBtn.disabled = !chromeReady;
+        loginBtn.onclick = () => void triggerPlatformLogin(plat.id, bizId, null);
+
+        const checkBtn = document.createElement("button");
+        checkBtn.type = "button";
+        checkBtn.className = isOk ? "btn btn-ghost btn-sm" : "btn btn-secondary btn-sm";
+        checkBtn.textContent = isOk ? "↻" : "확인";
+        checkBtn.title = "로그인 상태 다시 확인";
+        checkBtn.disabled = !chromeReady;
+        checkBtn.onclick = () => void checkOne(plat.id, "");
+
+        actions.append(loginBtn, checkBtn);
+        head.append(titleWrap, actions);
+        card.appendChild(head);
+
+        const listEl = document.createElement("div");
+        listEl.className = "blog-target-list";
+        const profiles = getSelectableBrowserProfiles(bizId, plat.id);
+        for (const pr of profiles) {
+          const rowState = ensureRow(plat.id, pr.id);
+          const row = document.createElement("label");
+          row.className = `blog-target-row${rowState.checked ? " is-checked" : ""}`;
+
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = rowState.checked;
+          cb.onchange = () => {
+            rowState.checked = cb.checked;
+            row.classList.toggle("is-checked", cb.checked);
+            syncSummary();
+            onChange?.();
+          };
+
+          const info = document.createElement("div");
+          info.className = "blog-target-info";
+          const nameEl = document.createElement("span");
+          nameEl.className = "blog-target-name";
+          nameEl.textContent = pr.displayLabel;
+          const subEl = document.createElement("span");
+          subEl.className = "blog-target-url";
+          subEl.textContent = pr.isDefault
+            ? defAuth.account || (biz ? "업체 기본 Chrome 프로필" : "공용 기본 Chrome 프로필")
+            : pr.note || "추가 Chrome 프로필";
+          info.append(nameEl, subEl);
+
+          row.append(cb, info);
+
+          if (plat.id === "youtube") {
+            const visSel = document.createElement("select");
+            visSel.className = "blog-target-extra-input";
+            for (const [v, lbl] of [
+              ["public", "전체공개"],
+              ["unlisted", "일부공개"],
+              ["private", "비공개"],
+            ]) {
+              const opt = document.createElement("option");
+              opt.value = v;
+              opt.textContent = lbl;
+              visSel.appendChild(opt);
+            }
+            visSel.value = rowState.visibility || "public";
+            visSel.onclick = (e) => e.stopPropagation();
+            visSel.onchange = () => {
+              rowState.visibility = visSel.value;
+            };
+            row.appendChild(visSel);
+          } else if (plat.id === "facebook") {
+            const fbIn = document.createElement("input");
+            fbIn.type = "text";
+            fbIn.className = "blog-target-extra-input";
+            fbIn.placeholder = "페이지 URL (선택)";
+            fbIn.value = rowState.target_url || "";
+            fbIn.onclick = (e) => e.stopPropagation();
+            fbIn.oninput = () => {
+              rowState.target_url = fbIn.value;
+            };
+            row.appendChild(fbIn);
+          }
+
+          if (!pr.isDefault && pr.id) {
+            const exAuth = ensureAuthForProfile(bizId, pr.id)[plat.id] || { status: "neutral", account: "" };
+            const exOk = exAuth.status === "ok";
+            const exActions = document.createElement("div");
+            exActions.className = "blog-row-actions";
+            exActions.onclick = (e) => e.preventDefault();
+
+            const exBadge = document.createElement("span");
+            const [ek, el] = formatAuthBadge(exAuth);
+            setPillState(exBadge, ek, el);
+
+            const exLoginBtn = document.createElement("button");
+            exLoginBtn.type = "button";
+            exLoginBtn.className = exOk ? "btn btn-ghost btn-sm" : "btn btn-secondary btn-sm";
+            exLoginBtn.textContent = exOk ? "재로그인" : "로그인 창";
+            exLoginBtn.disabled = !chromeReady;
+            exLoginBtn.onclick = (e) => {
+              e.stopPropagation();
+              void triggerPlatformLogin(plat.id, bizId, pr.id);
+            };
+
+            const exCheckBtn = document.createElement("button");
+            exCheckBtn.type = "button";
+            exCheckBtn.className = exOk ? "btn btn-ghost btn-sm" : "btn btn-secondary btn-sm";
+            exCheckBtn.textContent = exOk ? "↻" : "확인";
+            exCheckBtn.disabled = !chromeReady;
+            exCheckBtn.onclick = (e) => {
+              e.stopPropagation();
+              void checkOne(plat.id, pr.id);
+            };
+
+            exActions.append(exBadge, exLoginBtn, exCheckBtn);
+            row.appendChild(exActions);
+          }
+
+          listEl.appendChild(row);
+        }
+
+        card.appendChild(listEl);
+        containerEl.appendChild(card);
+      }
+
+      syncSummary();
+    };
+
+    return { render, getSelectedTargets, checkAllLogins };
+  },
   addExtraBrowserProfile: (businessId, platformId, label, note = "") =>
     addExtraProfile(businessId || null, platformId || "all", label, note),
   openBrowserProfileManager(businessId = null) {

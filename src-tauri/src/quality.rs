@@ -1,8 +1,7 @@
 use crate::business::BusinessProfile;
 use crate::cdp::{self, CdpSession};
 use crate::gemini::{
-    build_cli_args, classify_cli_failure, extract_json_object, run_agy_print_command,
-    strip_code_fences,
+    classify_cli_failure, extract_json_object, run_ai_prompt, strip_code_fences,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1286,13 +1285,14 @@ pub async fn evaluate_quality_with_ai(
 ) -> Result<QualityDiagnosis, String> {
     let now = now_epoch_ms();
     let prompt = build_quality_eval_prompt(audit, biz, recent_history, now);
-    let args = build_cli_args(&prompt, model);
-    let stdout = run_agy_print_command(
+    let stdout = run_ai_prompt(
         agy_path,
-        &args,
+        &prompt,
+        model,
         &std::env::temp_dir(),
         AGY_EVAL_TIMEOUT_SECS,
         "TIMEOUT|품질 평가 AI 응답 시간이 초과되었습니다 (120초). 잠시 후 다시 시도해 주세요.",
+        false,
     )
     .await?;
     parse_quality_diagnosis_json(&stdout, now)

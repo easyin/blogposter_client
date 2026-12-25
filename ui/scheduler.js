@@ -953,12 +953,7 @@
           makeCompactSelect(
             [
               { value: "", label: "전역 설정 따름" },
-              { value: "gemini-helium-low", label: "gemini-helium-low" },
-              { value: "gemini-helium-medium", label: "gemini-helium-medium" },
-              { value: "gemini-4-carbon-low", label: "gemini-4-carbon-low" },
-              { value: "gemini-4-neon-low", label: "gemini-4-neon-low" },
-              { value: "claude-sonnet-5-5-low", label: "claude-sonnet-5-5-low" },
-              { value: "gemini-4-hydrogen-low", label: "gemini-4-hydrogen-low" },
+              ...(Array.isArray(bridge.getModelPresets?.()) ? bridge.getModelPresets() : []),
             ],
             d.model || "",
             (val) => {
@@ -1000,12 +995,11 @@
         ),
         makeCompactSelect(
           [
-            { value: "antigravity", label: "Antigravity" },
             { value: "deapi", label: "deAPI" },
             { value: "kie", label: "Kie.ai" },
             { value: "web", label: "웹 검색" },
           ],
-          d.image_provider || "antigravity",
+          d.image_provider === "antigravity" || !d.image_provider ? "deapi" : d.image_provider,
           (val) => {
             d.image_provider = val;
           }
@@ -1101,11 +1095,10 @@
           "이미지 엔진",
           makeCompactSelect(
             [
-              { value: "antigravity", label: "Antigravity CLI" },
               { value: "deapi", label: "deAPI" },
               { value: "kie", label: "Kie.ai" },
             ],
-            d.image_provider || "antigravity",
+            d.image_provider === "antigravity" || !d.image_provider ? "deapi" : d.image_provider,
             (val) => {
               d.image_provider = val;
             }
@@ -1178,6 +1171,7 @@
               { value: "bytedance/seedance-2", label: "Seedance 2.0", group: "Seedance 2.x" },
               { value: "bytedance/seedance-2-5-flash", label: "Seedance 2.5 Flash", group: "Seedance 2.x" },
               { value: "bytedance/seedance-2-5", label: "Seedance 2.5", group: "Seedance 2.x" },
+              { value: "bytedance/seedance-2-6-flash", label: "Seedance 2.6 Flash", group: "Seedance 2.x" },
               { value: "bytedance/seedance-2-6", label: "Seedance 2.6", group: "Seedance 2.x" },
               { value: "muse/video-2-0", label: "Muse Video 2.0 (Meta)", group: "레퍼런스 지원" },
               { value: "happywan/video", label: "HappyWan Video", group: "레퍼런스 지원" },
@@ -1190,13 +1184,54 @@
       if (d.model && !presetModels.some((m) => m.value === d.model)) {
         presetModels.push({ value: d.model, label: d.model, group: "커스텀" });
       }
-      const getDurOpts = (modelId) => {
-        const mObj = liveModels.find((m) => m.value === modelId);
-        const liveFull = (window.ShortsStudio?.getModels?.() || []).find((m) => m.id === modelId);
-        const raw = window.ShortsPure?.getModelDurationOptions?.(liveFull || mObj?.value || modelId) || [5, 6, 8, 10, 12, 15, 20, 30];
+      const getResOpts = (modelId) => {
+        const liveFull = liveModels.find((m) => m.id === modelId);
+        const raw = window.ShortsPure?.getModelResolutionOptions?.(liveFull || modelId) || ["480p", "720p", "1080p", "4k"];
+        const isFixed = raw.length <= 1;
+        const defaultRes = liveFull?.default_resolution || (raw.includes("720p") ? "720p" : raw[0]);
+        return raw.map((r) => ({
+          value: r,
+          label:
+            window.ShortsPure?.formatResolutionLabel?.(r, { isDefault: r === defaultRes, isFixed }) ||
+            r,
+        }));
+      };
+      const getDurOpts = (modelId, resolution = null) => {
+        const liveFull = liveModels.find((m) => m.id === modelId);
+        const raw = window.ShortsPure?.getModelDurationOptions?.(liveFull || modelId, resolution) || [5, 6, 8, 10, 12, 15, 20, 30];
         return raw.map((n) => ({ value: String(n), label: `${n}초` }));
       };
-      const initDurOpts = getDurOpts(d.model || "bytedance/seedance-2-fast");
+      const initModelId = d.model || "bytedance/seedance-2-fast";
+      const initResOpts = getResOpts(initModelId);
+      const initResVal =
+        window.ShortsPure?.pickNearestResolution?.(
+          initResOpts.map((o) => o.value),
+          d.resolution || "720p",
+          "720p"
+        ) ?? (d.resolution || "720p");
+      d.resolution = initResVal;
+      const syncDurSelectFor = (modelId, resolution) => {
+        const nextOpts = getDurOpts(modelId, resolution);
+        const nextNums = nextOpts.map((o) => Number(o.value));
+        const nextVal =
+          window.ShortsPure?.pickNearestDuration?.(nextNums, d.duration_sec || 8, nextNums[0]) ??
+          nextNums[0];
+        durSelect.innerHTML = "";
+        for (const o of nextOpts) {
+          const opt = document.createElement("option");
+          opt.value = o.value;
+          opt.textContent = o.label;
+          durSelect.appendChild(opt);
+        }
+        durSelect.value = String(nextVal);
+        d.duration_sec = nextVal;
+      };
+      const resSelect = makeCompactSelect(initResOpts, initResVal, (val) => {
+        d.resolution = val;
+        syncDurSelectFor(d.model || "bytedance/seedance-2-fast", val);
+      });
+      resSelect.disabled = initResOpts.length <= 1;
+      const initDurOpts = getDurOpts(initModelId, initResVal);
       const durSelect = makeCompactSelect(
         initDurOpts,
         String(
@@ -1213,22 +1248,24 @@
       body.appendChild(
         makeField(
           "Kie.ai 모델",
-          makeCompactSelect(presetModels, d.model || "bytedance/seedance-2-fast", (val) => {
+          makeCompactSelect(presetModels, initModelId, (val) => {
             d.model = val;
-            const nextOpts = getDurOpts(val);
-            const nextNums = nextOpts.map((o) => Number(o.value));
-            const nextVal =
-              window.ShortsPure?.pickNearestDuration?.(nextNums, d.duration_sec || 8, nextNums[0]) ??
-              nextNums[0];
-            durSelect.innerHTML = "";
-            for (const o of nextOpts) {
+            const nextResOpts = getResOpts(val);
+            const nextResVals = nextResOpts.map((o) => o.value);
+            const nextRes =
+              window.ShortsPure?.pickNearestResolution?.(nextResVals, d.resolution || "720p", "720p") ??
+              nextResVals[0];
+            resSelect.innerHTML = "";
+            for (const o of nextResOpts) {
               const opt = document.createElement("option");
               opt.value = o.value;
               opt.textContent = o.label;
-              durSelect.appendChild(opt);
+              resSelect.appendChild(opt);
             }
-            durSelect.value = String(nextVal);
-            d.duration_sec = nextVal;
+            resSelect.value = nextRes;
+            resSelect.disabled = nextResOpts.length <= 1;
+            d.resolution = nextRes;
+            syncDurSelectFor(val, nextRes);
           })
         )
       );
@@ -1251,18 +1288,19 @@
       );
       body.appendChild(makeField("비율 · 길이", twoCol));
 
-      body.appendChild(
-        makeField(
-          "씬 개수",
-          makeCompactSelect(
-            [1, 2, 3, 4].map((n) => ({ value: String(n), label: `${n}씬` })),
-            String(d.scene_count || 1),
-            (val) => {
-              d.scene_count = parseInt(val, 10) || 1;
-            }
-          )
+      const resSceneCol = document.createElement("div");
+      resSceneCol.className = "wf-2col";
+      resSceneCol.append(
+        resSelect,
+        makeCompactSelect(
+          [1, 2, 3, 4].map((n) => ({ value: String(n), label: `${n}씬` })),
+          String(d.scene_count || 1),
+          (val) => {
+            d.scene_count = parseInt(val, 10) || 1;
+          }
         )
       );
+      body.appendChild(makeField("해상도 · 씬 개수", resSceneCol));
 
       const audioLbl = document.createElement("label");
       audioLbl.className = "check-option check-option-sm";

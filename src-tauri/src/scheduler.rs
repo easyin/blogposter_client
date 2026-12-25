@@ -311,6 +311,10 @@ fn default_shorts_aspect_ratio() -> String {
     "9:16".to_string()
 }
 
+fn default_shorts_resolution() -> String {
+    crate::shorts::DEFAULT_VIDEO_RESOLUTION.to_string()
+}
+
 fn default_shorts_duration() -> u32 {
     8
 }
@@ -329,6 +333,8 @@ pub struct ShortsJobConfig {
     pub model: Option<String>,
     #[serde(default = "default_shorts_aspect_ratio")]
     pub aspect_ratio: String,
+    #[serde(default = "default_shorts_resolution")]
+    pub resolution: String,
     #[serde(default = "default_shorts_duration")]
     pub duration_sec: u32,
     #[serde(default = "default_shorts_scenes")]
@@ -344,6 +350,7 @@ impl Default for ShortsJobConfig {
         Self {
             model: Some(crate::shorts::DEFAULT_SHORTS_MODEL.to_string()),
             aspect_ratio: default_shorts_aspect_ratio(),
+            resolution: default_shorts_resolution(),
             duration_sec: default_shorts_duration(),
             scene_count: default_shorts_scenes(),
             with_audio: true,
@@ -1211,6 +1218,13 @@ pub fn normalize_job(mut job: ScheduleJob, now_ms: i64) -> ScheduleJob {
     job.shorts_config.scene_count = job.shorts_config.scene_count.clamp(1, 4);
     job.shorts_config.aspect_ratio =
         crate::shorts::normalize_video_aspect_ratio(&job.shorts_config.aspect_ratio);
+    job.shorts_config.resolution = crate::shorts::normalize_video_resolution(
+        &job.shorts_config.resolution,
+        job.shorts_config
+            .model
+            .as_deref()
+            .unwrap_or(crate::shorts::DEFAULT_SHORTS_MODEL),
+    );
     job.sns_upload_config.platforms =
         platforms::sns::normalize_sns_platforms_list(&job.sns_upload_config.platforms);
     if job.sns_upload_config.platforms.is_empty() {
@@ -1238,8 +1252,8 @@ pub(crate) async fn generate_blog_post_for_job(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("antigravity")
-        .to_ascii_lowercase();
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
     let want_images = cfg.auto_image_dynamic || cfg.auto_image_count > 0;
     let want_ai_images = want_images && provider != "web";
     let want_web_images = want_images && provider == "web";
@@ -1425,12 +1439,13 @@ pub(crate) async fn generate_blog_post_for_job(
             next.stage = msg.to_string();
             emit_running_progress_sync(&app_cb, &next);
         };
+        let resolved_provider =
+            image_gen::resolve_image_provider(cfg.image_provider.as_deref(), &image_settings, false);
         let items = image_gen::generate_images_batch(
-            &provider,
+            &resolved_provider,
             cfg.image_model.as_deref(),
             &prompts,
             &image_settings,
-            Some(agy_path),
             &on_img_progress,
         )
         .await?;
@@ -1580,13 +1595,8 @@ pub(crate) async fn generate_cardnews_for_job(
         .await
         .map_err(|e| format!("이미지 설정 불러오기 실패: {}", e))??;
 
-        let provider = cfg
-            .image_provider
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("antigravity")
-            .to_string();
+        let provider =
+            image_gen::resolve_image_provider(cfg.image_provider.as_deref(), &image_settings, false);
 
         let biz_ref_paths: Vec<String> = biz
             .map(|b| b.images.iter().map(|i| i.path.clone()).collect())
@@ -1631,7 +1641,6 @@ pub(crate) async fn generate_cardnews_for_job(
         let generated_items = cardnews::generate_cardnews_slides(
             &slide_req,
             &image_settings,
-            Some(agy_path),
             &env_check::cardnews_images_dir(),
             &on_slide_progress,
         )
@@ -1981,7 +1990,7 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
             .map_err(|e| format!("환경 확인 실패: {}", e))?;
         env.ai_cli
             .path
-            .ok_or_else(|| "Antigravity CLI (agy)가 설치되어 있지 않습니다.".to_string())
+            .ok_or_else(|| "선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요.".to_string())
     };
 
     let mut progress_ctx = RunningJobInfo {
@@ -2586,12 +2595,14 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
                 let req = crate::shorts::PlanShortsRequest {
                     topic: resolved_topic,
                     instructions: resolved_inst,
+                    video_format: crate::shorts::normalize_video_format("", job.shorts_config.scene_count),
                     aspect_ratio: job.shorts_config.aspect_ratio.clone(),
                     model: job
                         .shorts_config
                         .model
                         .clone()
                         .unwrap_or_else(|| crate::shorts::DEFAULT_SHORTS_MODEL.to_string()),
+                    resolution: job.shorts_config.resolution.clone(),
                     duration_sec: job.shorts_config.duration_sec,
                     scene_count: job.shorts_config.scene_count,
                     with_audio: job.shorts_config.with_audio,
@@ -2607,6 +2618,7 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
                     text_model: resolve_scheduler_text_model(
                         job.shorts_config.text_model.as_deref(),
                     ),
+                    ..Default::default()
                 };
 
                 let planned = crate::shorts::plan_shorts_project(&agy, &req).await?;
@@ -2619,11 +2631,16 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
                 let on_vid_progress = move |msg: &str| {
                     let _ = app_clone.emit("shorts-progress", msg);
                 };
+                let projects_path = env_check::shorts_projects_file_path();
+                let on_saved = move |snapshot: &crate::shorts::ShortsProject| {
+                    let _ = crate::shorts::upsert_shorts_project_in(&projects_path, snapshot.clone());
+                };
                 let generated = crate::shorts::generate_shorts_videos(
                     &planned,
                     &image_settings,
                     None,
                     &on_vid_progress,
+                    &on_saved,
                 )
                 .await?;
 
@@ -3008,12 +3025,14 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
                 let req = crate::shorts::PlanShortsRequest {
                     topic: resolved_topic,
                     instructions: resolved_inst,
+                    video_format: crate::shorts::normalize_video_format("", job.shorts_config.scene_count),
                     aspect_ratio: job.shorts_config.aspect_ratio.clone(),
                     model: job
                         .shorts_config
                         .model
                         .clone()
                         .unwrap_or_else(|| crate::shorts::DEFAULT_SHORTS_MODEL.to_string()),
+                    resolution: job.shorts_config.resolution.clone(),
                     duration_sec: job.shorts_config.duration_sec,
                     scene_count: job.shorts_config.scene_count,
                     with_audio: job.shorts_config.with_audio,
@@ -3027,6 +3046,7 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
                     text_model: resolve_scheduler_text_model(
                         job.shorts_config.text_model.as_deref(),
                     ),
+                    ..Default::default()
                 };
 
                 let planned = crate::shorts::plan_shorts_project(&agy, &req).await?;
@@ -3039,11 +3059,16 @@ pub async fn execute_job(app: &tauri::AppHandle, job: &ScheduleJob) -> (Schedule
                 let on_vid = move |msg: &str| {
                     let _ = app_clone.emit("shorts-progress", msg);
                 };
+                let projects_path = env_check::shorts_projects_file_path();
+                let on_saved = move |snapshot: &crate::shorts::ShortsProject| {
+                    let _ = crate::shorts::upsert_shorts_project_in(&projects_path, snapshot.clone());
+                };
                 let generated = crate::shorts::generate_shorts_videos(
                     &planned,
                     &image_settings,
                     None,
                     &on_vid,
+                    &on_saved,
                 )
                 .await?;
 
