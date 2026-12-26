@@ -39,6 +39,44 @@ fn default_text_color() -> String {
     "#FFFFFF".to_string()
 }
 
+const EMBEDDED_HTML_RENDERER_MJS: &str = include_str!("../../motion-renderer/render-html.mjs");
+
+fn default_bpm() -> u32 {
+    120
+}
+fn default_render_fps() -> u32 {
+    30
+}
+fn default_subframes() -> u32 {
+    1
+}
+fn default_archetype() -> String {
+    "auto".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MotionArchetypeInfo {
+    pub id: String,
+    pub name: String,
+    pub badge: String,
+    pub recommended_aspect: String,
+    pub default_duration: u32,
+    pub default_bpm: u32,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct MotionBeatRow {
+    #[serde(default)]
+    pub time_range: String,
+    #[serde(default)]
+    pub on_screen: String,
+    #[serde(default)]
+    pub motion: String,
+    #[serde(default)]
+    pub purpose: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MotionTemplateInfo {
     pub id: String,
@@ -255,6 +293,32 @@ pub struct MotionProject {
     pub created_at: u64,
     #[serde(default)]
     pub updated_at: u64,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default = "default_archetype")]
+    pub style_archetype: String,
+    #[serde(default = "default_bpm")]
+    pub bpm: u32,
+    #[serde(default)]
+    pub concept: String,
+    #[serde(default)]
+    pub beat_storyboard: Vec<MotionBeatRow>,
+    #[serde(default)]
+    pub html_code: String,
+    #[serde(default)]
+    pub revision_history: Vec<String>,
+    #[serde(default = "default_render_fps")]
+    pub render_fps: u32,
+    #[serde(default = "default_subframes")]
+    pub motion_blur_subframes: u32,
+    #[serde(default)]
+    pub llm_provider: Option<String>,
+    #[serde(default)]
+    pub llm_model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub last_llm_cost_summary: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +348,109 @@ pub struct PlanMotionRequest {
     pub image_model: Option<String>,
     #[serde(default)]
     pub recent_effect_history: Vec<String>,
+    #[serde(default = "default_archetype")]
+    pub style_archetype: String,
+    #[serde(default = "default_bpm")]
+    pub bpm: u32,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub llm_provider: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum MotionLlmTarget {
+    Cli {
+        bin_path: String,
+        model: Option<String>,
+    },
+    Kie {
+        api_key: String,
+        model: String,
+        reasoning_effort: Option<String>,
+    },
+}
+
+impl MotionLlmTarget {
+    pub fn provider_id(&self) -> &'static str {
+        match self {
+            MotionLlmTarget::Cli { .. } => "cli",
+            MotionLlmTarget::Kie { .. } => "kie",
+        }
+    }
+
+    pub fn reasoning_effort(&self) -> Option<String> {
+        match self {
+            MotionLlmTarget::Cli { .. } => None,
+            MotionLlmTarget::Kie { reasoning_effort, .. } => reasoning_effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+                .map(str::to_string),
+        }
+    }
+
+    pub fn model_label(&self) -> String {
+        match self {
+            MotionLlmTarget::Cli { model, .. } => model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("기본 모델")
+                .to_string(),
+            MotionLlmTarget::Kie { model, reasoning_effort, .. } => {
+                if let Some(eff) = reasoning_effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+                {
+                    format!("{} ({})", model, eff)
+                } else {
+                    model.clone()
+                }
+            }
+        }
+    }
+}
+
+async fn run_motion_llm(
+    target: &MotionLlmTarget,
+    prompt: &str,
+    timeout_secs: u64,
+    timeout_msg: &str,
+) -> Result<(String, Option<String>), String> {
+    match target {
+        MotionLlmTarget::Cli { bin_path, model } => {
+            let raw = crate::gemini::run_ai_prompt(
+                bin_path,
+                prompt,
+                model.as_deref(),
+                &std::env::temp_dir(),
+                timeout_secs,
+                timeout_msg,
+                false,
+            )
+            .await?;
+            Ok((raw, None))
+        }
+        MotionLlmTarget::Kie { api_key, model, reasoning_effort } => {
+            let model_info = crate::kie_chat::find_kie_chat_model(model).ok_or_else(|| {
+                format!("KIE_CHAT_ERROR|지원하지 않는 Kie.ai Chat 모델입니다: {}", model)
+            })?;
+            let resp = crate::kie_chat::call_kie_chat_prompt(
+                api_key,
+                model,
+                prompt,
+                reasoning_effort.as_deref(),
+                timeout_secs,
+            )
+            .await?;
+            let summary = crate::kie_chat::format_kie_usage_summary(&resp, &model_info);
+            Ok((resp.text, Some(summary)))
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -291,6 +458,134 @@ struct CliJsonEnvelope {
     response: Option<String>,
     status: Option<String>,
     error: Option<Value>,
+}
+
+pub fn list_motion_archetypes() -> Vec<MotionArchetypeInfo> {
+    vec![
+        MotionArchetypeInfo {
+            id: "auto".to_string(),
+            name: "AI 자동 선택".to_string(),
+            badge: "추천".to_string(),
+            recommended_aspect: "9:16".to_string(),
+            default_duration: 10,
+            default_bpm: 120,
+            description: "주제와 소재를 분석해 Prompt Motion 8대 아키타입 중 가장 완성도 높은 연출을 자동 선택합니다.".to_string(),
+        },
+        MotionArchetypeInfo {
+            id: "single_take_morph".to_string(),
+            name: "싱글테이크 UI 모핑".to_string(),
+            badge: "원테이크".to_string(),
+            recommended_aspect: "1:1".to_string(),
+            default_duration: 10,
+            default_bpm: 120,
+            description: "하나의 도형이 버튼→로더→플레이어→슬라이더→토글→차트로 컷 없이 매끄럽게 변형됩니다.".to_string(),
+        },
+        MotionArchetypeInfo {
+            id: "keynote_product".to_string(),
+            name: "키노트 제품 런칭".to_string(),
+            badge: "브랜드·신제품".to_string(),
+            recommended_aspect: "9:16".to_string(),
+            default_duration: 12,
+            default_bpm: 124,
+            description: "마스크 리빌, 아이리스·플러드 전환, 커서 클릭, 로그 스케일 줌으로 키노트급 런칭 필름을 제작합니다.".to_string(),
+        },
+        MotionArchetypeInfo {
+            id: "kinetic_poster".to_string(),
+            name: "키네틱 스트리트 포스터".to_string(),
+            badge: "타이포".to_string(),
+            recommended_aspect: "9:16".to_string(),
+            default_duration: 10,
+            default_bpm: 120,
+            description: "엄격한 3~4색, 3종 서체 계층, 1/16박 스태거와 글자 마스크 와이프로 강렬한 메시지를 꽂습니다.".to_string(),
+        },
+        MotionArchetypeInfo {
+            id: "editorial_explainer".to_string(),
+            name: "에디토리얼 설명 영상".to_string(),
+            badge: "스토리·설명".to_string(),
+            recommended_aspect: "16:9".to_string(),
+            default_duration: 15,
+            default_bpm: 100,
+            description: "문제→해결→3단계 작동→근거→엔딩 구조로 깔끔한 SVG 도식과 여백 있는 타이포 설명을 만듭니다.".to_string(),
+        },
+        MotionArchetypeInfo {
+            id: "glass_showcase".to_string(),
+            name: "리퀴드 글래스 쇼케이스".to_string(),
+            badge: "감성·사진".to_string(),
+            recommended_aspect: "9:16".to_string(),
+            default_duration: 12,
+            default_bpm: 120,
+            description: "실제 사진 위 프로스트 글래스 UI와 림 라이트, 사진 색상 오라 워시로 세련된 쇼케이스를 만듭니다.".to_string(),
+        },
+        MotionArchetypeInfo {
+            id: "realtime_3d".to_string(),
+            name: "시네마틱 3D 씬".to_string(),
+            badge: "3D·공간".to_string(),
+            recommended_aspect: "16:9".to_string(),
+            default_duration: 12,
+            default_bpm: 100,
+            description: "원근 카메라 달리·크레인 무빙과 부드러운 그림자·깊이감으로 입체적인 공간 연출을 구현합니다.".to_string(),
+        },
+        MotionArchetypeInfo {
+            id: "brand_showreel".to_string(),
+            name: "브랜드 쇼릴".to_string(),
+            badge: "하이라이트".to_string(),
+            recommended_aspect: "16:9".to_string(),
+            default_duration: 15,
+            default_bpm: 120,
+            description: "매 비트마다 타이포→도형→UI→데이터→엔드타이틀이 끊김 없이 변형되고 첫·끝 프레임이 루프됩니다.".to_string(),
+        },
+        MotionArchetypeInfo {
+            id: "social_promo".to_string(),
+            name: "소셜 프로모션·특가".to_string(),
+            badge: "릴스·쇼츠".to_string(),
+            recommended_aspect: "9:16".to_string(),
+            default_duration: 10,
+            default_bpm: 128,
+            description: "모바일 9:16 가독성과 강한 숫자/가격 대비, 비트 싱크 리듬으로 시선을 멈추는 홍보 영상입니다.".to_string(),
+        },
+    ]
+}
+
+fn normalize_archetype(raw: &str) -> String {
+    match raw.trim() {
+        "single_take_morph"
+        | "keynote_product"
+        | "kinetic_poster"
+        | "editorial_explainer"
+        | "glass_showcase"
+        | "realtime_3d"
+        | "brand_showreel"
+        | "social_promo" => raw.trim().to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+pub fn is_html_motion_project(project: &MotionProject) -> bool {
+    project.engine.trim().eq_ignore_ascii_case("html") || !project.html_code.trim().is_empty()
+}
+
+pub fn ensure_window_seek_shim(html: &str) -> String {
+    let s = html.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    if s.contains("window.seek") {
+        return s.to_string();
+    }
+    let shim = "<script>(function(){if(typeof window.seek!=='function'&&typeof seek==='function'){window.seek=seek;}if(typeof window.seek!=='function'){window.seek=function(){};}})();</script>";
+    if let Some(pos) = s.to_ascii_lowercase().rfind("</body>") {
+        format!("{}{}\n{}", &s[..pos], shim, &s[pos..])
+    } else {
+        format!("{}\n{}", s, shim)
+    }
+}
+
+fn aspect_to_dimensions(aspect: &str) -> (u32, u32) {
+    match aspect.trim() {
+        "16:9" => (1920, 1080),
+        "1:1" => (1080, 1080),
+        _ => (1080, 1920),
+    }
 }
 
 pub fn list_motion_templates() -> Vec<MotionTemplateInfo> {
@@ -574,6 +869,22 @@ pub fn sanitize_motion_project(mut project: MotionProject) -> MotionProject {
         project.created_at = now;
     }
     project.updated_at = now;
+    project.style_archetype = normalize_archetype(&project.style_archetype);
+    project.bpm = if project.bpm == 0 {
+        120
+    } else {
+        project.bpm.clamp(60, 180)
+    };
+    project.render_fps = if project.render_fps == 60 { 60 } else { 30 };
+    project.motion_blur_subframes = project.motion_blur_subframes.clamp(1, 4);
+    if !project.html_code.trim().is_empty() || project.engine.trim().eq_ignore_ascii_case("html") {
+        project.engine = "html".to_string();
+        if !project.html_code.trim().is_empty() {
+            project.html_code = ensure_window_seek_shim(&project.html_code);
+        }
+    } else {
+        project.engine = "remotion".to_string();
+    }
     project
 }
 
@@ -1181,6 +1492,19 @@ pub fn parse_motion_plan_json(raw: &str, req: &PlanMotionRequest) -> Result<Moti
         uploads: Vec::new(),
         created_at: now,
         updated_at: now,
+        engine: "remotion".to_string(),
+        style_archetype: "auto".to_string(),
+        bpm: 120,
+        concept: String::new(),
+        beat_storyboard: Vec::new(),
+        html_code: String::new(),
+        revision_history: Vec::new(),
+        render_fps: 30,
+        motion_blur_subframes: 1,
+        llm_provider: None,
+        llm_model: None,
+        reasoning_effort: None,
+        last_llm_cost_summary: String::new(),
     }))
 }
 
@@ -1279,27 +1603,780 @@ pub async fn generate_motion_slot_image(
     Ok(updated)
 }
 
+fn extract_fenced_block(raw: &str, lang: &str) -> Option<String> {
+    let lower = raw.to_ascii_lowercase();
+    let needle = format!("```{}", lang.to_ascii_lowercase());
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find(&needle) {
+        let start = search_from + rel + needle.len();
+        let rest_bytes = raw[start..].as_bytes();
+        // Ensure exact fence language (newline or whitespace right after tag).
+        if let Some(&b) = rest_bytes.first() {
+            if b != b'\n' && b != b'\r' && b != b' ' && b != b'\t' {
+                search_from = start;
+                continue;
+            }
+        }
+        let body_start = raw[start..].find('\n').map(|i| start + i + 1).unwrap_or(start);
+        if let Some(end_rel) = raw[body_start..].find("```") {
+            let candidate = raw[body_start..body_start + end_rel].trim();
+            if !candidate.is_empty() {
+                return Some(candidate.to_string());
+            }
+        }
+        break;
+    }
+    None
+}
+
+fn extract_html_document(raw: &str) -> Option<String> {
+    if let Some(block) = extract_fenced_block(raw, "html") {
+        if block.to_ascii_lowercase().contains("<html") || block.to_ascii_lowercase().contains("window.seek") || block.contains("<body") {
+            return Some(block);
+        }
+    }
+    let lower = raw.to_ascii_lowercase();
+    let start = lower.find("<!doctype html").or_else(|| lower.find("<html"))?;
+    let end = lower.rfind("</html>").map(|p| p + 7).unwrap_or(raw.len());
+    if end > start {
+        Some(raw[start..end].trim().to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_beat_storyboard(v: Option<&Value>) -> Vec<MotionBeatRow> {
+    v.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|row| {
+                    let time_range = row
+                        .get("time_range")
+                        .or_else(|| row.get("time"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let on_screen = row
+                        .get("on_screen")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let motion = row
+                        .get("motion")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let purpose = row
+                        .get("purpose")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if time_range.is_empty() && on_screen.is_empty() && motion.is_empty() {
+                        return None;
+                    }
+                    Some(MotionBeatRow {
+                        time_range,
+                        on_screen,
+                        motion,
+                        purpose,
+                    })
+                })
+                .take(16)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_needed_images(v: Option<&Value>, uploaded: &[String]) -> Vec<MotionImageSlot> {
+    let mut slots: Vec<MotionImageSlot> = v
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .map(|(idx, s)| MotionImageSlot {
+                    id: s
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("IMG_{}", idx + 1)),
+                    label: s
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("필요 이미지")
+                        .trim()
+                        .to_string(),
+                    description: s
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string(),
+                    image_prompt: s
+                        .get("image_prompt")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string(),
+                    assigned_path: None,
+                })
+                .take(4)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for (idx, path) in uploaded
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .enumerate()
+    {
+        if let Some(slot) = slots.get_mut(idx) {
+            slot.assigned_path = Some(path.to_string());
+        } else if slots.len() < 4 {
+            slots.push(MotionImageSlot {
+                id: format!("IMG_{}", idx + 1),
+                label: format!("첨부 이미지 {}", idx + 1),
+                description: "사용자가 첨부한 이미지".to_string(),
+                image_prompt: String::new(),
+                assigned_path: Some(path.to_string()),
+            });
+        }
+    }
+    slots
+}
+
+fn archetype_direction_text(archetype: &str) -> &'static str {
+    match archetype {
+        "single_take_morph" => {
+            "Single-take UI Morph: One hero element never cuts—it physically morphs width, height, radius, and fill across every beat (button -> loader -> pill -> card -> toggle/slider/chart -> brand mark). Dual-spring leading/trailing edges for active pills. Clean light warm-gray (#F5F5F2) or charcoal (#0E0E10) canvas, crisp 1px borders, one accent color."
+        }
+        "keynote_product" => {
+            "Keynote Product Launch: Continuous take with masked vertical typography reveals, iris/flood color transitions (overscaled past all 4 corners, >= 0.3s), clean product cards or imagery, and one intentional log-space camera move per beat. Crisp Inter/Pretendard typography, tight tracking, zero full stops on headlines."
+        }
+        "kinetic_poster" => {
+            "Kinetic Street Poster: Strict 3-4 color poster palette (e.g. obsidian #0A0A0A + 1-2 bold accents + off-white #F5F5F5). Combine Display heavy sans, clean grotesque, and monospace crumbs. Per-glyph 1/16th-note staggers, outgoing-letterform mask wipes, and restrained ±2-3px print misregistration only on peak impact frames."
+        }
+        "editorial_explainer" => {
+            "Editorial Explainer: Structured 5-beat narrative (Problem -> Insight -> 3-Step Visual Diagram -> Proof Metric -> Closing Brand). Clean SVG line-art/path drawing synchronized to progress, generous negative space, restrained cream/ink or dark slate palette, zero visual clutter."
+        }
+        "glass_showcase" => {
+            "Liquid Glass Showcase: Real imagery framed with translucent frosted panels (subtle backdrop blur, bright top rim highlight, soft lift shadow), backed by a slow blurred color wash derived from the palette. Word-by-word masked captions and calm, luxurious pacing."
+        }
+        "realtime_3d" => {
+            "Cinematic 3D Perspective: Pure CSS 3D/SVG extrusion or lightweight Canvas depth scene (avoid heavy external downloads that could stall offline). One continuous film camera move (dolly, tilt, push-in) with soft layered ground shadows and atmospheric depth. Never set opacity/filter directly on preserve-3d elements."
+        }
+        "brand_showreel" => {
+            "Brand Showreel: 120 BPM showcase linking 4-5 distinct techniques seamlessly out of one shared motif (kinetic type -> geometric morph -> UI/data moment -> hero visual -> end lockup). Frame at t=duration matches t=0 for a clean loop."
+        }
+        "social_promo" => {
+            "Social Promo (Mobile-first 9:16): High-contrast hero message and number/offer hierarchy, crisp >= 40px display type on 1080px width, one clear focal point per beat, crisp beat-locked cuts or morphs, clear closing CTA with comfortable breathing room."
+        }
+        _ => {
+            "Auto-select the single strongest Prompt Motion archetype (single_take_morph, keynote_product, kinetic_poster, editorial_explainer, glass_showcase, realtime_3d, brand_showreel, or social_promo) that best elevates the user's subject and mood. Do NOT mix random unrelated clichés."
+        }
+    }
+}
+
+pub fn build_prompt_motion_generate_prompt(req: &PlanMotionRequest) -> String {
+    let ratio = normalize_aspect(&req.aspect_ratio);
+    let (w, h) = aspect_to_dimensions(&ratio);
+    let dur = req.duration_sec.clamp(4, 30);
+    let bpm = if req.bpm == 0 { 120 } else { req.bpm.clamp(60, 180) };
+    let beat_sec = 60.0 / (bpm as f64);
+    let archetype = normalize_archetype(&req.style_archetype);
+    let uploaded_cnt = req.uploaded_image_paths.len();
+    let has_audio = req
+        .audio_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
+
+    let mut prompt = format!(
+        "당신은 세계 최고 수준의 모션 디자이너이자 크리에이티브 코더입니다.\n\
+         prompt-motion.com의 검증된 단일 HTML 결정론적 모션그래픽 방식으로, 아래 주제를 위한 **완성도 높은 자체 실행 HTML 모션그래픽**을 설계·구현하세요.\n\n\
+         <direction>\n\
+         - Selected archetype: `{archetype}`\n\
+         - Archetype craft guide: {arch_guide}\n\
+         - Visual discipline: 최대 3색 + 흑/백 팔레트(주제에 어울리는 세련된 컬러), 1~2개 서체 계층(한글: Pretendard + Apple SD Gothic Neo, 영문 디스플레이/숫자: Inter/Instrument Serif/Archivo Black 중 조화롭게 선택, Google Fonts CDN 링크 가능하되 오프라인 fallback 필수).\n\
+         - Typography: 한글 `word-break: keep-all`, 1080px 기준 본문 최소 30px / 헤드라인 64~130px+, 헤드라인 끝 마침표 금지, 겹침·잘림 없는 넉넉한 여백(좌우 안전 여백 7%).\n\
+         - **Banned (Anti-AI-Slop — 반드시 금지)**: particle bursts, neon glows, lens flares, shockwave rings, RGB split, random camera shake, corner HUD/timecode/frame text, bouncy cartoon easing, generic crossfades/blur-ins, holds longer than 0.6s (엔딩 제외), stock template cards, unseeded `Math.random()`.\n\
+         - Every transition must transform out of an element already on screen (shared motif, masked wipe, morph, scale flood).\n\
+         </direction>\n\n\
+         <structure>\n\
+         - Resolution: exact `{w}x{h}` (`{ratio}`)\n\
+         - Duration: `{dur}` seconds · Tempo: `{bpm}` BPM (1 beat = `{beat_sec:.3}`s)\n\
+         - Something intentional happens on every major beat; keep 1 clear focal point per beat.\n\
+         - Opening hook grabs attention in the first 0.5s. Closing brand/CTA card settles cleanly with enough readability time (0.8~1.5s).\n\
+         - Image placeholders: 이미지가 필요한 `<img>` 태그의 `src`는 정확히 `{{{{IMG_1}}}}`, `{{{{IMG_2}}}}` 형식(최대 3개)으로 작성하세요. 사용자가 첨부한 이미지 수: {uploaded_cnt}장. 첨부 이미지가 0장이라도 깨진 아이콘이 없도록 배경 그라데이션·타이포·기하 도형만으로 완성도 높게 설계하세요.\n\
+         </structure>\n\n\
+         <build>\n\
+         1. Complete, self-contained HTML file (`<!DOCTYPE html>...</html>`), sized strictly to `{w}px × {h}px`, `margin:0; overflow:hidden`.\n\
+         2. **CRITICAL — Deterministic `window.seek(t)`**:\n\
+            - Expose `window.seek = function(t) {{ ... }}` (pure function of absolute time `t` in seconds, `0 <= t <= {dur}`).\n\
+            - **NO** CSS `@keyframes`, **NO** CSS `transition`, **NO** `setInterval`, **NO** `setTimeout`, **NO** frame-accumulated state, **NO** `Math.random()` (use seeded PRNG like `mulberry32`).\n\
+            - Call `window.seek(0)` once on load so the initial frame renders immediately.\n\
+            - Do NOT run an infinite `requestAnimationFrame` loop inside the HTML (the host iframe and headless renderer drive `window.seek(t)` directly).\n\
+         3. Use closed-form damped spring step-response math (`spring(dt, stiffness, damping)`) and log-space camera zoom (`Math.exp(lerp(Math.log(z0), Math.log(z1), p))`).\n\
+         4. {audio_rule}\n\
+         </build>\n\n\
+         <gotchas>\n\
+         - Do NOT put `will-change: transform` on scaled text (renders blurry in Chromium).\n\
+         - Do NOT use `backdrop-filter: url(#svgFilter)` (Chromium displacement bug).\n\
+         - Do NOT put `opacity < 1` or `filter` directly on a `preserve-3d` container.\n\
+         - Flood transitions must overscale past all four corners and last >= 0.3s.\n\
+         - Ensure every DOM element's style is fully reset/computed inside `window.seek(t)` so scrubbing backward works identically to forward playback.\n\
+         </gotchas>\n\n\
+         [입력 정보]\n\
+         - 주제 / 프롬프트: {topic}\n",
+        archetype = archetype,
+        arch_guide = archetype_direction_text(&archetype),
+        w = w,
+        h = h,
+        ratio = ratio,
+        dur = dur,
+        bpm = bpm,
+        beat_sec = beat_sec,
+        uploaded_cnt = uploaded_cnt,
+        audio_rule = if has_audio {
+            "사용자가 배경음을 첨부했습니다. `window.renderAudioWav`는 작성하지 않아도 됩니다. 비트 간격에 맞춰 모션 타이밍을 설계하세요."
+        } else {
+            "Optional bonus: `window.renderAudioWav = async function(durationSec) { ... }`를 `OfflineAudioContext`(mono/stereo 44100Hz)로 구현해 비트에 맞춘 절제된 킥·펄스·전환 히트를 base64 WAV 데이터 URL(`data:audio/wav;base64,...`)로 반환하면 렌더링 시 자동으로 사운드트랙이 믹싱됩니다."
+        },
+        topic = req.topic.trim(),
+    );
+
+    if !req.recent_effect_history.is_empty() {
+        prompt.push_str(&format!(
+            "- **최근 사용 이력 (중복 회피)**: {} — 이전 작품과 다른 팔레트, 다른 모션 아이디어, 다른 레이아웃으로 설계하세요.\n",
+            req.recent_effect_history.join(", ")
+        ));
+    }
+    if let Some(inst) = req.instructions.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        prompt.push_str(&format!("- 추가 지시: {}\n", inst));
+    }
+    if let Some(biz) = req.business_context.as_ref() {
+        prompt.push_str(&format!(
+            "\n[연동 업체정보]\n- 상호: {}\n- 업종: {}\n- 소개: {}\n",
+            biz.name.trim(),
+            biz.category.trim(),
+            biz.description.trim().chars().take(400).collect::<String>()
+        ));
+    }
+
+    prompt.push_str(&format!(
+        "\n<output>\n\
+         반드시 아래 **두 개의 코드펜스 블록**만 순서대로 출력하세요 (JSON 문자열 안에 HTML을 이스케이프하지 마세요!):\n\
+         1) 메타데이터 ```` ```json ```` 블록:\n\
+         ```json\n\
+         {{\n\
+           \"title\": \"프로젝트 이름\",\n\
+           \"concept\": \"한 줄 연출 콘셉트\",\n\
+           \"style_archetype\": \"{archetype}\",\n\
+           \"ai_rationale\": \"이 팔레트·모션 언어·비트 구조를 선택한 이유\",\n\
+           \"bpm\": {bpm},\n\
+           \"headline\": \"대표 헤드라인\",\n\
+           \"subheadline\": \"보조 문구\",\n\
+           \"brand_name\": \"브랜드명\",\n\
+           \"primary_color\": \"#0E0E10\",\n\
+           \"secondary_color\": \"#18181B\",\n\
+           \"accent_color\": \"#FF5A1F\",\n\
+           \"text_color\": \"#F5F5F2\",\n\
+           \"caption\": \"SNS 업로드용 짧은 캡션\",\n\
+           \"hashtags\": [\"태그1\", \"태그2\", \"태그3\"],\n\
+           \"needed_images\": [\n\
+             {{\"id\": \"IMG_1\", \"label\": \"대표 비주얼\", \"description\": \"어떤 사진이 어울리는지 한국어 설명\", \"image_prompt\": \"High-end editorial studio photo, clean composition, no text, no watermark\"}}\n\
+           ],\n\
+           \"beat_storyboard\": [\n\
+             {{\"time_range\": \"0.0-{beat_sec:.1}s\", \"on_screen\": \"화면 요소\", \"motion\": \"구체적 움직임\", \"purpose\": \"역할\"}}\n\
+           ]\n\
+         }}\n\
+         ```\n\
+         2) 실행 가능한 전체 HTML ```` ```html ```` 블록:\n\
+         ```html\n\
+         <!DOCTYPE html>\n\
+         <html lang=\"ko\">...</html>\n\
+         ```\n\
+         </output>",
+        archetype = archetype,
+        bpm = bpm,
+        beat_sec = beat_sec,
+    ));
+    prompt
+}
+
+pub fn build_prompt_motion_refine_prompt(project: &MotionProject, feedback: &str) -> String {
+    let (w, h) = aspect_to_dimensions(&project.aspect_ratio);
+    let dur = project.duration_sec.clamp(4, 30);
+    let bpm = if project.bpm == 0 { 120 } else { project.bpm.clamp(60, 180) };
+    let beat_summary = project
+        .beat_storyboard
+        .iter()
+        .map(|b| format!("- {} | {} | {}", b.time_range, b.on_screen, b.motion))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let slots_summary = project
+        .needed_images
+        .iter()
+        .map(|s| format!("- {{{{{}}}}} ({})", s.id, s.label))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    format!(
+        "당신은 Prompt Motion 방식의 시니어 모션 디자이너입니다.\n\
+         아래는 현재 완성된 `{w}x{h}` · `{dur}초` · `{bpm} BPM` HTML 모션그래픽입니다.\n\
+         사용자의 **수정 요청**을 외과적으로 정확하게 반영하세요. 잘 작동하는 구조와 리듬은 보존하고, 요청된 부분과 관련 결함만 개선하세요.\n\n\
+         [현재 콘셉트]\n{concept}\n\n\
+         [현재 비트 스토리보드]\n{beats}\n\n\
+         [이미지 플레이스홀더 (유지 필수)]\n{slots}\n\n\
+         [사용자 수정 요청]\n{feedback}\n\n\
+         [절대 준수 규칙]\n\
+         - 해상도 `{w}x{h}`, 길이 `{dur}초`, `window.seek(t)` 순수 시간 함수 계약 유지.\n\
+         - CSS `@keyframes` / `transition` / `setInterval` / `setTimeout` / `Math.random()` / 무한 `rAF` 루프 금지.\n\
+         - `{{{{IMG_n}}}}` 플레이스홀더와 기존 `window.renderAudioWav`가 있으면 유지.\n\
+         - Anti-AI-Slop 금지 목록 준수(과한 네온/파티클 폭발/모서리 HUD 텍스트/겹치는 텍스트 금지).\n\n\
+         [현재 HTML 코드]\n```html\n{html}\n```\n\n\
+         반드시 아래 두 개의 코드펜스 블록으로만 응답하세요:\n\
+         1) ```` ```json ```` (변경 요약 `ai_rationale`, 유지 또는 갱신된 `concept`, `beat_storyboard`, 선택적으로 `primary_color`/`accent_color`/`headline`)\n\
+         2) ```` ```html ```` (수정 완료된 전체 `<!DOCTYPE html>...</html>` 문서)",
+        w = w,
+        h = h,
+        dur = dur,
+        bpm = bpm,
+        concept = project.concept.trim(),
+        beats = if beat_summary.is_empty() { "(없음)" } else { &beat_summary },
+        slots = if slots_summary.is_empty() { "(없음)" } else { &slots_summary },
+        feedback = feedback.trim(),
+        html = project.html_code.trim(),
+    )
+}
+
+pub fn parse_prompt_motion_response(
+    raw: &str,
+    req: &PlanMotionRequest,
+) -> Result<MotionProject, String> {
+    let inner = unwrap_cli_json_response(raw)?;
+    let meta_json_text = extract_fenced_block(&inner, "json")
+        .or_else(|| extract_json_block(&inner))
+        .unwrap_or_default();
+    let val: Value = if !meta_json_text.is_empty() {
+        serde_json::from_str(&meta_json_text).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+
+    let html_raw = extract_html_document(&inner)
+        .or_else(|| {
+            val.get("html_code")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .ok_or_else(|| {
+            format!(
+                "PARSE_ERROR|AI 응답에서 실행 가능한 HTML 모션그래픽 코드를 찾지 못했습니다.|{}",
+                inner.chars().take(280).collect::<String>()
+            )
+        })?;
+    let html_code = ensure_window_seek_shim(&html_raw);
+
+    let str_field = |k: &str, fallback: &str| -> String {
+        val.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback)
+            .to_string()
+    };
+
+    let default_brand = req
+        .business_context
+        .as_ref()
+        .map(|b| b.name.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("MY BRAND");
+    let needed_images = parse_needed_images(val.get("needed_images"), &req.uploaded_image_paths);
+    let beat_storyboard = parse_beat_storyboard(val.get("beat_storyboard"));
+    let hashtags = parse_str_vec(val.get("hashtags"));
+    let bpm = val
+        .get("bpm")
+        .and_then(Value::as_u64)
+        .map(|n| n as u32)
+        .unwrap_or(if req.bpm == 0 { 120 } else { req.bpm })
+        .clamp(60, 180);
+    let style_archetype = {
+        let from_ai = normalize_archetype(&str_field("style_archetype", &req.style_archetype));
+        if from_ai == "auto" {
+            normalize_archetype(&req.style_archetype)
+        } else {
+            from_ai
+        }
+    };
+    let headline = str_field("headline", &req.topic.chars().take(20).collect::<String>());
+    let now = now_epoch_ms();
+
+    Ok(sanitize_motion_project(MotionProject {
+        id: format!("motion_{}", now),
+        title: str_field("title", &headline),
+        topic: req.topic.trim().to_string(),
+        template_id: "hero_reveal".to_string(),
+        aspect_ratio: req.aspect_ratio.clone(),
+        duration_sec: req.duration_sec.clamp(4, 30),
+        fps: 30,
+        business_id: req.business_id.clone(),
+        headline,
+        subheadline: str_field("subheadline", ""),
+        eyebrow: str_field("eyebrow", "PROMPT MOTION"),
+        cta_text: str_field("cta_text", ""),
+        brand_name: str_field("brand_name", default_brand),
+        disclaimer: str_field("disclaimer", ""),
+        primary_color: str_field("primary_color", "#0E0E10"),
+        secondary_color: str_field("secondary_color", "#18181B"),
+        accent_color: str_field("accent_color", "#FF5A1F"),
+        text_color: str_field("text_color", "#F5F5F2"),
+        hero_image_path: needed_images
+            .iter()
+            .find_map(|s| s.assigned_path.clone())
+            .or_else(|| req.uploaded_image_paths.first().cloned()),
+        audio_path: req.audio_path.clone(),
+        audio_volume: 1.0,
+        ai_rationale: str_field("ai_rationale", "Prompt Motion 단일 HTML 엔진으로 설계했습니다."),
+        image_provider: req.image_provider.clone(),
+        image_model: req.image_model.clone(),
+        needed_images,
+        scenes: Vec::new(),
+        bg_fx: "auto".to_string(),
+        overlay_fx: Vec::new(),
+        text_anim: "spring_up".to_string(),
+        camera_motion: "none".to_string(),
+        stat_value: String::new(),
+        stat_label: String::new(),
+        beat_words: Vec::new(),
+        callouts: Vec::new(),
+        original_price: String::new(),
+        sale_price: String::new(),
+        discount_badge: String::new(),
+        marquee_text: String::new(),
+        items: Vec::new(),
+        rendered_video_path: None,
+        caption: str_field("caption", ""),
+        hashtags,
+        uploads: Vec::new(),
+        created_at: now,
+        updated_at: now,
+        engine: "html".to_string(),
+        style_archetype,
+        bpm,
+        concept: str_field("concept", ""),
+        beat_storyboard,
+        html_code,
+        revision_history: Vec::new(),
+        render_fps: 30,
+        motion_blur_subframes: 1,
+        llm_provider: None,
+        llm_model: None,
+        reasoning_effort: None,
+        last_llm_cost_summary: String::new(),
+    }))
+}
+
+pub fn parse_prompt_motion_refine_response(
+    raw: &str,
+    project: &MotionProject,
+    feedback: &str,
+) -> Result<MotionProject, String> {
+    let inner = unwrap_cli_json_response(raw)?;
+    let meta_json_text = extract_fenced_block(&inner, "json")
+        .or_else(|| extract_json_block(&inner))
+        .unwrap_or_default();
+    let val: Value = if !meta_json_text.is_empty() {
+        serde_json::from_str(&meta_json_text).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    let html_raw = extract_html_document(&inner)
+        .or_else(|| {
+            val.get("html_code")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .ok_or_else(|| {
+            format!(
+                "PARSE_ERROR|수정된 HTML 모션그래픽 코드를 찾지 못했습니다.|{}",
+                inner.chars().take(280).collect::<String>()
+            )
+        })?;
+
+    let mut updated = project.clone();
+    updated.engine = "html".to_string();
+    updated.html_code = ensure_window_seek_shim(&html_raw);
+    updated.rendered_video_path = None;
+    if let Some(c) = val.get("concept").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        updated.concept = c.to_string();
+    }
+    if let Some(r) = val.get("ai_rationale").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        updated.ai_rationale = r.to_string();
+    }
+    if let Some(h) = val.get("headline").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        updated.headline = h.to_string();
+    }
+    if let Some(p) = val.get("primary_color").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        updated.primary_color = p.to_string();
+    }
+    if let Some(a) = val.get("accent_color").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        updated.accent_color = a.to_string();
+    }
+    let beats = parse_beat_storyboard(val.get("beat_storyboard"));
+    if !beats.is_empty() {
+        updated.beat_storyboard = beats;
+    }
+    let clean_fb = feedback.trim();
+    if !clean_fb.is_empty() {
+        updated.revision_history.push(clean_fb.to_string());
+        if updated.revision_history.len() > 12 {
+            let drain = updated.revision_history.len() - 12;
+            updated.revision_history.drain(0..drain);
+        }
+    }
+    updated.updated_at = now_epoch_ms();
+    Ok(sanitize_motion_project(updated))
+}
+
+pub async fn refine_motion_project(
+    target: &MotionLlmTarget,
+    project: &MotionProject,
+    feedback: &str,
+    on_progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<MotionProject, String> {
+    if project.html_code.trim().is_empty() {
+        return Err("INVALID_INPUT|수정할 HTML 모션그래픽 코드가 없습니다.".to_string());
+    }
+    if feedback.trim().is_empty() {
+        return Err("INVALID_INPUT|수정 요청 내용을 입력해 주세요.".to_string());
+    }
+    on_progress(&format!(
+        "{} 모델로 수정 요청을 반영해 HTML 모션그래픽을 개선 중...",
+        target.model_label()
+    ));
+    let prompt = build_prompt_motion_refine_prompt(project, feedback);
+    let (raw, cost_summary) = run_motion_llm(
+        target,
+        &prompt,
+        240,
+        "TIMEOUT|AI 모션 수정 응답 시간이 초과되었습니다 (240초).",
+    )
+    .await?;
+    let mut refined = parse_prompt_motion_refine_response(&raw, project, feedback)?;
+    refined.llm_provider = Some(target.provider_id().to_string());
+    refined.llm_model = Some(target.model_label());
+    refined.reasoning_effort = target.reasoning_effort();
+    refined.last_llm_cost_summary = cost_summary.unwrap_or_default();
+    Ok(refined)
+}
+
+fn locate_or_extract_html_renderer() -> Result<PathBuf, String> {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if let Some(root) = manifest.parent() {
+        let dev = root.join("motion-renderer").join("render-html.mjs");
+        if dev.is_file() {
+            return Ok(dev);
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let c = cwd.join("motion-renderer").join("render-html.mjs");
+        if c.is_file() {
+            return Ok(c);
+        }
+    }
+    let dir = env_check::app_data_dir().join("motion-renderer");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("HTML 모션 렌더러 폴더 생성 실패: {}", e))?;
+    let target = dir.join("render-html.mjs");
+    let needs_write = std::fs::read_to_string(&target)
+        .map(|s| s != EMBEDDED_HTML_RENDERER_MJS)
+        .unwrap_or(true);
+    if needs_write {
+        std::fs::write(&target, EMBEDDED_HTML_RENDERER_MJS)
+            .map_err(|e| format!("HTML 모션 렌더러 저장 실패: {}", e))?;
+    }
+    Ok(target)
+}
+
+async fn render_html_motion_project(
+    updated: &mut MotionProject,
+    chrome_path: Option<&str>,
+    on_progress: &(dyn Fn(&str) + Send + Sync),
+) -> Result<(), String> {
+    let node_bin = ensure_node_bin(on_progress).await?;
+    let render_script = locate_or_extract_html_renderer()?;
+    let ffmpeg_opt = crate::shorts::find_ffmpeg_bin();
+
+    let project_dir = env_check::motion_videos_dir()
+        .join(crate::business::sanitize_business_id(&updated.id));
+    std::fs::create_dir_all(&project_dir)
+        .map_err(|e| format!("모션그래픽 출력 폴더 생성 실패: {}", e))?;
+
+    let stamp = now_epoch_ms();
+    let out_file: PathBuf = project_dir.join(format!("pm_{}_{}.mp4", updated.style_archetype, stamp));
+    let spec_file = project_dir.join(format!("html_spec_{}.json", stamp));
+    let (width, height) = aspect_to_dimensions(&updated.aspect_ratio);
+
+    let mut assets: Vec<Value> = Vec::new();
+    for (idx, slot) in updated.needed_images.iter().enumerate() {
+        if let Some(p) = slot.assigned_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            assets.push(json!({
+                "slot": if slot.id.trim().is_empty() { format!("IMG_{}", idx + 1) } else { slot.id.clone() },
+                "path": p,
+            }));
+        }
+    }
+    if assets.is_empty() {
+        if let Some(hp) = updated.hero_image_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            assets.push(json!({ "slot": "IMG_1", "path": hp }));
+        }
+    }
+
+    let spec = json!({
+        "htmlCode": ensure_window_seek_shim(&updated.html_code),
+        "width": width,
+        "height": height,
+        "durationSec": updated.duration_sec.clamp(3, 30),
+        "fps": if updated.render_fps == 60 { 60 } else { 30 },
+        "motionBlurSubframes": updated.motion_blur_subframes.clamp(1, 4),
+        "assets": assets,
+        "audioPath": updated.audio_path.clone().unwrap_or_default(),
+        "audioVolume": updated.audio_volume,
+    });
+    let spec_bytes = serde_json::to_vec_pretty(&spec)
+        .map_err(|e| format!("HTML 모션 스펙 직렬화 실패: {}", e))?;
+    std::fs::write(&spec_file, spec_bytes)
+        .map_err(|e| format!("HTML 모션 스펙 저장 실패: {}", e))?;
+
+    on_progress("Prompt Motion HTML 렌더러(Chrome CDP + FFmpeg) 시작 중...");
+
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut cmd = tokio::process::Command::new(&node_bin);
+    cmd.arg(&render_script)
+        .arg("--spec")
+        .arg(&spec_file)
+        .arg("--out")
+        .arg(&out_file)
+        .env("PATH", env_check::augmented_path_for_bin(Some(&node_bin)))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    if let Some(cp) = chrome_path.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.arg("--chrome").arg(cp);
+    }
+    if let Some(ff) = ffmpeg_opt.as_ref() {
+        cmd.arg("--ffmpeg").arg(ff);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("HTML 모션 렌더러 실행 실패: {}", e))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let stderr_handle = tokio::spawn(async move {
+        let mut s = String::new();
+        if let Some(se) = stderr {
+            let mut reader = BufReader::new(se).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                if s.len() < 4000 {
+                    s.push_str(&line);
+                    s.push('\n');
+                }
+            }
+        }
+        s
+    });
+
+    if let Some(so) = stdout {
+        let mut reader = BufReader::new(so).lines();
+        while let Ok(Some(line)) = reader.next_line().await {
+            if let Some(rest) = line.strip_prefix("PROGRESS:") {
+                let msg = rest.split_once(':').map(|(_, m)| m).unwrap_or(rest);
+                on_progress(msg.trim());
+            }
+        }
+    }
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("HTML 모션 렌더러 대기 실패: {}", e))?;
+    let stderr_buf = stderr_handle.await.unwrap_or_default();
+    let _ = std::fs::remove_file(&spec_file);
+
+    if !status.success() || !out_file.is_file() {
+        return Err(format!(
+            "HTML_MOTION_ERROR|HTML 모션그래픽 렌더링에 실패했습니다.|{}",
+            stderr_buf.trim().chars().take(600).collect::<String>()
+        ));
+    }
+
+    updated.rendered_video_path = Some(out_file.to_string_lossy().to_string());
+    updated.updated_at = now_epoch_ms();
+    Ok(())
+}
+
 pub async fn plan_motion_project(
-    agy_path: &str,
+    target: &MotionLlmTarget,
     req: &PlanMotionRequest,
     on_progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<MotionProject, String> {
     if req.topic.trim().is_empty() {
         return Err("INVALID_INPUT|모션그래픽 주제를 입력해 주세요.".to_string());
     }
-    on_progress("AI가 프롬프트를 분석해 모션그래픽 효과 조합을 설계하는 중...");
-    let prompt = build_motion_plan_prompt(req);
-    let raw = crate::gemini::run_ai_prompt(
-        agy_path,
+    if req.engine.trim().eq_ignore_ascii_case("remotion") {
+        on_progress(&format!(
+            "{} 모델로 Remotion 효과 조합을 설계하는 중...",
+            target.model_label()
+        ));
+        let prompt = build_motion_plan_prompt(req);
+        let (raw, cost_summary) = run_motion_llm(
+            target,
+            &prompt,
+            140,
+            "TIMEOUT|AI 모션 기획 응답 시간이 초과되었습니다 (140초).",
+        )
+        .await?;
+        let mut proj = parse_motion_plan_json(&raw, req)?;
+        proj.llm_provider = Some(target.provider_id().to_string());
+        proj.llm_model = Some(target.model_label());
+        proj.reasoning_effort = target.reasoning_effort();
+        proj.last_llm_cost_summary = cost_summary.unwrap_or_default();
+        return Ok(proj);
+    }
+    on_progress(&format!(
+        "{} 모델로 Prompt Motion HTML 모션그래픽을 생성하는 중...",
+        target.model_label()
+    ));
+    let prompt = build_prompt_motion_generate_prompt(req);
+    let (raw, cost_summary) = run_motion_llm(
+        target,
         &prompt,
-        req.text_model.as_deref(),
-        &std::env::temp_dir(),
-        140,
-        "TIMEOUT|AI 모션 기획 응답 시간이 초과되었습니다 (140초).",
-        false,
+        240,
+        "TIMEOUT|AI 모션그래픽 생성 시간이 초과되었습니다 (240초).",
     )
     .await?;
-    parse_motion_plan_json(&raw, req)
+    let mut proj = parse_prompt_motion_response(&raw, req)?;
+    proj.llm_provider = Some(target.provider_id().to_string());
+    proj.llm_model = Some(target.model_label());
+    proj.reasoning_effort = target.reasoning_effort();
+    proj.last_llm_cost_summary = cost_summary.unwrap_or_default();
+    Ok(proj)
 }
 
 pub async fn render_motion_project(
@@ -1308,6 +2385,10 @@ pub async fn render_motion_project(
     on_progress: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<MotionProject, String> {
     let mut updated = sanitize_motion_project(project.clone());
+    if is_html_motion_project(&updated) {
+        render_html_motion_project(&mut updated, chrome_path, on_progress).await?;
+        return Ok(updated);
+    }
     let node_bin = ensure_node_bin(on_progress).await?;
     let (render_script, work_root) = ensure_remotion_runtime(&node_bin, on_progress).await?;
 
@@ -1508,15 +2589,17 @@ pub async fn render_motion_project(
 pub fn read_remotion_guide() -> Result<(String, String), String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(root) = manifest.parent() {
-        candidates.push(root.join("docs").join("remotion-motion-guide.md"));
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("docs").join("remotion-motion-guide.md"));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        for anc in exe.ancestors().take(6) {
-            candidates.push(anc.join("docs").join("remotion-motion-guide.md"));
+    for doc_name in ["prompt-motion-playbook.md", "remotion-motion-guide.md"] {
+        if let Some(root) = manifest.parent() {
+            candidates.push(root.join("docs").join(doc_name));
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("docs").join(doc_name));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            for anc in exe.ancestors().take(6) {
+                candidates.push(anc.join("docs").join(doc_name));
+            }
         }
     }
     for c in candidates {
@@ -1526,7 +2609,7 @@ pub fn read_remotion_guide() -> Result<(String, String), String> {
             return Ok((c.to_string_lossy().to_string(), content));
         }
     }
-    Err("docs/remotion-motion-guide.md 파일을 찾을 수 없습니다.".to_string())
+    Err("docs/prompt-motion-playbook.md 파일을 찾을 수 없습니다.".to_string())
 }
 
 pub fn format_motion_caption_with_hashtags(project: &MotionProject) -> String {
@@ -1649,6 +2732,11 @@ mod tests {
             image_provider: Some("kie".to_string()),
             image_model: None,
             recent_effect_history: vec!["shorts_beat".to_string()],
+            style_archetype: "auto".to_string(),
+            bpm: 120,
+            engine: "remotion".to_string(),
+            llm_provider: None,
+            reasoning_effort: None,
         };
         let raw = r##"{"status":"SUCCESS","response":"{\"title\":\"말차라떼 쇼츠\",\"ai_rationale\":\"비트로 시선을 잡고 히어로 등장과 콜아웃으로 마무리\",\"headline\":\"진한 말차 한 잔\",\"accent_color\":\"#22C55E\",\"bg_fx\":\"aurora_mesh\",\"overlay_fx\":[\"sparkles\",\"light_leak\",\"film_grain\",\"invalid_fx\"],\"needed_images\":[{\"id\":\"img_1\",\"label\":\"말차라떼 컵\",\"description\":\"깔끔한 배경의 말차라떼 사진\",\"image_prompt\":\"matcha latte studio photo\"}],\"scenes\":[{\"id\":\"sc_1\",\"effect_type\":\"split_showcase\",\"duration_sec\":3,\"transition\":\"fade\",\"bg_fx\":\"liquid_blobs\",\"overlay_fx\":[\"light_leak\",\"film_grain\"],\"text_anim\":\"mask_reveal\",\"camera_motion\":\"push_in\",\"headline\":\"진한 말차\",\"image_slot_id\":\"img_1\",\"beat_words\":[\"진함\",\"부드러움\",\"성수\"]},{\"id\":\"sc_2\",\"effect_type\":\"stat_counter\",\"duration_sec\":5,\"transition\":\"iris_open\",\"stat_value\":\"98%\",\"stat_label\":\"재구매율\",\"headline\":\"오늘 만나보세요\",\"image_slot_id\":\"img_1\"}]}"}"##;
         let proj = parse_motion_plan_json(raw, &req).unwrap();
@@ -1687,6 +2775,11 @@ mod tests {
             image_provider: None,
             image_model: None,
             recent_effect_history: vec!["shorts_beat".to_string(), "#1E293B".to_string()],
+            style_archetype: "auto".to_string(),
+            bpm: 120,
+            engine: "remotion".to_string(),
+            llm_provider: None,
+            reasoning_effort: None,
         };
         let prompt = build_motion_plan_prompt(&req);
         assert!(prompt.contains("polaroid_collage"));
@@ -1760,6 +2853,19 @@ mod tests {
             uploads: Vec::new(),
             created_at: 0,
             updated_at: 0,
+            engine: "remotion".to_string(),
+            style_archetype: "auto".to_string(),
+            bpm: 120,
+            concept: String::new(),
+            beat_storyboard: Vec::new(),
+            html_code: String::new(),
+            revision_history: Vec::new(),
+            render_fps: 30,
+            motion_blur_subframes: 1,
+            llm_provider: None,
+            llm_model: None,
+            reasoning_effort: None,
+            last_llm_cost_summary: String::new(),
         });
         let saved = upsert_motion_project_in(&file, p).unwrap();
         let loaded = load_motion_projects_from(&file).unwrap();
@@ -1773,8 +2879,124 @@ mod tests {
     #[test]
     fn read_remotion_guide_finds_markdown_doc() {
         let (path, content) = read_remotion_guide().unwrap();
-        assert!(path.ends_with("docs/remotion-motion-guide.md"));
-        assert!(content.contains("44개 예제"));
-        assert!(content.contains("#51"));
+        assert!(path.ends_with("docs/prompt-motion-playbook.md"));
+        assert!(content.contains("window.seek(t)"));
+        assert!(content.contains("Anti-AI-Slop"));
+    }
+
+    #[test]
+    fn list_motion_archetypes_contains_auto_and_eight_styles() {
+        let list = list_motion_archetypes();
+        assert_eq!(list.len(), 9);
+        for id in [
+            "auto",
+            "single_take_morph",
+            "keynote_product",
+            "kinetic_poster",
+            "editorial_explainer",
+            "glass_showcase",
+            "realtime_3d",
+            "brand_showreel",
+            "social_promo",
+        ] {
+            assert!(list.iter().any(|a| a.id == id), "missing archetype {}", id);
+        }
+    }
+
+    #[test]
+    fn build_prompt_motion_generate_prompt_contains_xml_tags_and_banned_list() {
+        let req = PlanMotionRequest {
+            topic: "미니멀 커피 브랜드 런칭".to_string(),
+            template_id: "".to_string(),
+            aspect_ratio: "9:16".to_string(),
+            duration_sec: 10,
+            business_id: None,
+            business_context: None,
+            instructions: None,
+            text_model: None,
+            uploaded_image_paths: vec![],
+            audio_path: None,
+            image_provider: None,
+            image_model: None,
+            recent_effect_history: vec!["#FF0000".to_string()],
+            style_archetype: "kinetic_poster".to_string(),
+            bpm: 124,
+            engine: "html".to_string(),
+            llm_provider: None,
+            reasoning_effort: None,
+        };
+        let prompt = build_prompt_motion_generate_prompt(&req);
+        assert!(prompt.contains("<direction>"));
+        assert!(prompt.contains("<structure>"));
+        assert!(prompt.contains("<build>"));
+        assert!(prompt.contains("<gotchas>"));
+        assert!(prompt.contains("window.seek"));
+        assert!(prompt.contains("particle bursts"));
+        assert!(prompt.contains("1080x1920"));
+        assert!(prompt.contains("124"));
+        assert!(prompt.contains("kinetic_poster"));
+    }
+
+    #[test]
+    fn ensure_window_seek_shim_wraps_bare_seek_function() {
+        let bare = "<!DOCTYPE html><html><body><script>function seek(t){}</script></body></html>";
+        let shimmed = ensure_window_seek_shim(bare);
+        assert!(shimmed.contains("window.seek=seek"));
+
+        let already = "<!DOCTYPE html><html><body><script>window.seek = (t) => {};</script></body></html>";
+        assert_eq!(ensure_window_seek_shim(already), already);
+    }
+
+    #[test]
+    fn parse_prompt_motion_response_extracts_json_and_html_blocks() {
+        let req = PlanMotionRequest {
+            topic: "말차라떼 신메뉴".to_string(),
+            template_id: "".to_string(),
+            aspect_ratio: "9:16".to_string(),
+            duration_sec: 10,
+            business_id: None,
+            business_context: None,
+            instructions: None,
+            text_model: None,
+            uploaded_image_paths: vec!["/tmp/matcha.jpg".to_string()],
+            audio_path: None,
+            image_provider: None,
+            image_model: None,
+            recent_effect_history: vec![],
+            style_archetype: "auto".to_string(),
+            bpm: 120,
+            engine: "html".to_string(),
+            llm_provider: None,
+            reasoning_effort: None,
+        };
+        let inner = "```json\n{\"title\":\"말차 쇼케이스\",\"concept\":\"한 잔이 피어오르는 모프\",\"style_archetype\":\"glass_showcase\",\"bpm\":120,\"headline\":\"말차 한 잔\",\"needed_images\":[{\"id\":\"IMG_1\",\"label\":\"컵 사진\",\"description\":\"세로 컵\"}],\"beat_storyboard\":[{\"time_range\":\"0.0-2.0s\",\"on_screen\":\"타이틀\",\"motion\":\"마스크 리빌\",\"purpose\":\"오프닝\"}]}\n```\n\n```html\n<!DOCTYPE html><html><body><img src=\"{{IMG_1}}\"/><script>function seek(t){}</script></body></html>\n```";
+        let envelope = serde_json::json!({ "status": "SUCCESS", "response": inner }).to_string();
+        let proj = parse_prompt_motion_response(&envelope, &req).unwrap();
+        assert_eq!(proj.engine, "html");
+        assert_eq!(proj.style_archetype, "glass_showcase");
+        assert_eq!(proj.concept, "한 잔이 피어오르는 모프");
+        assert_eq!(proj.beat_storyboard.len(), 1);
+        assert_eq!(proj.needed_images[0].assigned_path.as_deref(), Some("/tmp/matcha.jpg"));
+        assert!(proj.html_code.contains("window.seek"));
+        assert!(proj.html_code.contains("{{IMG_1}}"));
+
+        let refine_inner = "```json\n{\"ai_rationale\":\"타이포 확대\",\"beat_storyboard\":[{\"time_range\":\"0.0-2.0s\",\"on_screen\":\"큰 타이틀\",\"motion\":\"상승\",\"purpose\":\"훅\"}]}\n```\n```html\n<!DOCTYPE html><html><body><h1>BIG</h1><script>window.seek=function(t){};</script></body></html>\n```";
+        let refine_env = serde_json::json!({ "status": "SUCCESS", "response": refine_inner }).to_string();
+        let refined = parse_prompt_motion_refine_response(&refine_env, &proj, "타이포 더 크게").unwrap();
+        assert_eq!(refined.engine, "html");
+        assert!(refined.html_code.contains("<h1>BIG</h1>"));
+        assert_eq!(refined.revision_history, vec!["타이포 더 크게"]);
+        assert_eq!(refined.beat_storyboard[0].on_screen, "큰 타이틀");
+    }
+
+    #[test]
+    fn legacy_motion_project_without_engine_stays_remotion() {
+        let legacy = r#"{"id":"old_2","title":"레거시","duration_sec":6}"#;
+        let parsed: MotionProject = serde_json::from_str(legacy).unwrap();
+        let norm = sanitize_motion_project(parsed);
+        assert_eq!(norm.engine, "remotion");
+        assert_eq!(norm.bpm, 120);
+        assert_eq!(norm.render_fps, 30);
+        assert_eq!(norm.motion_blur_subframes, 1);
     }
 }

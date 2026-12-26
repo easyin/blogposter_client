@@ -786,11 +786,15 @@ function showOnboardingView() {
 
 const AI_CLI_MODEL_PRESETS = {
   antigravity: [
-    { value: "gemini-helium-low", label: "gemini-helium-low (추천)" },
+    { value: "gemini-helium-low", label: "gemini-helium-low (추천·빠름)" },
     { value: "gemini-helium-medium", label: "gemini-helium-medium" },
     { value: "gemini-4-carbon-low", label: "gemini-4-carbon-low (균형)" },
-    { value: "gemini-4-neon-low", label: "gemini-4-neon-low (고품질)" },
+    { value: "gemini-4-carbon-high", label: "gemini-4-carbon-high (고품질)" },
+    { value: "gemini-4-neon-low", label: "gemini-4-neon-low (플래그십)" },
+    { value: "gemini-4-neon-medium", label: "gemini-4-neon-medium (모션 추천)" },
+    { value: "gemini-4-neon-high", label: "gemini-4-neon-high (최고 품질)" },
     { value: "claude-sonnet-5-5-low", label: "claude-sonnet-5-5-low" },
+    { value: "claude-sonnet-5-5-medium", label: "claude-sonnet-5-5-medium" },
     { value: "gemini-4-hydrogen-low", label: "gemini-4-hydrogen-low" },
   ],
   gemini: [
@@ -8175,6 +8179,7 @@ window.BlogPosterBridge = {
   clearAlert,
   showToast,
   getTextModel: () => els.modelInput?.value.trim() || null,
+  getActiveAiCliId: () => getActiveAiCliId(),
   getModelPresets: () => getActiveAiCliPresets(),
   syncTopbarForActiveTab: syncTopbarChips,
   attachImageToBlog(path, meta = {}) {

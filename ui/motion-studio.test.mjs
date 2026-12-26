@@ -245,3 +245,152 @@ test("motion-studio.js calls createSidebarTaskItem with the unified bridge contr
   assert.doesNotMatch(block, /\bonDelete:/);
   assert.doesNotMatch(block, /\bbadges:/);
 });
+
+test("DEFAULT_MOTION_ARCHETYPES contains auto plus 8 Prompt Motion styles", () => {
+  assert.equal(pure.DEFAULT_MOTION_ARCHETYPES.length, 9);
+  const ids = pure.DEFAULT_MOTION_ARCHETYPES.map((a) => a.id);
+  for (const id of [
+    "auto",
+    "single_take_morph",
+    "keynote_product",
+    "kinetic_poster",
+    "editorial_explainer",
+    "glass_showcase",
+    "realtime_3d",
+    "brand_showreel",
+    "social_promo",
+  ]) {
+    assert.ok(ids.includes(id), `missing archetype ${id}`);
+  }
+});
+
+test("buildStarterMotionHtml produces deterministic HTML with seek(t), IMG_1, and renderAudioWav", () => {
+  const html = pure.buildStarterMotionHtml({
+    title: "테스트 모션",
+    headline: "한 줄 런칭",
+    brandName: "BRAND",
+    aspectRatio: "9:16",
+    durationSec: 6,
+    bpm: 120,
+    accentColor: "#FF5A1F",
+  });
+  assert.ok(html.includes("<!DOCTYPE html>"));
+  assert.ok(html.includes("window.seek = function"));
+  assert.ok(html.includes("window.renderAudioWav = async function"));
+  assert.ok(html.includes("{{IMG_1}}"));
+  assert.ok(html.includes("1080px"));
+  assert.ok(html.includes("1920px"));
+  assert.ok(!html.includes("Math.random"));
+});
+
+test("injectHtmlAssets replaces assigned slots and uses neutral SVG fallback for missing ones", () => {
+  const out = pure.injectHtmlAssets('<img src="{{IMG_1}}"/><img src="{{IMG_2}}"/>', {
+    IMG_1: "data:image/png;base64,AAA",
+  });
+  assert.ok(out.includes('src="data:image/png;base64,AAA"'));
+  assert.ok(out.includes("data:image/svg+xml;charset=utf-8,"));
+  assert.ok(!out.includes("{{IMG_"));
+});
+
+test("parseBeatStartSec extracts start timestamp from beat time ranges", () => {
+  assert.equal(pure.parseBeatStartSec("0.0-1.5s"), 0);
+  assert.equal(pure.parseBeatStartSec("3.2 - 5.0s"), 3.2);
+  assert.equal(pure.parseBeatStartSec("12s"), 12);
+  assert.equal(pure.parseBeatStartSec(""), 0);
+});
+
+test("normalizeMotionProject and sidebar data distinguish HTML engine vs legacy Remotion", () => {
+  const htmlProj = pure.buildBlankMotionProject({
+    engine: "html",
+    styleArchetype: "kinetic_poster",
+    topic: "스트리트 포스터",
+    durationSec: 10,
+    bpm: 124,
+  });
+  assert.equal(htmlProj.engine, "html");
+  assert.ok(htmlProj.html_code.includes("window.seek"));
+  assert.equal(htmlProj.beat_storyboard.length, 3);
+  const side = pure.buildMotionSidebarItemData(htmlProj);
+  assert.deepEqual(
+    side.tags.map((t) => [t.text, t.variant]),
+    [
+      ["HTML 편집", "mode"],
+      ["키네틱 스트리트 포스터", "mode"],
+    ]
+  );
+
+  const legacyNorm = pure.normalizeMotionProject({ id: "old_1", duration_sec: 6 });
+  assert.equal(legacyNorm.engine, "remotion");
+  assert.equal(legacyNorm.bpm, 120);
+});
+
+test("groupKieChatCompanies groups all 19 frontier models across 6 companies", () => {
+  const groups = pure.groupKieChatCompanies(pure.DEFAULT_KIE_CHAT_MODELS);
+  assert.equal(groups.length, 6);
+  const ids = groups.map((g) => g.id);
+  for (const cid of ["anthropic", "openai", "google", "xai", "deepseek", "moonshot"]) {
+    assert.ok(ids.includes(cid), `missing company ${cid}`);
+  }
+  const total = groups.reduce((acc, g) => acc + g.models.length, 0);
+  assert.equal(total, 19);
+});
+
+test("pickRecommendedCliMotionModel prefers strong motion models over gemini-helium-low", () => {
+  const agyPresets = [
+    { value: "gemini-helium-low" },
+    { value: "gemini-4-carbon-low" },
+    { value: "gemini-4-neon-medium" },
+    { value: "gemini-4-neon-high" },
+  ];
+  assert.equal(pure.pickRecommendedCliMotionModel("antigravity", agyPresets), "gemini-4-neon-medium");
+  assert.equal(
+    pure.pickRecommendedCliMotionModel("claude", [{ value: "haiku" }, { value: "sonnet" }, { value: "opus" }]),
+    "opus"
+  );
+  assert.equal(
+    pure.pickRecommendedCliMotionModel("gemini", [{ value: "gemini-2.5-flash" }, { value: "gemini-2.5-pro" }]),
+    "gemini-2.5-pro"
+  );
+});
+
+test("estimateMotionLlmCost returns free for CLI and credit/USD estimates for Kie.ai", () => {
+  const cliEst = pure.estimateMotionLlmCost({ provider: "cli", mode: "generate", topic: "테스트" });
+  assert.equal(cliEst.credits, 0);
+  assert.equal(cliEst.usd, 0);
+  assert.match(cliEst.display, /무료/);
+
+  const opus = pure.DEFAULT_KIE_CHAT_MODELS.find((m) => m.id === "claude-opus-5-6");
+  const genEst = pure.estimateMotionLlmCost({
+    provider: "kie",
+    modelObj: opus,
+    mode: "generate",
+    topic: "성수동 말차라떼 신메뉴 런칭",
+    durationSec: 12,
+    styleArchetype: "single_take_morph",
+  });
+  assert.ok(genEst.credits > 10 && genEst.credits < 15, `unexpected credits ${genEst.credits}`);
+  assert.ok(Math.abs(genEst.usd - genEst.credits * 0.005) < 1e-9);
+  assert.match(genEst.display, /생성 예상 약/);
+
+  const refEst = pure.estimateMotionLlmCost({
+    provider: "kie",
+    modelObj: opus,
+    mode: "refine",
+    htmlLength: 10000,
+    feedback: "타이포 더 크게",
+  });
+  assert.ok(refEst.credits > 5 && refEst.credits < 10, `unexpected refine credits ${refEst.credits}`);
+  assert.match(refEst.display, /수정 예상 약/);
+});
+
+test("DEFAULT_KIE_CHAT_MODELS define reasoning_efforts and cost scales with effort", () => {
+  for (const m of pure.DEFAULT_KIE_CHAT_MODELS) {
+    assert.ok(Array.isArray(m.reasoning_efforts) && m.reasoning_efforts.length >= 2, `missing efforts for ${m.id}`);
+  }
+  const opus = pure.DEFAULT_KIE_CHAT_MODELS.find((m) => m.id === "claude-opus-5-6");
+  const cLow = pure.estimateMotionLlmCost({ provider: "kie", modelObj: opus, mode: "generate", reasoningEffort: "low" }).credits;
+  const cMed = pure.estimateMotionLlmCost({ provider: "kie", modelObj: opus, mode: "generate", reasoningEffort: "medium" }).credits;
+  const cHigh = pure.estimateMotionLlmCost({ provider: "kie", modelObj: opus, mode: "generate", reasoningEffort: "high" }).credits;
+  const cMax = pure.estimateMotionLlmCost({ provider: "kie", modelObj: opus, mode: "generate", reasoningEffort: "max" }).credits;
+  assert.ok(cLow < cMed && cMed < cHigh && cHigh < cMax, `${cLow} < ${cMed} < ${cHigh} < ${cMax}`);
+});

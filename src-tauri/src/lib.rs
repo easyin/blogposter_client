@@ -7,6 +7,7 @@ pub mod env_check;
 pub mod gemini;
 pub mod image_fetch;
 pub mod image_gen;
+pub mod kie_chat;
 pub mod motion;
 pub mod platforms;
 pub mod quality;
@@ -2571,6 +2572,11 @@ async fn render_shorts_remotion(
 }
 
 #[tauri::command]
+async fn list_motion_archetypes() -> Result<Vec<motion::MotionArchetypeInfo>, String> {
+    Ok(motion::list_motion_archetypes())
+}
+
+#[tauri::command]
 async fn list_motion_templates() -> Result<Vec<motion::MotionTemplateInfo>, String> {
     Ok(motion::list_motion_templates())
 }
@@ -2685,6 +2691,57 @@ async fn generate_motion_slot_image(
 }
 
 #[tauri::command]
+async fn list_kie_chat_models() -> Result<Vec<kie_chat::KieChatModelInfo>, String> {
+    Ok(kie_chat::list_kie_chat_models())
+}
+
+async fn resolve_motion_llm_target(
+    llm_provider: Option<&str>,
+    text_model: Option<&str>,
+    reasoning_effort: Option<&str>,
+) -> Result<motion::MotionLlmTarget, String> {
+    if llm_provider
+        .map(str::trim)
+        .is_some_and(|p| p.eq_ignore_ascii_case("kie"))
+    {
+        let settings = tokio::task::spawn_blocking(|| {
+            image_gen::load_image_settings_from(&env_check::image_settings_file_path())
+        })
+        .await
+        .map_err(|e| format!("API 설정 불러오기 실패: {}", e))??;
+        let api_key = settings.kie_api_key.trim().to_string();
+        if api_key.is_empty() {
+            return Err("KIE_AUTH|설정에서 Kie.ai API 키를 먼저 등록해 주세요.".to_string());
+        }
+        let model = text_model
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("claude-opus-5-6")
+            .to_string();
+        return Ok(motion::MotionLlmTarget::Kie {
+            api_key,
+            model,
+            reasoning_effort: reasoning_effort
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+                .map(str::to_string),
+        });
+    }
+    let env = check_env_async().await?;
+    let bin_path = env.ai_cli.path.ok_or_else(|| {
+        "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요."
+            .to_string()
+    })?;
+    Ok(motion::MotionLlmTarget::Cli {
+        bin_path,
+        model: text_model
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    })
+}
+
+#[tauri::command]
 async fn plan_motion_project(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -2717,7 +2774,9 @@ async fn plan_motion_project(
         {
             let mut history: Vec<String> = Vec::new();
             for p in recent.iter().take(3) {
-                for item in std::iter::once(p.template_id.as_str())
+                for item in std::iter::once(p.style_archetype.as_str())
+                    .chain(std::iter::once(p.concept.as_str()))
+                    .chain(std::iter::once(p.template_id.as_str()))
                     .chain(p.scenes.iter().map(|s| s.effect_type.as_str()))
                     .chain(std::iter::once(p.primary_color.as_str()))
                 {
@@ -2736,18 +2795,19 @@ async fn plan_motion_project(
             req.recent_effect_history = history;
         }
     }
-    let env = check_env_async().await?;
-    let agy_path = env.ai_cli.path.ok_or_else(|| {
-        "AI_NOT_FOUND|선택한 AI CLI 프로그램이 설치되어 있지 않습니다. 환경 설정에서 설치하거나 다른 AI CLI를 선택해 주세요."
-            .to_string()
-    })?;
+    let target = resolve_motion_llm_target(
+        req.llm_provider.as_deref(),
+        req.text_model.as_deref(),
+        req.reasoning_effort.as_deref(),
+    )
+    .await?;
     let app_handle = app.clone();
     let on_progress = move |msg: &str| {
         let _ = app_handle.emit("motion-progress", msg);
     };
     let planned = run_cancellable(
         &state.cancel_gen,
-        motion::plan_motion_project(&agy_path, &req, &on_progress),
+        motion::plan_motion_project(&target, &req, &on_progress),
     )
     .await?;
     let saved = tokio::task::spawn_blocking(move || {
@@ -2755,6 +2815,39 @@ async fn plan_motion_project(
     })
     .await
     .map_err(|e| format!("모션그래픽 기획 저장 실패: {}", e))??;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn refine_motion_project(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project: motion::MotionProject,
+    feedback: String,
+    text_model: Option<String>,
+    llm_provider: Option<String>,
+    reasoning_effort: Option<String>,
+) -> Result<motion::MotionProject, String> {
+    let target = resolve_motion_llm_target(
+        llm_provider.as_deref(),
+        text_model.as_deref(),
+        reasoning_effort.as_deref(),
+    )
+    .await?;
+    let app_handle = app.clone();
+    let on_progress = move |msg: &str| {
+        let _ = app_handle.emit("motion-progress", msg);
+    };
+    let refined = run_cancellable(
+        &state.cancel_gen,
+        motion::refine_motion_project(&target, &project, &feedback, &on_progress),
+    )
+    .await?;
+    let saved = tokio::task::spawn_blocking(move || {
+        motion::upsert_motion_project_in(&env_check::motion_projects_file_path(), refined)
+    })
+    .await
+    .map_err(|e| format!("모션그래픽 수정 결과 저장 실패: {}", e))??;
     Ok(saved)
 }
 
@@ -4081,13 +4174,16 @@ pub fn run() {
             generate_shorts_visual_bibles,
             generate_shorts_videos,
             render_shorts_remotion,
+            list_motion_archetypes,
             list_motion_templates,
+            list_kie_chat_models,
             load_motion_projects,
             save_motion_project,
             delete_motion_project,
             pick_audio,
             generate_motion_slot_image,
             plan_motion_project,
+            refine_motion_project,
             render_motion_project,
             read_remotion_guide,
             export_motion_video,
