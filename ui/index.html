@@ -262,7 +262,7 @@
           </div>
 
           <button id="new-post-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 글 작성 시작" aria-label="새 글 작성">
-            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
               <line x1="12" y1="5" x2="12" y2="19"/>
               <line x1="5" y1="12" x2="19" y2="12"/>
             </svg>
@@ -289,7 +289,7 @@
           </div>
 
           <button id="cn-new-deck-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 카드뉴스 만들기" aria-label="새 카드뉴스">
-            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
               <line x1="12" y1="5" x2="12" y2="19"/>
               <line x1="5" y1="12" x2="19" y2="12"/>
             </svg>
@@ -316,7 +316,7 @@
           </div>
 
           <button id="shorts-new-project-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 영상 프로젝트 만들기" aria-label="새 영상 만들기">
-            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
               <line x1="12" y1="5" x2="12" y2="19"/>
               <line x1="5" y1="12" x2="19" y2="12"/>
             </svg>
@@ -343,7 +343,7 @@
           </div>
 
           <button id="motion-new-project-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 모션그래픽 만들기" aria-label="새 모션 만들기">
-            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
               <line x1="12" y1="5" x2="12" y2="19"/>
               <line x1="5" y1="12" x2="19" y2="12"/>
             </svg>
@@ -370,7 +370,7 @@
           </div>
           <div class="topbar-center" data-tauri-drag-region>
             <div class="model-chip model-chip-select" id="topbar-ai-cli-pill" title="기반 AI CLI 프로그램 선택 (Antigravity · Gemini CLI · Claude CLI · GPT CLI)">
-              <span class="model-chip-spark" aria-hidden="true">⚡</span>
+              <span class="model-chip-spark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>
               <select id="topbar-ai-cli-select" class="topbar-model-select" aria-label="기반 AI CLI 선택">
                 <option value="antigravity">Antigravity</option>
                 <option value="gemini">Gemini CLI</option>
@@ -379,13 +379,13 @@
               </select>
             </div>
             <div class="model-chip model-chip-select" id="topbar-model-pill" title="글·기획 AI 모델 (블로그·카드뉴스 공통 적용)">
-              <span class="model-chip-spark" aria-hidden="true">✦</span>
+              <span class="model-chip-spark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg></span>
               <select id="topbar-model-select" class="topbar-model-select" aria-label="글·기획 AI 모델 선택">
                 <option value="">기본 모델 (자동)</option>
               </select>
             </div>
             <button type="button" class="model-chip model-chip-btn" id="topbar-image-pill" title="이미지 생성 플랫폼 및 API 설정">
-              <span class="model-chip-spark" aria-hidden="true">🖼</span>
+              <span class="model-chip-spark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2.5"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></span>
               <span id="topbar-image-label">이미지 API 미설정</span>
             </button>
           </div>
@@ -539,7 +539,7 @@
                   <select id="preset-scope-select" class="preset-scope-select" aria-label="프리셋 적용 범위">
                     <option value="">공용 프리셋</option>
                   </select>
-                  <input id="preset-name-input" type="text" placeholder="프리셋 이름 입력 (예: 10대 인터넷용어 톤)" />
+                  <input id="preset-name-input" type="text" aria-label="프리셋 이름" placeholder="프리셋 이름 입력 (예: 10대 인터넷용어 톤)" />
                   <button id="confirm-save-preset-btn" type="button" class="btn btn-primary btn-sm">저장</button>
                   <button id="cancel-save-preset-btn" type="button" class="btn btn-secondary btn-sm">취소</button>
                 </div>
@@ -870,7 +870,9 @@
                   </div>
                   <div id="biz-presets-list" class="biz-presets-list"></div>
                   <div class="biz-new-preset-box">
-                    <input id="biz-new-preset-name" type="text" placeholder="이 업체 전용 프리셋 이름 (예: 단골 말투 톤)" />
+                    <label class="sub-field-label" for="biz-new-preset-name">새 프리셋 이름</label>
+                    <input id="biz-new-preset-name" type="text" placeholder="예: 단골 말투 톤" />
+                    <label class="sub-field-label" for="biz-new-preset-text">전용 지시사항</label>
                     <textarea id="biz-new-preset-text" rows="2" placeholder="전용 지시사항 내용을 입력하고 추가를 누르세요"></textarea>
                     <div class="row-actions">
                       <button id="biz-add-preset-btn" type="button" class="btn btn-secondary btn-sm">+ 업체 전용 프리셋 추가</button>
@@ -1192,7 +1194,7 @@
                     </label>
                   </div>
                   <div class="cn-scene-edit-row">
-                    <textarea id="cn-edit-slide-prompt" rows="2" placeholder="수정 지시를 입력하면 반영해 재생성하고, 비워두면 이 장을 새로 생성합니다 (⌘Enter)"></textarea>
+                    <textarea id="cn-edit-slide-prompt" rows="2" aria-label="이 장 수정 지시" placeholder="수정 지시를 입력하면 반영해 재생성하고, 비워두면 이 장을 새로 생성합니다 (⌘Enter)"></textarea>
                     <button id="cn-apply-edit-btn" type="button" class="btn btn-secondary btn-sm">이 장 다시 생성</button>
                   </div>
                 </div>
@@ -1208,7 +1210,8 @@
                   <button id="cn-copy-caption-btn" type="button" class="btn btn-secondary btn-sm">캡션 + 해시태그 복사</button>
                 </div>
                 <textarea id="cn-caption-input" rows="3" placeholder="인스타 피드 본문 캡션"></textarea>
-                <input id="cn-hashtags-input" type="text" placeholder="해시태그 (쉼표 또는 공백 구분, 예: 카드뉴스, 직장인툰, 커피)" />
+                <label class="sub-field-label" for="cn-hashtags-input">해시태그 (쉼표 또는 공백 구분)</label>
+                <input id="cn-hashtags-input" type="text" placeholder="예: 카드뉴스, 직장인툰, 커피" />
               </div>
 
               <!-- SNS Direct Upload Panel (Blog-style unified platform cards) -->
@@ -1257,7 +1260,7 @@
                 </div>
               </div>
               <div class="shorts-inline-key-row">
-                <input id="shorts-inline-kie-key" type="password" placeholder="Kie.ai API 키를 여기에 붙여넣으세요 (Bearer 토큰)" autocomplete="off" />
+                <input id="shorts-inline-kie-key" type="password" aria-label="Kie.ai API 키" placeholder="Kie.ai API 키를 여기에 붙여넣으세요 (Bearer 토큰)" autocomplete="off" />
                 <button id="shorts-inline-kie-save-btn" type="button" class="btn btn-primary btn-sm">키 저장 &amp; 바로 시작</button>
               </div>
             </div>
@@ -1946,7 +1949,7 @@
 
                 <div id="shorts-tl-cue-bar" class="shorts-tl-cue-bar hidden">
                   <span class="shorts-tl-cue-tag">S1 선택 클립</span>
-                  <input id="shorts-tl-cue-text" type="text" placeholder="자막 문구" />
+                  <input id="shorts-tl-cue-text" type="text" aria-label="선택 클립 자막 문구" placeholder="자막 문구" />
                   <label>시작 <input id="shorts-tl-cue-start" type="number" min="0" max="60" step="0.1" /></label>
                   <label>종료 <input id="shorts-tl-cue-end" type="number" min="0" max="60" step="0.1" /></label>
                   <button id="shorts-tl-cue-clear-all-btn" type="button" class="btn btn-ghost btn-sm">단일 자막으로 복귀</button>
@@ -2003,7 +2006,8 @@
                   <button id="shorts-copy-caption-btn" type="button" class="btn btn-secondary btn-sm">캡션 + 해시태그 복사</button>
                 </div>
                 <textarea id="shorts-caption-input" rows="3" placeholder="업로드용 본문 캡션"></textarea>
-                <input id="shorts-hashtags-input" type="text" placeholder="해시태그 (쉼표 또는 공백 구분)" />
+                <label class="sub-field-label" for="shorts-hashtags-input">해시태그 (쉼표 또는 공백 구분)</label>
+                <input id="shorts-hashtags-input" type="text" placeholder="예: 숏츠, 브이로그, 신메뉴" />
               </div>
 
               <!-- Video Direct Upload Panel (Blog-style unified platform cards) -->
@@ -2301,7 +2305,7 @@
 
                     <details id="motion-code-details" class="motion-code-details">
                       <summary>HTML 소스 직접 편집 / 고급</summary>
-                      <textarea id="motion-html-editor" class="motion-code-editor" rows="10" spellcheck="false"></textarea>
+                      <textarea id="motion-html-editor" class="motion-code-editor" rows="10" spellcheck="false" aria-label="모션그래픽 HTML 소스 코드"></textarea>
                       <div class="row-actions">
                         <button id="motion-apply-html-btn" type="button" class="btn btn-secondary btn-sm">코드 적용 · 미리보기 갱신</button>
                       </div>
@@ -2493,7 +2497,8 @@
                   <button id="motion-copy-caption-btn" type="button" class="btn btn-secondary btn-sm">캡션 + 해시태그 복사</button>
                 </div>
                 <textarea id="motion-caption-input" rows="3" placeholder="업로드용 본문 캡션"></textarea>
-                <input id="motion-hashtags-input" type="text" placeholder="해시태그 (쉼표 또는 공백 구분)" />
+                <label class="sub-field-label" for="motion-hashtags-input">해시태그 (쉼표 또는 공백 구분)</label>
+                <input id="motion-hashtags-input" type="text" placeholder="예: 모션그래픽, 신제품, 릴스" />
               </div>
 
               <div id="motion-video-publish-box" class="cn-sns-publish-box">
@@ -2613,7 +2618,7 @@
                 </div>
               </div>
               <div id="si-empty-state" class="si-empty-state">
-                <svg class="si-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg class="si-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="3" y="3" width="18" height="18" rx="3"/>
                   <circle cx="8.5" cy="8.5" r="1.5"/>
                   <polyline points="21 15 16 10 5 21"/>
@@ -2636,7 +2641,7 @@
                   </div>
                 </div>
                 <button id="trend-new-analysis-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 트렌드 분석 시작" aria-label="새 트렌드 분석">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
                     <line x1="12" y1="5" x2="12" y2="19"/>
                     <line x1="5" y1="12" x2="19" y2="12"/>
                   </svg>
@@ -2680,6 +2685,7 @@
                   </div>
 
                   <div class="field">
+                    <label for="trend-prompt-input">트렌드 분석 요청</label>
                     <textarea id="trend-prompt-input" rows="3" placeholder="예: 요즘 2030 직장인 점심 식단 관련해서 네이버 블로그 유입 잘 나올 블루오션 주제 찾아줘 (⌘/Ctrl+Enter로 분석 시작)"></textarea>
                   </div>
 
@@ -2854,7 +2860,7 @@
                   </div>
                 </div>
                 <button id="quality-new-audit-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 배포 게시물 품질 평가">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
                     <line x1="12" y1="5" x2="12" y2="19"/>
                     <line x1="5" y1="12" x2="19" y2="12"/>
                   </svg>
@@ -2991,7 +2997,7 @@
                     <details class="profile-disclosure">
                       <summary>본문 · 캡션 요약 (AI 품질 진단에 함께 전달됨)</summary>
                       <div class="profile-disclosure-body">
-                        <textarea id="quality-excerpt-input" rows="4" placeholder="CDP 수집 시 자동 채워지며, 직접 붙여넣어 보완할 수 있습니다."></textarea>
+                        <textarea id="quality-excerpt-input" rows="4" aria-label="본문 및 캡션 요약" placeholder="CDP 수집 시 자동 채워지며, 직접 붙여넣어 보완할 수 있습니다."></textarea>
                       </div>
                     </details>
 
@@ -3031,7 +3037,7 @@
                         <p id="quality-conversion-question">조회수와 소셜 반응이 모두 좋습니다. 실제 문의전환이 많이 되나요?</p>
                       </div>
                       <div class="quality-conversion-controls">
-                        <input id="quality-conversion-note" type="text" placeholder="선택 메모 (예: 카톡 문의 3건 / 예약 문의는 0건 등)" />
+                        <input id="quality-conversion-note" type="text" aria-label="문의전환 메모" placeholder="선택 메모 (예: 카톡 문의 3건 / 예약 문의는 0건 등)" />
                         <div class="row-actions">
                           <button id="quality-conv-yes-btn" type="button" class="btn btn-success btn-sm">예, 잘 돼요 (강점 유지)</button>
                           <button id="quality-conv-no-btn" type="button" class="btn btn-primary btn-sm">아니요, 부족해요 (전환·이벤트 개선)</button>
@@ -3107,7 +3113,7 @@
                     <div class="quality-add-dir-box">
                       <h3>지침 직접 추가</h3>
                       <div class="quality-add-dir-row">
-                        <select id="quality-add-dir-cat">
+                        <select id="quality-add-dir-cat" aria-label="개선 지침 카테고리">
                           <option value="title_thumbnail">제목·썸네일</option>
                           <option value="content_quality">본문 품질</option>
                           <option value="conversion_cta">문의전환·CTA</option>
@@ -3115,7 +3121,7 @@
                           <option value="keep_strength">강점 유지</option>
                           <option value="custom">맞춤 지침</option>
                         </select>
-                        <input id="quality-add-dir-text" type="text" placeholder="예: 첫 문단에 매장 예약 링크와 당일 방문 혜택을 명확히 안내하세요." />
+                        <input id="quality-add-dir-text" type="text" aria-label="추가할 개선 지침 내용" placeholder="예: 첫 문단에 매장 예약 링크와 당일 방문 혜택을 명확히 안내하세요." />
                         <button id="quality-add-dir-btn" type="button" class="btn btn-primary btn-sm">+ 지침 추가</button>
                       </div>
                     </div>
@@ -3136,7 +3142,7 @@
                   </div>
                 </div>
                 <button id="agent-new-btn" type="button" class="btn btn-primary sidebar-new-post-btn" title="새 대화형 AI 총괄 에이전트 시작">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
                     <line x1="12" y1="5" x2="12" y2="19"/>
                     <line x1="5" y1="12" x2="19" y2="12"/>
                   </svg>
@@ -3526,8 +3532,8 @@
                       <div class="agent-drawer-section">
                         <h4>외부 게시물 URL 추적 등록</h4>
                         <div class="agent-track-add-row">
-                          <input id="agent-track-url-input" type="url" placeholder="https://www.instagram.com/p/... 또는 블로그 URL" />
-                          <input id="agent-track-title-input" type="text" placeholder="제목 (선택)" />
+                          <input id="agent-track-url-input" type="url" aria-label="추적할 외부 게시물 URL" placeholder="https://www.instagram.com/p/... 또는 블로그 URL" />
+                          <input id="agent-track-title-input" type="text" aria-label="외부 게시물 제목 (선택)" placeholder="제목 (선택)" />
                           <button id="agent-track-add-btn" type="button" class="btn btn-primary btn-sm">+ 등록</button>
                         </div>
                       </div>
@@ -3739,6 +3745,7 @@
           </div>
           <button id="deapi-docs-btn" type="button" class="btn btn-ghost btn-sm">문서 ↗</button>
         </div>
+        <label class="sub-field-label" for="deapi-key-input">API 키 (Bearer 토큰)</label>
         <div class="settings-key-row">
           <input id="deapi-key-input" type="password" placeholder="deAPI API 키 입력 (Bearer 토큰)" autocomplete="off" />
           <button id="deapi-key-toggle" type="button" class="btn btn-secondary btn-sm">보기</button>
@@ -3759,6 +3766,7 @@
           </div>
           <button id="kie-docs-btn" type="button" class="btn btn-ghost btn-sm">문서 ↗</button>
         </div>
+        <label class="sub-field-label" for="kie-key-input">API 키 (Bearer 토큰)</label>
         <div class="settings-key-row">
           <input id="kie-key-input" type="password" placeholder="Kie.ai API 키 입력 (Bearer 토큰)" autocomplete="off" />
           <button id="kie-key-toggle" type="button" class="btn btn-secondary btn-sm">보기</button>
@@ -4008,7 +4016,7 @@
       </div>
 
       <div id="sched-modal-bulk-box" class="sched-queue-bulk-box hidden">
-        <textarea id="sched-modal-bulk-input" rows="4" placeholder="한 줄에 하나씩 입력: 주제 | 커스텀프롬프트 (| 뒤는 생략 가능)&#10;예: 연남동 말차라떼 신메뉴 소개 | 부드러운 식감 강조&#10;예: 비 오는 날 어울리는 드립커피 추천"></textarea>
+        <textarea id="sched-modal-bulk-input" rows="4" aria-label="대기열 일괄 입력" placeholder="한 줄에 하나씩 입력: 주제 | 커스텀프롬프트 (| 뒤는 생략 가능)&#10;예: 연남동 말차라떼 신메뉴 소개 | 부드러운 식감 강조&#10;예: 비 오는 날 어울리는 드립커피 추천"></textarea>
         <div class="row-actions">
           <button id="sched-modal-bulk-apply" type="button" class="btn btn-primary btn-sm">목록에 추가</button>
           <button id="sched-modal-bulk-cancel" type="button" class="btn btn-secondary btn-sm">닫기</button>
@@ -4045,7 +4053,7 @@
         <button id="motion-guide-close" type="button" class="btn btn-ghost btn-sm" aria-label="닫기">×</button>
       </div>
       <div class="motion-guide-toolbar">
-        <input id="motion-guide-search" type="text" placeholder="키워드 검색 (예: spring, #54, transition, 한글 폰트)..." />
+        <input id="motion-guide-search" type="text" aria-label="Prompt Motion 가이드 검색" placeholder="키워드 검색 (예: spring, #54, transition, 한글 폰트)..." />
         <button id="motion-guide-copy-path" type="button" class="btn btn-secondary btn-sm">MD 경로 복사</button>
       </div>
       <div id="motion-guide-body" class="motion-guide-body"></div>

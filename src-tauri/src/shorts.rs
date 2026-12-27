@@ -1807,6 +1807,130 @@ fn kie_video_max_ref_images(model_lower: &str) -> usize {
     }
 }
 
+fn extract_character_label_name(lbl: &str) -> Option<&str> {
+    let trimmed = lbl.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("character sheet:") {
+        &trimmed[trimmed.len() - r.len()..]
+    } else if let Some(r) = lower.strip_prefix("character:") {
+        &trimmed[trimmed.len() - r.len()..]
+    } else {
+        return None;
+    };
+    let name = rest.trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+fn collect_character_ref_tags(
+    clean_extras: &[(String, String)],
+    start_idx: usize,
+    prefix: &str,
+) -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for (i, (lbl, _)) in clean_extras.iter().enumerate() {
+        if let Some(name) = extract_character_label_name(lbl) {
+            if name.is_ascii() && name.len() < 2 {
+                continue;
+            }
+            let tag = format!("{}{}", prefix, start_idx + i);
+            entries.push((name.to_string(), tag));
+        }
+    }
+    append_unambiguous_base_char_tags(&mut entries);
+    entries.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    entries
+}
+
+fn append_unambiguous_base_char_tags(entries: &mut Vec<(String, String)>) {
+    let mut base_counts: HashMap<String, usize> = HashMap::new();
+    for (name, _) in entries.iter() {
+        if let Some((base, _)) = name.split_once('_') {
+            let b = base.trim();
+            if !b.is_empty() && !(b.is_ascii() && b.len() < 2) {
+                *base_counts.entry(b.to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+    let existing_exact: std::collections::HashSet<String> =
+        entries.iter().map(|(n, _)| n.clone()).collect();
+    let mut base_additions: Vec<(String, String)> = Vec::new();
+    for (name, tag) in entries.iter() {
+        if let Some((base, _)) = name.split_once('_') {
+            let b = base.trim();
+            if !b.is_empty()
+                && !(b.is_ascii() && b.len() < 2)
+                && !existing_exact.contains(b)
+                && base_counts.get(b).copied().unwrap_or(0) == 1
+            {
+                base_additions.push((b.to_string(), tag.clone()));
+            }
+        }
+    }
+    entries.extend(base_additions);
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn bind_character_ref_tags(prompt: &str, char_tags: &[(String, String)]) -> String {
+    if char_tags.is_empty() || prompt.is_empty() {
+        return prompt.to_string();
+    }
+    let mut out = String::with_capacity(prompt.len() + 64);
+    let mut in_quotes = false;
+    let mut pos = 0;
+    let bytes = prompt.as_bytes();
+    while pos < bytes.len() {
+        let ch = prompt[pos..].chars().next().unwrap();
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            out.push(ch);
+            pos += ch.len_utf8();
+            continue;
+        }
+        if !in_quotes {
+            let prev_ok = pos == 0
+                || prompt[..pos]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !is_ident_char(c));
+            if prev_ok {
+                let mut matched = false;
+                for (name, tag) in char_tags {
+                    if prompt[pos..].starts_with(name.as_str()) {
+                        let end = pos + name.len();
+                        let next_ok = end == prompt.len()
+                            || prompt[end..]
+                                .chars()
+                                .next()
+                                .is_some_and(|c| !is_ident_char(c));
+                        if next_ok && !out.ends_with(&format!("{} (", tag)) {
+                            out.push_str(tag);
+                            out.push_str(" (");
+                            out.push_str(name);
+                            out.push(')');
+                            pos = end;
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if matched {
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+        pos += ch.len_utf8();
+    }
+    out
+}
+
 /// Builds a Kie.ai video createTask payload supporting a primary opening frame PLUS
 /// additional per-character / background visual bible reference images `(label, url)`.
 pub fn build_kie_video_create_task_payload_with_refs(
@@ -1874,11 +1998,11 @@ pub fn build_kie_video_create_task_payload_with_refs(
         low.contains("on-screen dialogue") || low.contains("on-screen character dialogue")
     };
 
+    let start_idx = if clean_ref.is_some() { 2 } else { 1 };
     let extra_role_note = |prefix: &str| -> String {
         if clean_extras.is_empty() {
             return String::new();
         }
-        let start_idx = if clean_ref.is_some() { 2 } else { 1 };
         let mut sb_notes: Vec<String> = Vec::new();
         let mut bible_parts: Vec<String> = Vec::new();
         for (i, (lbl, _)) in clean_extras.iter().enumerate() {
@@ -1939,6 +2063,8 @@ pub fn build_kie_video_create_task_payload_with_refs(
                 });
             }
             if !all_imgs.is_empty() {
+                let char_tags = collect_character_ref_tags(&clean_extras, start_idx, "@Image");
+                final_prompt = bind_character_ref_tags(&final_prompt, &char_tags);
                 let role_note = extra_role_note("@Image");
                 if !role_note.is_empty() {
                     prefix_parts.push(role_note);
@@ -1970,6 +2096,8 @@ pub fn build_kie_video_create_task_payload_with_refs(
             if clean_ref.is_some() {
                 prefix_parts.push("Start from @Image1.".to_string());
             }
+            let char_tags = collect_character_ref_tags(&clean_extras, start_idx, "@Image");
+            final_prompt = bind_character_ref_tags(&final_prompt, &char_tags);
             let role_note = extra_role_note("@Image");
             if !role_note.is_empty() {
                 prefix_parts.push(role_note);
@@ -1984,6 +2112,7 @@ pub fn build_kie_video_create_task_payload_with_refs(
         input.insert("duration".to_string(), json!(dur.clamp(2, 45)));
         input.insert("resolution".to_string(), Value::String(res.to_ascii_uppercase()));
         input.insert("aspect_ratio".to_string(), Value::String(ratio));
+        input.insert("audio".to_string(), Value::Bool(with_audio || has_aud));
         if clean_aud.is_some() || has_extras {
             // HappyWan forbids combining first_frame_url with reference_*_urls
             if let Some(aud) = clean_aud {
@@ -2004,6 +2133,8 @@ pub fn build_kie_video_create_task_payload_with_refs(
                 });
             }
             if !all_imgs.is_empty() {
+                let char_tags = collect_character_ref_tags(&clean_extras, start_idx, "Image");
+                final_prompt = bind_character_ref_tags(&final_prompt, &char_tags);
                 let role_note = extra_role_note("Image");
                 if !role_note.is_empty() {
                     prefix_parts.push(role_note);
@@ -2039,6 +2170,7 @@ pub fn build_kie_video_create_task_payload_with_refs(
                     tags.push("@scene".to_string());
                 }
                 let base_idx = if clean_ref.is_some() { 2 } else { 1 };
+                let mut pv_char_tags: Vec<(String, String)> = Vec::new();
                 for (i, (lbl, u)) in clean_extras.iter().enumerate() {
                     let rname = if lbl.to_ascii_lowercase().contains("storyboard") && !has_sb {
                         has_sb = true;
@@ -2047,9 +2179,17 @@ pub fn build_kie_video_create_task_payload_with_refs(
                     } else {
                         format!("ref{}", base_idx + i)
                     };
+                    if let Some(char_name) = extract_character_label_name(lbl) {
+                        if !(char_name.is_ascii() && char_name.len() < 2) {
+                            pv_char_tags.push((char_name.to_string(), format!("@{}", rname)));
+                        }
+                    }
                     refs_arr.push(json!({ "image_url": u, "ref_name": rname }));
                     tags.push(format!("@{}", rname));
                 }
+                append_unambiguous_base_char_tags(&mut pv_char_tags);
+                pv_char_tags.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+                final_prompt = bind_character_ref_tags(&final_prompt, &pv_char_tags);
                 input.insert("image_references".to_string(), Value::Array(refs_arr));
                 prefix_parts.push(tags.join(" "));
                 if has_sb {
@@ -2089,6 +2229,8 @@ pub fn build_kie_video_create_task_payload_with_refs(
             if clean_ref.is_some() {
                 prefix_parts.push("Start from @image_1.".to_string());
             }
+            let char_tags = collect_character_ref_tags(&clean_extras, start_idx, "@image_");
+            final_prompt = bind_character_ref_tags(&final_prompt, &char_tags);
             let role_note = extra_role_note("@image_");
             if !role_note.is_empty() {
                 prefix_parts.push(role_note);
@@ -2108,6 +2250,9 @@ pub fn build_kie_video_create_task_payload_with_refs(
         }
         if !all_imgs.is_empty() {
             input.insert("reference_image".to_string(), json!(all_imgs));
+            let char_tags =
+                collect_character_ref_tags(&clean_extras, start_idx, "reference image #");
+            final_prompt = bind_character_ref_tags(&final_prompt, &char_tags);
             let note = extra_role_note("reference image #");
             if !note.trim().is_empty() {
                 final_prompt = format!("{} {}", note.trim(), final_prompt);
@@ -2768,7 +2913,7 @@ pub fn build_shorts_plan_prompt(req: &PlanShortsRequest) -> String {
    - **엄격한 시간순 인과 전개**: 첫 컷은 씬의 시작 순간(직전 씬이 `"continuous"`면 마지막 컷 직후 동작, `"cut"`이면 새 구도)이고, 각 다음 컷은 시간·동작·감정이 앞으로 진행되며 `narration`/`dialogue` 순서와 맞아야 합니다. 마지막 컷은 씬을 마무리하거나 다음 씬으로 자연스럽게 넘기세요.
    - 각 컷은 간결한 **긍정형 영어 1~2문장**으로 적고, 시간 태그(`[0.0-1.5s]`)나 라벨(`Beat 1:`)은 붙이지 마세요:
      * 샷 사이즈·카메라 앵글 (wide, medium, close-up, OTS, low-angle, high-angle, POV 등 서사 리듬에 맞게 자연스럽게 변화)
-     * 그 컷에 실제로 보이는 인물만 (예: `a man`, `a woman`, `two friends`)
+     * 그 컷에 실제로 보이는 인물은 반드시 `character_bibles.name`의 정확한 이름과 짧은 외형/역할 힌트를 함께 명시 (예: `민수 (young man)`, `지영 (woman)` — 익명 표현만 쓰지 말 것; 영상 생성 시 각 캐릭터의 레퍼런스 이미지 태그에 자동 바인딩됩니다)
      * 역동적인 신체 동작·자세·제스처·표정의 정점 순간
 2. **`visual_prompt` (씬 전체 시각·톤 앵커, 영어)**:
    - 1~2개의 간결한 긍정형 영어 문장으로 씬 전체의 공간, 조명, 색감, 질감, 분위기, 촬영 스타일만 묘사하세요. 개별 컷은 `storyboard_beats`에 있으므로 여기서 반복하지 말고, 마지막에 `no text, no watermark`를 붙이세요.
@@ -3672,39 +3817,45 @@ pub fn compose_kie_video_prompt_with_context(
     if !state.is_empty() && !prompt.contains(state) {
         prompt.push_str(&format!(" Scene condition: {}.", state));
     }
-    if !scene.storyboard_beats.is_empty() {
-        let cleaned_beats: Vec<String> = scene
-            .storyboard_beats
-            .iter()
-            .map(|b| sanitize_beat_for_still_image(b).trim_end_matches('.').to_string())
-            .filter(|b| !b.is_empty())
-            .collect();
-        if !cleaned_beats.is_empty() {
-            let total_dur = scene.duration_sec.max(2) as f64;
-            let n = cleaned_beats.len();
-            let step_sec = total_dur / (n as f64);
-            let timeline = cleaned_beats
-                .iter()
-                .enumerate()
-                .map(|(i, b)| {
-                    let t0 = step_sec * (i as f64);
-                    let t1 = if i + 1 == n {
-                        total_dur
-                    } else {
-                        step_sec * ((i + 1) as f64)
-                    };
-                    format!("[{:.1}-{:.1}s] {}", t0, t1, b)
-                })
-                .collect::<Vec<_>>()
-                .join(" -> ");
-            prompt.push_str(&format!(
-                " Timeline (0.0s-{:.1}s, in order): {}.",
-                total_dur, timeline
-            ));
-        }
-    }
+    let cleaned_beats: Vec<String> = scene
+        .storyboard_beats
+        .iter()
+        .map(|b| sanitize_beat_for_still_image(b).trim_end_matches('.').to_string())
+        .filter(|b| !b.is_empty())
+        .collect();
     let narration = scene.narration.trim();
     let mode = resolve_scene_audio_mode(scene, with_audio);
+
+    let append_timeline_beats = |prompt: &mut String, beats: &[String], duration_sec: u32| {
+        if beats.is_empty() {
+            return;
+        }
+        let total_dur = duration_sec.max(2) as f64;
+        let n = beats.len();
+        let step_sec = total_dur / (n as f64);
+        let timeline = beats
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let t0 = step_sec * (i as f64);
+                let t1 = if i + 1 == n {
+                    total_dur
+                } else {
+                    step_sec * ((i + 1) as f64)
+                };
+                format!("[{:.1}-{:.1}s] {}", t0, t1, b)
+            })
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        prompt.push_str(&format!(
+            " Timeline (0.0s-{:.1}s, in order): {}.",
+            total_dur, timeline
+        ));
+    };
+
+    if mode != "dialogue" {
+        append_timeline_beats(&mut prompt, &cleaned_beats, scene.duration_sec);
+    }
 
     match mode {
         "narration" => {
@@ -3733,7 +3884,12 @@ pub fn compose_kie_video_prompt_with_context(
             }
         }
         "dialogue" => {
-            if !narration.is_empty() && !prompt.contains(narration) {
+            let turns = if !narration.is_empty() && !prompt.contains(narration) {
+                parse_dialogue_lines(narration)
+            } else {
+                Vec::new()
+            };
+            if !turns.is_empty() {
                 let dir = resolve_voice_direction(
                     &scene.audio_prompt,
                     &scene.visual_prompt,
@@ -3741,29 +3897,128 @@ pub fn compose_kie_video_prompt_with_context(
                     topic,
                 );
                 let (hints, bg_hint) = parse_dialogue_casting_hints(&scene.audio_prompt);
-                let turns = parse_dialogue_lines(narration);
-                let dialogue_str = if !turns.is_empty() {
-                    turns
-                        .iter()
-                        .map(|t| {
-                            if let Some((_, desc)) = hints.iter().find(|(k, _)| k == &t.speaker) {
-                                format!("{} ({}): \"{}\"", t.speaker, desc.trim(), t.line)
-                            } else {
-                                format!("{}: \"{}\"", t.speaker, t.line)
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ")
+                let total_dur = scene.duration_sec.max(2);
+                let win_start = if total_dur >= 6 { 1u32 } else { 0u32 };
+                let win_end = if total_dur >= 6 {
+                    total_dur - 1
                 } else {
-                    format!("\"{}\"", narration.replace('"', "'"))
+                    total_dur
                 };
+                let span = win_end.saturating_sub(win_start).max(1);
+                let count = turns.len() as u32;
+                let windows: Vec<(u32, u32)> = (0..turns.len())
+                    .map(|i| {
+                        let i_u = i as u32;
+                        let s = win_start + (span * i_u) / count;
+                        let mut e = win_start + (span * (i_u + 1)) / count;
+                        if e <= s {
+                            e = (s + 1).min(total_dur);
+                        }
+                        (s, e)
+                    })
+                    .collect();
+
+                let mut opening_beats: Vec<String> = Vec::new();
+                let mut closing_beats: Vec<String> = Vec::new();
+                let mut turn_beats: Vec<Vec<String>> = vec![Vec::new(); turns.len()];
+                if !cleaned_beats.is_empty() {
+                    let n = cleaned_beats.len() as f64;
+                    let total_f = total_dur as f64;
+                    for (bi, beat) in cleaned_beats.iter().enumerate() {
+                        let mid = total_f * (bi as f64 + 0.5) / n;
+                        if win_start > 0 && mid <= win_start as f64 {
+                            opening_beats.push(beat.clone());
+                        } else if win_end < total_dur && mid >= win_end as f64 {
+                            closing_beats.push(beat.clone());
+                        } else {
+                            let target_idx = windows
+                                .iter()
+                                .position(|&(s, e)| mid >= s as f64 && mid < e as f64)
+                                .unwrap_or(turns.len() - 1);
+                            turn_beats[target_idx].push(beat.clone());
+                        }
+                    }
+                }
+
+                fn char_base(s: &str) -> &str {
+                    s.split('_').next().unwrap_or(s).trim()
+                }
+                let mut all_cast: Vec<String> = Vec::new();
+                for c in scene
+                    .characters
+                    .iter()
+                    .map(|s| s.trim())
+                    .chain(turns.iter().map(|t| t.speaker.trim()))
+                {
+                    if !c.is_empty() && !all_cast.iter().any(|existing| existing == c) {
+                        all_cast.push(c.to_string());
+                    }
+                }
+
+                let mut script_lines: Vec<String> = Vec::new();
+                if !opening_beats.is_empty() {
+                    script_lines.push(format!(
+                        "[0.0-{:.1}s] {} (Characters remain silent.)",
+                        win_start as f64,
+                        opening_beats.join("; ")
+                    ));
+                }
+                for (i, turn) in turns.iter().enumerate() {
+                    let (s, e) = windows[i];
+                    let speaker_label =
+                        if let Some((_, desc)) = hints.iter().find(|(k, _)| k == &turn.speaker) {
+                            format!("{} ({})", turn.speaker, desc.trim())
+                        } else {
+                            turn.speaker.clone()
+                        };
+                    let active_base = char_base(&turn.speaker);
+                    let mut silent_others: Vec<String> = Vec::new();
+                    let mut seen_bases: Vec<&str> = Vec::new();
+                    for c in &all_cast {
+                        let b = char_base(c);
+                        if b != active_base && !seen_bases.contains(&b) {
+                            seen_bases.push(b);
+                            silent_others.push(c.clone());
+                        }
+                    }
+                    let beat_part = if !turn_beats[i].is_empty() {
+                        format!(" — {}", turn_beats[i].join("; "))
+                    } else {
+                        String::new()
+                    };
+                    let silent_part = if !silent_others.is_empty() {
+                        format!(
+                            " ({} listens silently with closed mouth.)",
+                            silent_others.join(", ")
+                        )
+                    } else {
+                        String::new()
+                    };
+                    script_lines.push(format!(
+                        "[{:.1}-{:.1}s] {} speaks: \"{}\"{}{}",
+                        s as f64, e as f64, speaker_label, turn.line, beat_part, silent_part
+                    ));
+                }
+                if !closing_beats.is_empty() {
+                    script_lines.push(format!(
+                        "[{:.1}-{:.1}s] {} (Characters remain silent.)",
+                        win_end as f64,
+                        total_dur as f64,
+                        closing_beats.join("; ")
+                    ));
+                }
+
                 if hints.is_empty() {
                     prompt.push_str(&format!(
-                        " Korean on-screen dialogue ({}): {}.",
-                        dir.delivery_cue, dialogue_str
+                        " Korean on-screen dialogue ({}):\n{}",
+                        dir.delivery_cue,
+                        script_lines.join("\n")
                     ));
                 } else {
-                    prompt.push_str(&format!(" Korean on-screen dialogue: {}.", dialogue_str));
+                    prompt.push_str(&format!(
+                        " Korean on-screen dialogue:\n{}",
+                        script_lines.join("\n")
+                    ));
                 }
                 if let Some(bg) = bg_hint.filter(|s| !s.trim().is_empty()) {
                     prompt.push_str(&format!(
@@ -3771,7 +4026,34 @@ pub fn compose_kie_video_prompt_with_context(
                         bg.trim().trim_end_matches('.')
                     ));
                 }
-                prompt.push_str(" Natural lip-sync and expressive facial acting.");
+                prompt.push_str(" Natural lip-sync and expressive facial acting. Only the named active speaker moves their lips in each time range.");
+            } else {
+                append_timeline_beats(&mut prompt, &cleaned_beats, scene.duration_sec);
+                if !narration.is_empty() && !prompt.contains(narration) {
+                    let dir = resolve_voice_direction(
+                        &scene.audio_prompt,
+                        &scene.visual_prompt,
+                        style_direction,
+                        topic,
+                    );
+                    let (hints, bg_hint) = parse_dialogue_casting_hints(&scene.audio_prompt);
+                    let dialogue_str = format!("\"{}\"", narration.replace('"', "'"));
+                    if hints.is_empty() {
+                        prompt.push_str(&format!(
+                            " Korean on-screen dialogue ({}): {}.",
+                            dir.delivery_cue, dialogue_str
+                        ));
+                    } else {
+                        prompt.push_str(&format!(" Korean on-screen dialogue: {}.", dialogue_str));
+                    }
+                    if let Some(bg) = bg_hint.filter(|s| !s.trim().is_empty()) {
+                        prompt.push_str(&format!(
+                            " Ambience: {}.",
+                            bg.trim().trim_end_matches('.')
+                        ));
+                    }
+                    prompt.push_str(" Natural lip-sync and expressive facial acting.");
+                }
             }
         }
         "sfx_only" => {
@@ -9476,5 +9758,146 @@ mod tests {
         assert_eq!(parsed.scenes[0].character_state, "wet coat, trembling hand");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dialogue_script_merges_beats_and_binds_character_image_refs() {
+        let sc = ShortsScene {
+            index: 0,
+            role: "body".to_string(),
+            duration_sec: 8,
+            characters: vec!["민수".to_string(), "지영".to_string()],
+            audio_mode: "dialogue".to_string(),
+            narration: "민수: 지영아, 저기 봐!\n지영: 잠깐 멈춰.".to_string(),
+            audio_prompt: "Speakers: 민수=young man, tense whisper | 지영=woman, startled tone; Background: quiet hallway".to_string(),
+            visual_prompt: "16:9 dim hallway, cool fluorescent light, no text, no watermark".to_string(),
+            storyboard_beats: vec![
+                "Wide establishing shot of 민수 and 지영 entering the hallway".to_string(),
+                "Medium shot of 민수 pointing ahead".to_string(),
+                "Close-up of 지영 freezing in place".to_string(),
+                "Wide closing shot holding on both in silence".to_string(),
+            ],
+            ..Default::default()
+        };
+
+        let composed = compose_kie_video_prompt(&sc, true);
+        assert!(!composed.contains("Timeline (0.0s-"));
+        assert!(composed.contains("[0.0-1.0s] Wide establishing shot of 민수 and 지영 entering the hallway (Characters remain silent.)"));
+        assert!(composed.contains("[1.0-4.0s] 민수 (young man, tense whisper) speaks: \"지영아, 저기 봐!\" — Medium shot of 민수 pointing ahead (지영 listens silently with closed mouth.)"));
+        assert!(composed.contains("[4.0-7.0s] 지영 (woman, startled tone) speaks: \"잠깐 멈춰.\" — Close-up of 지영 freezing in place (민수 listens silently with closed mouth.)"));
+        assert!(composed.contains("[7.0-8.0s] Wide closing shot holding on both in silence (Characters remain silent.)"));
+        assert!(composed.contains("Only the named active speaker moves their lips in each time range."));
+        assert!(composed.ends_with("no text, no watermark"));
+
+        let extras = vec![
+            (
+                "Storyboard 2x2 (4-panel) conti guide".to_string(),
+                "https://cdn.example/sb.png".to_string(),
+            ),
+            (
+                "Character sheet: 민수".to_string(),
+                "https://cdn.example/minsu.png".to_string(),
+            ),
+            (
+                "Character sheet: 지영".to_string(),
+                "https://cdn.example/jiyoung.png".to_string(),
+            ),
+            (
+                "Background sheet: 복도".to_string(),
+                "https://cdn.example/hall.png".to_string(),
+            ),
+        ];
+
+        // HappyWan binds Image3/Image4 outside quotes and explicitly emits `audio` boolean
+        let hw = build_kie_video_create_task_payload_with_refs(
+            "happywan/video",
+            &composed,
+            "16:9",
+            8,
+            true,
+            Some("https://cdn.example/f1.png"),
+            &extras,
+            Some("https://cdn.example/v1.mp3"),
+            Some("720p"),
+        );
+        assert_eq!(hw["input"]["audio"], json!(true));
+        let hw_prompt = hw["input"]["prompt"].as_str().unwrap();
+        assert!(hw_prompt.contains("[1.0-4.0s] Image3 (민수) (young man, tense whisper) speaks: \"지영아, 저기 봐!\""));
+        assert!(hw_prompt.contains("Medium shot of Image3 (민수) pointing ahead (Image4 (지영) listens silently with closed mouth.)"));
+        assert!(hw_prompt.contains("[4.0-7.0s] Image4 (지영) (woman, startled tone) speaks: \"잠깐 멈춰.\""));
+        assert!(!hw_prompt.contains("Image4 (지영)아"));
+
+        let hw_muted = build_kie_video_create_task_payload_with_refs(
+            "happywan/video",
+            "Silent hallway",
+            "16:9",
+            5,
+            false,
+            Some("https://cdn.example/f1.png"),
+            &extras,
+            None,
+            Some("720p"),
+        );
+        assert_eq!(hw_muted["input"]["audio"], json!(false));
+
+        // Outfit-variant bible maps base speaker name when unambiguous
+        let variant_extras = vec![
+            (
+                "Storyboard 2x2 (4-panel) conti guide".to_string(),
+                "https://cdn.example/sb.png".to_string(),
+            ),
+            (
+                "Character sheet: 민수_겨울코트".to_string(),
+                "https://cdn.example/minsu_coat.png".to_string(),
+            ),
+        ];
+        let hw_var = build_kie_video_create_task_payload_with_refs(
+            "happywan/video",
+            "Korean on-screen dialogue:\n[1.0-4.0s] 민수 speaks: \"추워.\"",
+            "16:9",
+            5,
+            true,
+            Some("https://cdn.example/f1.png"),
+            &variant_extras,
+            Some("https://cdn.example/v1.mp3"),
+            Some("720p"),
+        );
+        assert!(hw_var["input"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("[1.0-4.0s] Image3 (민수) speaks: \"추워.\""));
+
+        // Seedance 2.6 Flash & Kling 4.0 bind their native tag prefixes
+        let sd = build_kie_video_create_task_payload_with_refs(
+            "bytedance/seedance-2-6-flash",
+            &composed,
+            "16:9",
+            8,
+            true,
+            Some("https://cdn.example/f1.png"),
+            &extras,
+            Some("https://cdn.example/v1.mp3"),
+            Some("720p"),
+        );
+        assert!(sd["input"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("[1.0-4.0s] @Image3 (민수)"));
+
+        let k4 = build_kie_video_create_task_payload_with_refs(
+            "kling-4.0/reference-to-video",
+            &composed,
+            "16:9",
+            8,
+            true,
+            Some("https://cdn.example/f1.png"),
+            &extras,
+            Some("https://cdn.example/v1.mp3"),
+            Some("720p"),
+        );
+        assert!(k4["input"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("[1.0-4.0s] @image_3 (민수)"));
     }
 }
